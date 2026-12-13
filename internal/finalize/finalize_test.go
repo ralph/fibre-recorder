@@ -3,6 +3,7 @@ package finalize
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -231,6 +232,7 @@ type fakeTools struct {
 	slow     time.Duration
 	busy     bool
 	spoil    func(b []byte) []byte
+	probed   func()
 }
 
 func (f *fakeTools) Join(ctx context.Context, dir string, _ []ffmpeg.Run, _ bool, out string) error {
@@ -266,6 +268,9 @@ func (f *fakeTools) Join(ctx context.Context, dir string, _ []ffmpeg.Run, _ bool
 }
 
 func (f *fakeTools) Probe(ffmpeg.Format, ...[]byte) ([]ffmpeg.Stream, error) {
+	if f.probed != nil {
+		f.probed()
+	}
 	return []ffmpeg.Stream{
 		{Type: "video", Codec: "h264"},
 		{Type: "audio", Codec: "aac"},
@@ -377,24 +382,93 @@ func TestChecksTheFile(t *testing.T) {
 func TestChecksTheLength(t *testing.T) {
 	t.Parallel()
 	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
-		runs, err := recorder.LoadRuns(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		runs[0].Segments[0].Duration += 1.5
-		b, err := json.Marshal(runs[0].Manifest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(runs[0].Dir, "run.json"), b, 0o644); err != nil {
-			t.Fatal(err)
+		tools.spoil = func(b []byte) []byte { // the last sound comes 10 s later
+			at := bytes.LastIndex(b, []byte("tfdt")) + 8
+			binary.BigEndian.PutUint64(b[at:], binary.BigEndian.Uint64(b[at:])+10*48_000)
+			return b
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		var told error
 		j := job(dir)
 		j.Pending = func(err error) { told = err; cancel() }
-		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), "long instead of 14.5s") {
+		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), "long instead of 13.") {
 			t.Errorf("%v, told %v", err, told)
+		}
+	})
+}
+
+// Two calls at once: the second one mustn't start over.
+func TestTwiceAtOnce(t *testing.T) {
+	t.Parallel()
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		tools.slow = time.Minute
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() {
+				if info, err := f.Run(t.Context(), job(dir)); err != nil || len(info.Parts) != 1 {
+					t.Errorf("%+v, %v", info, err)
+				}
+			})
+		}
+		wg.Wait()
+		if len(tools.joins) != 1 {
+			t.Errorf("%d joins", len(tools.joins))
+		}
+	})
+}
+
+// A disk that comes back is enough to go on.
+func TestUnreadableInfo(t *testing.T) {
+	t.Parallel()
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		want := finalize(t, f, dir)
+		info, away := filepath.Join(dir, InfoFile), filepath.Join(dir, "away")
+		if err := os.Rename(info, away); err != nil {
+			t.Fatal(err)
+		}
+		j := job(dir)
+		j.Pending = func(error) {
+			if got := files(t, dir); got != "away index.m3u8 recording.mp4 runs thumbnail.jpg" {
+				t.Errorf("files: %s", got)
+			}
+			if err := os.Rename(away, info); err != nil {
+				t.Error(err)
+			}
+		}
+		if got, err := f.Run(t.Context(), j); err != nil || got.Bytes() != want.Bytes() || len(tools.joins) != 1 {
+			t.Errorf("%+v, %v, %d joins", got, err, len(tools.joins))
+		}
+	})
+}
+
+// The runs stay if something is wrong with the files.
+func TestRemoveRunsChecks(t *testing.T) {
+	t.Parallel()
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		info := finalize(t, f, dir)
+		if err := os.Truncate(filepath.Join(dir, "recording.mp4"), info.Bytes()-1); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveRuns(dir); err == nil {
+			t.Error("removed the runs")
+		}
+		if runs, err := recorder.LoadRuns(dir); err != nil || len(runs) != 1 {
+			t.Errorf("%d runs, %v", len(runs), err)
+		}
+	})
+}
+
+// Nothing is moved into place any more once we shut down.
+func TestStopsBeforeMoving(t *testing.T) {
+	t.Parallel()
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		ctx, cancel := context.WithCancel(t.Context())
+		tools.probed = cancel
+		if _, err := f.Run(ctx, job(dir)); !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+		if got := files(t, dir); got != "runs" {
+			t.Errorf("files: %s", got)
 		}
 	})
 }
@@ -558,6 +632,8 @@ func TestFolder(t *testing.T) {
 		{"", " . ", ""},
 		{strings.Repeat("ä", 50), strings.Repeat("日本", 50), strings.Repeat("ä", 20) + " - " + strings.Repeat("日本", 11)},
 		{"Bad \xff bytes", "T", "Bad bytes - T"},
+		{"NUL.tv", "T", "_NUL.tv - T"},
+		{"", "aux.", "aux"},
 	} {
 		want := c.want
 		if want != "" {

@@ -147,12 +147,12 @@ func baseTime(traf []byte) (track uint32, base uint64, ok bool) {
 	return binary.BigEndian.Uint32(tfhd[4:]), base, true
 }
 
-// length is how long the samples in the body of a traf box last together, in
-// the track's units.
-func (t track) length(traf []byte) (sum uint64, ok bool) {
+// samples counts the samples in the body of a traf box, and how long they
+// last together in the track's units.
+func (t track) samples(traf []byte) (n int64, sum uint64, ok bool) {
 	tfhd := find(traf, "tfhd")
 	if len(tfhd) < 8 {
-		return 0, false
+		return 0, 0, false
 	}
 	each := t.duration
 	const baseOffset, description, duration = 0x1, 0x2, 0x8
@@ -165,16 +165,17 @@ func (t track) length(traf []byte) (sum uint64, ok bool) {
 	}
 	if flags&duration != 0 {
 		if len(tfhd) < at+4 {
-			return 0, false
+			return 0, 0, false
 		}
 		each = binary.BigEndian.Uint32(tfhd[at:])
 	}
 	for trun := range children(traf, "trun") {
 		if len(trun) < 8 {
-			return 0, false
+			return 0, 0, false
 		}
 		const dataOffset, firstFlags, durations, sizes, sampleFlags, offsets = 0x1, 0x4, 0x100, 0x200, 0x400, 0x800
 		flags, count := binary.BigEndian.Uint32(trun), uint64(binary.BigEndian.Uint32(trun[4:]))
+		n += int64(count)
 		if flags&durations == 0 {
 			sum += count * uint64(each)
 			continue
@@ -182,14 +183,14 @@ func (t track) length(traf []byte) (sum uint64, ok bool) {
 		at := 8 + 4*bits.OnesCount32(flags&(dataOffset|firstFlags))
 		size := 4 * bits.OnesCount32(flags&(durations|sizes|sampleFlags|offsets))
 		if uint64(len(trun)) < uint64(at)+count*uint64(size) {
-			return 0, false
+			return 0, 0, false
 		}
 		for range count {
 			sum += uint64(binary.BigEndian.Uint32(trun[at:]))
 			at += size
 		}
 	}
-	return sum, true
+	return n, sum, true
 }
 
 // afterTimes reads the 32-bit field after the creation and modification

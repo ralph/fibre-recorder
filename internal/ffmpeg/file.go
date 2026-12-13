@@ -36,6 +36,9 @@ type Run struct {
 	// the one Join works in.
 	Dir      string
 	Segments []Segment
+	// Length is how long its longest track is. The next run starts after
+	// that. The segments only tell how long the picture is.
+	Length time.Duration
 }
 
 // Join writes the media of several runs to the MP4 file out, one after the
@@ -58,7 +61,7 @@ func (t *Tools) Join(ctx context.Context, dir string, runs []Run, video bool, ou
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
 			return err
 		}
-		list += "file 'file:" + name + "'\n"
+		list += fmt.Sprintf("file 'file:%s'\nduration %.6f\n", name, r.Length.Seconds())
 	}
 	if err := os.WriteFile(filepath.Join(dir, "runs.txt"), []byte(list), 0o600); err != nil {
 		return err
@@ -97,7 +100,7 @@ func joinArgs(list string, video bool, out string) []string {
 	} else {
 		a = append(a, "-frag_duration", "2000000")
 	}
-	return append(a, "-movflags", flags, "-f", "mp4", out)
+	return append(a, "-movflags", flags, "-use_editlist", "0", "-f", "mp4", out) // see args
 }
 
 // Thumbnail writes a picture of a file made by Join as a JPEG file, 640

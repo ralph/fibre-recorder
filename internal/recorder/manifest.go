@@ -77,9 +77,10 @@ type Segment struct {
 func (s Segment) Length() time.Duration { return seconds(s.Duration) }
 
 // SameFormat reports whether two runs can be joined into one file: the same
-// tracks, set up the same way (spec §6.4).
+// tracks, set up the same way (spec §6.4), with the languages in the same
+// order.
 func SameFormat(a, b []Track) bool {
-	return slices.EqualFunc(a, b, func(a, b Track) bool { return a.Format == b.Format })
+	return slices.EqualFunc(a, b, func(a, b Track) bool { return a.Format == b.Format && a.Language == b.Language })
 }
 
 // Duration is how much media the run has.

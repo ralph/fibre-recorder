@@ -27,7 +27,8 @@ type Media struct {
 	// Segment is the HLS segment length, default 2 s. Pictures have a
 	// keyframe every second.
 	Segment time.Duration
-	FMP4    bool // HLS segments are fMP4 instead of MPEG-TS
+	Lead    time.Duration // how much earlier the sound starts
+	FMP4    bool          // HLS segments are fMP4 instead of MPEG-TS
 }
 
 // TS is the programme as one MPEG-TS stream.
@@ -78,7 +79,7 @@ func (m Media) args() []string {
 	video, audio := cmp.Or(m.Video, "libx264"), cmp.Or(m.Audio, "aac")
 	var in, out []string
 	if video != "none" {
-		in = append(in, "-f", "lavfi", "-i", "testsrc2=rate=25:size="+cmp.Or(m.Size, "320x180"))
+		in = append(in, "-itsoffset", seconds(m.Lead), "-f", "lavfi", "-i", "testsrc2=rate=25:size="+cmp.Or(m.Size, "320x180"))
 		out = append(out, "-c:v", video, "-pix_fmt", "yuv420p", "-g", "25")
 		switch video {
 		case "libx264":

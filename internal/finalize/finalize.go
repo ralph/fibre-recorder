@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"fibre-recorder/internal/clock"
@@ -62,7 +63,8 @@ type Tools interface {
 // the speed.
 type Finalizer struct {
 	Options
-	turn chan struct{}
+	turn  chan struct{}
+	thumb sync.Mutex // one thumbnail at a time
 }
 
 // Options configures New. All are required.
@@ -77,7 +79,7 @@ type Options struct {
 }
 
 // New returns a Finalizer.
-func New(o Options) *Finalizer { return &Finalizer{o, make(chan struct{}, 1)} }
+func New(o Options) *Finalizer { return &Finalizer{Options: o, turn: make(chan struct{}, 1)} }
 
 // Job is a recording to finalize.
 type Job struct {
@@ -96,8 +98,8 @@ type Job struct {
 // yet is tried again until ctx ends; after a restart, call Run again. If the
 // recording was finalized before, it says so right away.
 func (f *Finalizer) Run(ctx context.Context, job Job) (Info, error) {
-	if info, ok, err := Load(job.Dir); ok || err != nil {
-		return info, err
+	if info, ok, _ := Load(job.Dir); ok {
+		return info, nil
 	}
 	wait, told, toldNoSpace := retryEvery, false, false
 	for {
@@ -159,6 +161,10 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 	if _, err := os.Stat(job.Dir); err != nil {
 		return Info{}, err // a disk may be missing: not the same as no media
 	}
+	// Before anything is deleted: somebody else may have been faster.
+	if info, ok, err := Load(job.Dir); ok || err != nil {
+		return info, err
+	}
 	runs, err := recorder.LoadRuns(job.Dir)
 	if err != nil {
 		return Info{}, err
@@ -195,6 +201,9 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 		info.Parts, layouts = append(info.Parts, part), append(layouts, layout)
 	}
 	for _, p := range info.Parts {
+		if ctx.Err() != nil { // moving waits for the disk
+			return Info{}, ctx.Err()
+		}
 		if err := fsutil.MoveDurably(filepath.Join(work, p.File), filepath.Join(job.Dir, p.File), fileMode); err != nil {
 			return Info{}, err
 		}
@@ -263,23 +272,29 @@ func group(runs []recorder.Run) (groups [][]recorder.Run) {
 func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder.Run) (part Part, layout mp4.Layout, err error) {
 	var in []ffmpeg.Run
 	var bytes, samples int64
-	var length time.Duration
+	var length time.Duration // the runs one after the other
 	for _, r := range runs {
 		dir, err := filepath.Rel(work, r.Dir)
 		if err != nil {
 			return part, layout, err
 		}
+		init, err := os.ReadFile(filepath.Join(r.Dir, ffmpeg.InitFile))
+		if err != nil {
+			return part, layout, err
+		}
 		run := ffmpeg.Run{Dir: dir}
+		var media mp4.Media
 		for _, s := range r.Segments {
-			n, err := count(ctx, filepath.Join(r.Dir, s.Name), s.Bytes)
+			m, err := measure(ctx, init, filepath.Join(r.Dir, s.Name), s.Bytes)
 			if err != nil {
 				return part, layout, fmt.Errorf("%s in run %d: %w", s.Name, r.Number, err)
 			}
-			samples += n
+			media.Add(m)
 			run.Segments = append(run.Segments, ffmpeg.Segment{Name: s.Name, Duration: s.Length()})
 		}
+		run.Length = media.End
 		in = append(in, run)
-		bytes, length = bytes+r.Bytes(), length+r.Duration()
+		bytes, samples, length = bytes+r.Bytes(), samples+media.Samples, length+media.End
 	}
 	tracks := runs[0].Tracks
 	// Even a slow disk copies a megabyte per second.
@@ -315,30 +330,28 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 	if missing := samples - layout.Samples; missing > 0 {
 		return part, layout, fmt.Errorf("%d of %d pictures and audio frames are missing in the file", missing, samples)
 	}
-	// A run's tracks don't all end at the same time, which adds up.
-	slack := max(time.Second, length/50, time.Duration(len(runs))*200*time.Millisecond)
 	got := layout.Duration()
-	if (got - length).Abs() > slack {
+	if (got - length).Abs() > max(time.Second, length/50) {
 		return part, layout, fmt.Errorf("the file is %v long instead of %v", got, length)
 	}
 	return Part{File: name, StartedAt: runs[0].StartedAt, Seconds: got.Seconds(), Bytes: fi.Size(), Tracks: tracks}, layout, nil
 }
 
-// count returns how many samples a segment has.
-func count(ctx context.Context, path string, size int64) (int64, error) {
+// measure looks at what is in a segment.
+func measure(ctx context.Context, init []byte, path string, size int64) (mp4.Media, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, err
+		return mp4.Media{}, err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return 0, err
+		return mp4.Media{}, err
 	}
 	if fi.Size() != size {
-		return 0, fmt.Errorf("it has %d bytes instead of %d", fi.Size(), size)
+		return mp4.Media{}, fmt.Errorf("it has %d bytes instead of %d", fi.Size(), size)
 	}
-	return mp4.Samples(ctxReader{ctx, f}, size)
+	return mp4.Measure(init, ctxReader{ctx, f}, size)
 }
 
 // ctxReader stops reading once ctx ends.
@@ -362,6 +375,8 @@ func hasVideo(tracks []recorder.Track) bool {
 // its video: by then the end of what was on before is over. If there is one
 // already, or no video, it does nothing.
 func (f *Finalizer) Thumbnail(ctx context.Context, dir string) error {
+	f.thumb.Lock()
+	defer f.thumb.Unlock()
 	path := filepath.Join(dir, ThumbnailFile)
 	if _, err := os.Stat(path); err == nil {
 		return nil
@@ -393,8 +408,20 @@ func (f *Finalizer) Thumbnail(ctx context.Context, dir string) error {
 // RemoveRuns deletes the runs of a finalized recording. Call it once nobody
 // plays them any more.
 func RemoveRuns(dir string) error {
-	if _, err := os.Stat(filepath.Join(dir, IndexFile)); err != nil {
+	info, ok, err := Load(dir)
+	if err == nil && !ok {
+		err = errors.New("the recording isn't finalized")
+	}
+	if err != nil {
 		return err
+	}
+	// They are all there is if something happened to the files.
+	for _, p := range info.Parts {
+		if fi, err := os.Stat(filepath.Join(dir, p.File)); err != nil {
+			return err
+		} else if fi.Size() != p.Bytes {
+			return fmt.Errorf("%s has %d bytes instead of %d", p.File, fi.Size(), p.Bytes)
+		}
 	}
 	// A crash right after the index may have left the other one.
 	return errors.Join(os.RemoveAll(filepath.Join(dir, workDir)), recorder.RemoveRuns(dir))

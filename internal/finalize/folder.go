@@ -2,6 +2,7 @@ package finalize
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -24,8 +25,14 @@ func Folder(channel, title string, start time.Time, id string) string {
 	if channel = clean(channel, 40); channel != "" {
 		name = channel + " - " + name
 	}
+	// For Windows, NUL.tv is the device NUL as well.
+	if first, _, _ := strings.Cut(name, "."); device.MatchString(first) {
+		name = "_" + name
+	}
 	return filepath.Join(start.Format("2006"), name)
 }
+
+var device = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])$`)
 
 // clean makes text fit for a file name, with at most limit bytes.
 func clean(s string, limit int) string {

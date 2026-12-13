@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,30 @@ import (
 	"fibre-recorder/internal/mp4"
 	"fibre-recorder/internal/testutil/streams"
 )
+
+// measured describes a run in dir for a Join in a folder next to it, and
+// counts its samples.
+func measured(t *testing.T, dir, run string, segments []Segment) (Run, int64) {
+	t.Helper()
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join(dir, run, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	init := read(InitFile)
+	var media mp4.Media
+	for _, s := range segments {
+		b := read(s.Name)
+		m, err := mp4.Measure(init, bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		media.Add(m)
+	}
+	return Run{"../" + run, segments, media.End}, media.Samples
+}
 
 func TestJoin(t *testing.T) {
 	tools := tools(t)
@@ -37,7 +62,9 @@ func TestJoin(t *testing.T) {
 			a, tracks := recordTo(t, tools, filepath.Join(dir, "001"), []Format{TS}, m.TS(t))
 			m.Length = 7 * time.Second
 			b, _ := recordTo(t, tools, filepath.Join(dir, "002"), []Format{TS}, m.TS(t))
-			runs := []Run{{"../001", a}, {"../002", b}}
+			first, samples := measured(t, dir, "001", a)
+			second, more := measured(t, dir, "002", b)
+			runs := []Run{first, second}
 			out := filepath.Join(dir, "work", "out.mp4")
 			video := tracks[0].Type == "video"
 			if err := tools.Join(t.Context(), filepath.Join(dir, "work"), runs, video, "out.mp4"); err != nil {
@@ -65,22 +92,8 @@ func TestJoin(t *testing.T) {
 			if a := tracks[len(tracks)-1]; a.Type == "audio" && a.Language != "deu" {
 				t.Errorf("recorded the language %q", a.Language)
 			}
-			samples := int64(0)
-			for _, r := range runs {
-				for _, s := range r.Segments {
-					b, err := os.ReadFile(filepath.Join(dir, "work", r.Dir, s.Name))
-					if err != nil {
-						t.Fatal(err)
-					}
-					n, err := mp4.Samples(bytes.NewReader(b), int64(len(b)))
-					if err != nil {
-						t.Fatal(err)
-					}
-					samples += n
-				}
-			}
-			if l.Samples != samples {
-				t.Errorf("%d samples from %d", l.Samples, samples)
+			if l.Samples != samples+more {
+				t.Errorf("%d samples from %d and %d", l.Samples, samples, more)
 			}
 			sum := time.Duration(0)
 			for i, f := range l.Fragments {
@@ -115,13 +128,89 @@ func TestJoin(t *testing.T) {
 	}
 }
 
+// Audio usually starts before the picture. AVPlayer takes the times from the
+// fragments and ignores edit lists, so these mustn't be needed, neither while
+// recording nor in the joined file.
+func TestAudioStartsFirst(t *testing.T) {
+	tools := tools(t)
+	const lead, length = 700 * time.Millisecond, 10 * time.Second
+	dir := t.TempDir()
+	for _, d := range []string{"work", "001"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	segments, _ := recordTo(t, tools, filepath.Join(dir, "001"), []Format{TS}, streams.Media{Length: length, Lead: lead, Audio: "ac3"}.TS(t))
+	run, _ := measured(t, dir, "001", segments)
+	if err := tools.Join(t.Context(), filepath.Join(dir, "work"), []Run{run, run, run}, true, "out.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	live, err := os.ReadFile(filepath.Join(dir, "001", InitFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range segments {
+		b, err := os.ReadFile(filepath.Join(dir, "001", s.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		live = append(live, b...)
+	}
+	joined, err := os.ReadFile(filepath.Join(dir, "work", "out.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		data []byte
+		runs int
+	}{"live": {live, 1}, "joined": {joined, 3}} {
+		if bytes.Contains(c.data, []byte("elst")) {
+			t.Errorf("%s: there are edit lists", name)
+		}
+		video, audio := packetTimes(t, c.data, "v"), packetTimes(t, c.data, "a")
+		for run := range c.runs {
+			start := time.Duration(run) * length
+			// The first picture is there from the start, the second one when
+			// it was sent: 0.7 s and one frame after the sound.
+			n := len(video) / c.runs * run
+			if got := video[n+1] - start; (got - lead - 40*time.Millisecond).Abs() > 100*time.Millisecond {
+				t.Errorf("%s: the second picture of run %d comes after %v", name, run, got)
+			}
+			if got := audio[len(audio)/c.runs*run] - start; got.Abs() > 100*time.Millisecond {
+				t.Errorf("%s: the sound of run %d comes after %v", name, run, got)
+			}
+		}
+		for i := 1; i < len(audio); i++ {
+			if d := audio[i] - audio[i-1]; d < 30*time.Millisecond || d > 100*time.Millisecond {
+				t.Errorf("%s: %v between two audio frames", name, d)
+			}
+		}
+	}
+}
+
+// packetTimes are the decoding times of a stream's packets.
+func packetTimes(t *testing.T, media []byte, stream string) (out []time.Duration) {
+	t.Helper()
+	for _, f := range strings.Fields(streams.FFprobe(t, media, "-select_streams", stream, "-show_entries", "packet=dts_time", "-of", "default=nw=1:nk=1")) {
+		s, err := strconv.ParseFloat(f, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, time.Duration(s*float64(time.Second)))
+	}
+	if len(out) < 2 {
+		t.Fatal("no packets")
+	}
+	return out
+}
+
 func TestJoinFails(t *testing.T) {
 	tools := tools(t)
 	dir := t.TempDir()
-	if err := tools.Join(t.Context(), dir, []Run{{"none", []Segment{{"seg.m4s", time.Second}}}}, true, "out.mp4"); err == nil || !strings.HasPrefix(err.Error(), "ffmpeg: exit status") {
+	if err := tools.Join(t.Context(), dir, []Run{{"none", []Segment{{"seg.m4s", time.Second}}, time.Second}}, true, "out.mp4"); err == nil || !strings.HasPrefix(err.Error(), "ffmpeg: exit status") {
 		t.Errorf("missing files: %v", err)
 	}
-	if err := tools.Join(t.Context(), dir, []Run{{"..", []Segment{{"50%.m4s", time.Second}}}}, true, "out.mp4"); err == nil {
+	if err := tools.Join(t.Context(), dir, []Run{{"..", []Segment{{"50%.m4s", time.Second}}, time.Second}}, true, "out.mp4"); err == nil {
 		t.Error("a name that needs escaping was accepted")
 	}
 	ctx, cancel := context.WithCancel(t.Context())

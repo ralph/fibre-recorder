@@ -26,14 +26,15 @@ func TestRead(t *testing.T) {
 	sound := Box("moof", traf(1, 0, 10, 1024))
 	a := Box("moof", traf(2, 0, 25, 3600), traf(1, 0, 47, 1024))
 	b := Box("moof", traf(2, 90_000, 20, 3600))
-	l, err := read(slices.Concat(init, sound, mdat, a, mdat, b, mdat, sound, mdat, Box("mfra")))
+	late := Box("moof", traf(1, 72_000, 12, 2000)) // ends 0.2 s after the picture
+	l, err := read(slices.Concat(init, sound, mdat, a, mdat, b, mdat, late, mdat, Box("mfra")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	at := int64(len(init))
 	first := int64(len(sound) + len(mdat) + len(a) + len(mdat)) // with the sound before it
-	want := []Fragment{{at, first, 0, time.Second}, {at + first, int64(len(b) + len(mdat) + len(sound) + len(mdat)), time.Second, 800 * time.Millisecond}}
-	if l.Init != at || len(l.Fragments) != 2 || l.Fragments[0] != want[0] || l.Fragments[1] != want[1] || l.Samples != 10+25+47+20+10 {
+	want := []Fragment{{at, first, 0, time.Second}, {at + first, int64(len(b) + len(mdat) + len(late) + len(mdat)), time.Second, time.Second}}
+	if l.Init != at || len(l.Fragments) != 2 || l.Fragments[0] != want[0] || l.Fragments[1] != want[1] || l.Samples != 10+25+47+20+12 || l.Duration() != 2*time.Second {
 		t.Errorf("got  %+v\nwant %+v", l, want)
 	}
 	for name, data := range map[string][]byte{
@@ -94,13 +95,21 @@ func TestLargeFile(t *testing.T) {
 	}
 }
 
-func TestSamples(t *testing.T) {
-	b := slices.Concat(Box("styp"), Box("sidx"), Box("moof", traf(2, 0, 25, 3600), traf(1, 0, 47, 1024)), Box("mdat"), Box("moof", traf(1, 0, 3, 1024)), Box("mdat"))
-	if n, err := Samples(bytes.NewReader(b), int64(len(b))); n != 75 || err != nil {
-		t.Errorf("%d, %v", n, err)
+func TestMeasure(t *testing.T) {
+	media := slices.Concat(Box("styp"), Box("sidx"), Box("moof", traf(2, 0, 25, 3600), traf(1, 24_000, 47, 1024)), Box("mdat"), Box("moof", traf(1, 72_128, 3, 1024)), Box("mdat"))
+	measure := func(b []byte) (Media, error) { return Measure(moov, bytes.NewReader(b), int64(len(b))) }
+	// The sound ends last: at 75,200 of 48,000.
+	if m, err := measure(media); m.Samples != 75 || m.End.Round(time.Millisecond) != 1567*time.Millisecond || err != nil {
+		t.Errorf("%+v, %v", m, err)
 	}
-	if _, err := Samples(bytes.NewReader(b), int64(len(b)-2)); err == nil {
-		t.Error("a segment that's cut short")
+	for name, b := range map[string][]byte{
+		"cut short":     media[:len(media)-2],
+		"nothing in it": Box("free", make([]byte, 1000)),
+		"other track":   slices.Concat(Box("moof", traf(3, 0, 1, 1)), Box("mdat")),
+	} {
+		if m, err := measure(b); err == nil {
+			t.Errorf("%s: %+v", name, m)
+		}
 	}
 }
 
@@ -113,7 +122,7 @@ func FuzzRead(f *testing.F) {
 		}
 		end := l.Init
 		for _, f := range l.Fragments {
-			if f.Offset < end || f.Size <= 0 || f.Duration < 0 {
+			if f.Offset < end || f.Size <= 0 || f.Duration <= 0 {
 				t.Fatalf("%+v", l)
 			}
 			if end = f.Offset + f.Size; end > int64(len(b)) {

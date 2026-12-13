@@ -165,16 +165,10 @@ func TestSeparateAudioStaysInPlace(t *testing.T) {
 		t.Fatalf("the audio begins %v after the video", want)
 	}
 	out, _, _ := record(t, tools, []Format{TS, TS}, v, a)
-	var starts []float64
-	for _, f := range strings.Fields(streams.FFprobe(t, out, "-show_entries", "stream=start_time", "-of", "default=nw=1:nk=1")) {
-		var s float64
-		fmt.Sscan(f, &s)
-		starts = append(starts, s)
-	}
-	if len(starts) != 2 {
-		t.Fatalf("starts %v", starts)
-	}
-	if got := time.Duration((starts[1] - starts[0]) * float64(time.Second)); (got - want).Abs() > 30*time.Millisecond {
+	// The first audio frame is stretched to the start of the file. All others
+	// are where they belong.
+	pictures, sound := packetTimes(t, out, "v"), packetTimes(t, out, "a")
+	if got := sound[1] - 1024*time.Second/48_000 - pictures[0]; (got - want).Abs() > 30*time.Millisecond {
 		t.Errorf("the audio begins %v after the video, want %v", got, want)
 	}
 }

@@ -1,7 +1,6 @@
 package mp4
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -14,26 +13,36 @@ type Layout struct {
 	// start of the file.
 	Init      int64
 	Fragments []Fragment
-	Samples   int64 // in all tracks: pictures and audio frames
+	Media
+}
+
+// Media is what fragments have in all tracks together.
+type Media struct {
+	Samples int64         // pictures and audio frames
+	End     time.Duration // of the last one
+}
+
+// Add counts in the fragments of other, which belong to the same tracks.
+func (m *Media) Add(other Media) {
+	m.Samples += other.Samples
+	m.End = max(m.End, other.End)
 }
 
 // Fragment is a piece of a file that can be decoded on its own, given the
 // init section.
 type Fragment struct {
 	Offset, Size    int64
-	Start, Duration time.Duration // of the video, or the first track without one
+	Start, Duration time.Duration // of the video, or the first track without one; the last one goes on to the end
 }
 
 // Duration is how long the file is.
-func (l Layout) Duration() time.Duration {
-	last := l.Fragments[len(l.Fragments)-1]
-	return last.Start + last.Duration - l.Fragments[0].Start
-}
+func (l Layout) Duration() time.Duration { return l.End - l.Fragments[0].Start }
 
 // Read finds the fragments of a file, of which there is at least one. It
 // reads only the headers.
 func Read(r io.ReaderAt, size int64) (Layout, error) {
 	var l Layout
+	var known map[uint32]track
 	var lead track
 	var moof []byte      // the one whose mdat comes next
 	pending := int64(-1) // where the next fragment starts, if it has begun
@@ -45,7 +54,8 @@ func Read(r io.ReaderAt, size int64) (Layout, error) {
 				return err
 			}
 			l.Init = b.end()
-			lead, err = leading(moov)
+			known = tracks(moov)
+			lead, err = leading(known)
 			return err
 		case "moof":
 			if l.Init == 0 {
@@ -54,18 +64,18 @@ func Read(r io.ReaderAt, size int64) (Layout, error) {
 			if pending < 0 {
 				pending = b.at
 			}
-			moof, err = b.body()
-			l.Samples += samples(moof)
+			if moof, err = b.body(); err != nil {
+				return err
+			}
+			m, err := measure(known, moof)
+			l.Add(m)
 			return err
 		case "mdat":
 			if moof == nil {
 				return errors.New("the file isn't fragmented")
 			}
-			start, length, ok, err := lead.times(moof)
+			start, ok := lead.start(moof)
 			moof = nil
-			if err != nil {
-				return err
-			}
 			var last *Fragment
 			if n := len(l.Fragments); n > 0 {
 				last = &l.Fragments[n-1]
@@ -77,7 +87,7 @@ func Read(r io.ReaderAt, size int64) (Layout, error) {
 						return fmt.Errorf("the fragment at %d goes back in time", pending)
 					}
 				}
-				l.Fragments = append(l.Fragments, Fragment{pending, b.end() - pending, start, length})
+				l.Fragments = append(l.Fragments, Fragment{Offset: pending, Size: b.end() - pending, Start: start})
 				pending = -1
 			case last != nil: // the rest of the sound
 				last.Size = b.end() - last.Offset
@@ -92,31 +102,53 @@ func Read(r io.ReaderAt, size int64) (Layout, error) {
 	if len(l.Fragments) == 0 {
 		return Layout{}, errors.New("there are no fragments in the file")
 	}
+	last := &l.Fragments[len(l.Fragments)-1]
+	if last.Duration = l.End - last.Start; last.Duration <= 0 {
+		return Layout{}, errors.New("there is nothing in the last fragment")
+	}
 	return l, nil
 }
 
-// Samples counts the samples of all tracks in a segment or file.
-func Samples(r io.ReaderAt, size int64) (n int64, err error) {
+// Measure looks at a segment of a run. init is the run's init section. A
+// segment without any media is an error.
+func Measure(init []byte, r io.ReaderAt, size int64) (m Media, err error) {
+	known := tracks(find(init, "moov"))
 	err = walk(r, size, func(b box) error {
 		if b.kind != "moof" {
 			return nil
 		}
 		moof, err := b.body()
-		n += samples(moof)
+		if err != nil {
+			return err
+		}
+		more, err := measure(known, moof)
+		m.Add(more)
 		return err
 	})
-	return n, err
+	if err == nil && m.Samples == 0 {
+		err = errors.New("there is no media in it")
+	}
+	return m, err
 }
 
-func samples(moof []byte) (n int64) {
+// measure reads the body of a moof box.
+func measure(known map[uint32]track, moof []byte) (m Media, err error) {
 	for traf := range children(moof, "traf") {
-		for trun := range children(traf, "trun") {
-			if len(trun) >= 8 {
-				n += int64(binary.BigEndian.Uint32(trun[4:]))
-			}
+		id, base, ok := baseTime(traf)
+		t, ours := known[id]
+		if !ok || !ours {
+			return m, errors.New("a fragment doesn't say when it starts, or of which track it is")
+		}
+		n, units, ok1 := t.samples(traf)
+		end, ok2 := t.time(base + units)
+		if !ok1 || !ok2 {
+			return m, errors.New("a fragment's times make no sense")
+		}
+		if n > 0 {
+			m.Add(Media{n, end})
 		}
 	}
-	return n
+	return m, nil
 }
 
 // box is a box at the top level of a file.
@@ -166,8 +198,8 @@ func walk(r io.ReaderAt, size int64, visit func(box) error) error {
 
 // leading is the track whose times count: the first video, else the first
 // one.
-func leading(moov []byte) (best track, err error) {
-	for _, t := range tracks(moov) {
+func leading(tracks map[uint32]track) (best track, err error) {
+	for _, t := range tracks {
 		if best.id == 0 || t.video && !best.video || t.video == best.video && t.id < best.id {
 			best = t
 		}
@@ -178,24 +210,13 @@ func leading(moov []byte) (best track, err error) {
 	return best, nil
 }
 
-// times reads when the track starts in the body of a moof box, and how long
-// it goes on. ok is false if the track isn't in there.
-func (t track) times(moof []byte) (start, length time.Duration, ok bool, err error) {
+// start reads when the track starts in the body of a moof box, if it's in
+// there.
+func (t track) start(moof []byte) (time.Duration, bool) {
 	for traf := range children(moof, "traf") {
-		id, base, ok := baseTime(traf)
-		if !ok {
-			return 0, 0, false, errors.New("a fragment doesn't say when it starts")
+		if id, base, ok := baseTime(traf); ok && id == t.id {
+			return t.time(base)
 		}
-		if id != t.id {
-			continue
-		}
-		units, ok1 := t.length(traf)
-		start, ok2 := t.time(base)
-		length, ok3 := t.time(units)
-		if !ok1 || !ok2 || !ok3 {
-			return 0, 0, false, errors.New("a fragment's times make no sense")
-		}
-		return start, length, true, nil
 	}
-	return 0, 0, false, nil
+	return 0, false
 }
