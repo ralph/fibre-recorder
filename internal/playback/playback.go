@@ -52,19 +52,21 @@ type Sessions struct {
 
 	mu       sync.Mutex
 	sessions map[[sha256.Size]byte]*session // by the token's hash
-	revoked  map[string]bool                // devices, whose ids are never used again
+	// gone are the devices that were revoked and the recordings that were
+	// deleted. Their ids are never used again.
+	gone map[string]bool
 }
 
 type session struct {
 	recording, dir, device string
-	runs                   bool              // it plays the runs, not the finished files
-	until, last            time.Time         // when it ends if it isn't used, and in any case
-	files                  map[*os.File]bool // that are open
+	runs                   bool                // it plays the runs, not the finished files
+	until, last            time.Time           // when it ends if it isn't used, and in any case
+	files                  map[*os.File]func() // that are open, and what stops sending them
 }
 
 // New returns Sessions for the recordings below the folder root.
 func New(root func() string, clk clock.Clock) *Sessions {
-	return &Sessions{root: root, clk: clk, sessions: map[[sha256.Size]byte]*session{}, revoked: map[string]bool{}}
+	return &Sessions{root: root, clk: clk, sessions: map[[sha256.Size]byte]*session{}, gone: map[string]bool{}}
 }
 
 // Recording is what a session is for.
@@ -87,7 +89,7 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 	now := s.clk.Now()
 	// The runs are claimed first and looked for then: whoever deletes them
 	// sees that, or they are gone and there are files instead.
-	n := &session{recording: r.ID, dir: r.Dir, device: device, runs: true, until: now.Add(idle), last: now.Add(longest), files: map[*os.File]bool{}}
+	n := &session{recording: r.ID, dir: r.Dir, device: device, runs: true, until: now.Add(idle), last: now.Add(longest), files: map[*os.File]func(){}}
 	if err := s.add(key, n, now); err != nil {
 		return Session{}, err
 	}
@@ -95,6 +97,9 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n.runs = runs
+	if err == nil {
+		err = s.refused(n) // it may have ended already
+	}
 	if err != nil {
 		delete(s.sessions, key)
 		return Session{}, err
@@ -105,14 +110,25 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 func (s *Sessions) add(key [sha256.Size]byte, n *session, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.revoked[n.device] {
-		return ErrRevoked
+	if err := s.refused(n); err != nil {
+		return err
 	}
 	s.sweep(now)
 	if len(s.sessions) >= MaxSessions {
 		return ErrTooMany
 	}
 	s.sessions[key] = n
+	return nil
+}
+
+// refused says why a session can't be, if it can't. s.mu is held.
+func (s *Sessions) refused(n *session) error {
+	switch {
+	case s.gone[n.device]:
+		return ErrRevoked
+	case s.gone[n.recording]:
+		return ErrNoMedia
+	}
 	return nil
 }
 
@@ -171,7 +187,8 @@ func (s *Sessions) end(which func(*session) bool) {
 		n.until = time.Time{}
 		// A client that has stopped reading would keep them open, and then
 		// a network folder can't be deleted.
-		for f := range n.files {
+		for f, stop := range n.files {
+			stop()
 			f.Close()
 		}
 		return true
@@ -183,14 +200,16 @@ func (s *Sessions) end(which func(*session) bool) {
 func (s *Sessions) EndDevice(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.revoked[id] = true
+	s.gone[id] = true
 	s.end(func(n *session) bool { return n.device == id })
 }
 
-// End ends the sessions of a recording that is deleted.
+// End ends the sessions of a recording that is deleted. It gets no new ones,
+// even if its files can't be deleted: some of them may be gone.
 func (s *Sessions) End(recording string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.gone[recording] = true
 	s.end(func(n *session) bool { return n.recording == recording })
 }
 
@@ -222,8 +241,9 @@ func (s *Sessions) use(n *session) bool {
 }
 
 // File opens one of a session's files: the playlist, what it lists, and the
-// video files once they are there.
-func (s *Sessions) File(token, name string) (*File, error) {
+// video files once they are there. stop is called if the session ends before
+// the file is closed: whoever sends it may be waiting for the client.
+func (s *Sessions) File(token, name string, stop func()) (*File, error) {
 	s.mu.Lock()
 	n := s.sessions[sha256.Sum256([]byte(token))]
 	s.mu.Unlock()
@@ -252,7 +272,7 @@ func (s *Sessions) File(token, name string) (*File, error) {
 		f.Close()
 		return nil, ErrNotFound
 	}
-	n.files[f] = true
+	n.files[f] = stop
 	return &File{f: f, sessions: s, session: n, Modified: info.ModTime()}, nil
 }
 
@@ -278,6 +298,9 @@ func (s *Sessions) file(dir, name string) (_ *os.File, _ fs.FileInfo, err error)
 		return nil, nil, err
 	}
 	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = ErrNotFound
+	}
 	if err != nil {
 		f.Close()
 		return nil, nil, err

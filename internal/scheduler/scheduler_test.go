@@ -653,7 +653,7 @@ func TestWatchedRuns(t *testing.T) {
 		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg" {
 			b.Errorf("files: %s", f)
 		}
-		f, err := b.viewers.File(token, "001/seg-00000.m4s")
+		f, err := b.viewers.File(token, "001/seg-00000.m4s", func() {})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -673,7 +673,7 @@ func TestWatchedRuns(t *testing.T) {
 		if err := b.s.Delete(b.Context(), id); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := b.viewers.File(token, "index.m3u8"); err == nil || b.viewers.Watched(id) {
+		if _, err := b.viewers.File(token, "index.m3u8", func() {}); err == nil || b.viewers.Watched(id) {
 			b.Error("it's watched after it was deleted")
 		}
 	})

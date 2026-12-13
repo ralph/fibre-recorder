@@ -655,8 +655,8 @@ paths:
       description: |
         Works as soon as there are some seconds of media, also while it's
         still recording (`live`). Then the playlist grows until the recording
-        ends; players begin at its start. Once the recording is finished, the
-        session goes on as it is, and a new one plays the video files.
+        ends; players begin at its start. Once the video files are there, the
+        session goes on as it is, and a new one plays those.
 
         Sessions end 6 hours after their last use, at the latest after 24,
         when the recording is deleted, when the device that asked is revoked,
@@ -693,7 +693,9 @@ paths:
       tags: [playback]
       operationId: getMedia
       summary: A session's playlist or video file
-      description: "`index.m3u8`, or a video file. Takes `Range`."
+      description: |
+        `index.m3u8`, or a video file. Video files take `Range` and
+        `If-Range`. `HEAD` works as well.
       security: []
       parameters:
         - $ref: "#/components/parameters/Session"
@@ -1050,7 +1052,7 @@ components:
         No room next to other recordings (`conflict`), not possible in the
         recording's status (`invalid_state`), an `Idempotency-Key` that was
         used for something else (`idempotency_key_reused`), or too many
-        scheduled recordings (`limit_reached`).
+        scheduled recordings or playback sessions (`limit_reached`).
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

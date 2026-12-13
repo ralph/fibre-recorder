@@ -51,7 +51,9 @@ func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
 // the path must never be logged.
 func (s *server) media(w http.ResponseWriter, r *http.Request) {
 	name := path.Join(r.PathValue("run"), r.PathValue("file"))
-	f, err := s.Playback.File(r.PathValue("session"), name)
+	f, err := s.Playback.File(r.PathValue("session"), name, func() {
+		http.NewResponseController(w).SetWriteDeadline(time.Unix(1, 0))
+	})
 	var list []byte
 	if err == nil {
 		defer f.Close()

@@ -52,7 +52,7 @@ func (b *bench) create(device string) Session {
 
 // read is the content of a session's file, or the error.
 func (b *bench) read(s Session, name string) string {
-	f, err := b.File(s.Token, name)
+	f, err := b.File(s.Token, name, func() {})
 	if err != nil {
 		return err.Error()
 	}
@@ -127,6 +127,10 @@ func TestRunsThenFiles(t *testing.T) {
 	if !b.Watched("r1") || b.Watched("r2") {
 		t.Error("the runs are watched")
 	}
+	if err := os.Mkdir(filepath.Join(b.root, dir, "part7.mp4"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b.expect(files, map[string]string{"part7.mp4": "not found"})
 	f, _, err := b.Thumbnail(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +169,7 @@ func TestExpiry(t *testing.T) {
 		t.Error("it has been used")
 	}
 	// Reading for long counts as well.
-	f, err := b.File(s.Token, "index.m3u8")
+	f, err := b.File(s.Token, "index.m3u8", func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +202,8 @@ func TestEnd(t *testing.T) {
 	if b.Watched("r1") {
 		t.Error("who plays the files doesn't need the runs")
 	}
-	f, err := b.File(one.Token, "index.m3u8")
+	stopped := false
+	f, err := b.File(one.Token, "index.m3u8", func() { stopped = true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,8 +212,8 @@ func TestEnd(t *testing.T) {
 	if _, err := io.ReadAll(f); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a revoked device reads on: %v", err)
 	}
-	if _, err := f.f.Stat(); !errors.Is(err, os.ErrClosed) {
-		t.Errorf("its file is still open: %v", err)
+	if _, err := f.f.Stat(); !errors.Is(err, os.ErrClosed) || !stopped {
+		t.Errorf("its file is still open: %v, %v", err, stopped)
 	}
 	b.expect(one, map[string]string{"index.m3u8": "not found"})
 	// Its last request may have been let in before.
@@ -219,6 +224,10 @@ func TestEnd(t *testing.T) {
 	b.End("r2")
 	b.expect(admin, map[string]string{"index.m3u8": "index"})
 	b.End("r1")
+	// The database may still have it.
+	if _, err := b.Create(Recording{"r1", dir}, ""); !errors.Is(err, ErrNoMedia) {
+		t.Errorf("a deleted recording gets a session: %v", err)
+	}
 	b.expect(two, map[string]string{"index.m3u8": "not found"})
 	b.expect(admin, map[string]string{"index.m3u8": "not found"})
 }
@@ -236,5 +245,22 @@ func TestTooMany(t *testing.T) {
 	b.create("")
 	if n := len(b.sessions); n != 1 {
 		t.Errorf("%d sessions are kept", n)
+	}
+}
+
+// A session that ends while it's made isn't handed out.
+func TestEndsWhileCreating(t *testing.T) {
+	b := newBench(t)
+	b.write("index.m3u8", "index")
+	for want, end := range map[error]func(){ErrRevoked: func() { b.EndDevice("one") }, ErrNoMedia: func() { b.End("r1") }} {
+		device := "two"
+		if want == ErrRevoked {
+			device = "one"
+		}
+		b.Sessions.root = func() string { end(); return b.root }
+		if s, err := b.Create(Recording{"r1", dir}, device); err != want {
+			t.Errorf("%+v, %v, want %v", s, err, want)
+		}
+		b.Sessions = New(func() string { return b.root }, b.clk)
 	}
 }

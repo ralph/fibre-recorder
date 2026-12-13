@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,5 +147,45 @@ func TestRevokedDeviceStopsWatching(t *testing.T) {
 	wantProblem(t, f.do("GET", phone, "", ""), http.StatusNotFound, "not_found")
 	if rec := f.do("GET", admin, "", ""); rec.Code != http.StatusOK {
 		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+// Revoking a device also frees a connection on which it has stopped reading.
+func TestRevokedWhileSending(t *testing.T) {
+	f := newFixture(t, nil)
+	_, one, _ := f.withChannels(t)
+	id := f.withMedia(t, one, scheduler.StatusCompleted, map[string]string{"index.m3u8": "index", "recording.mp4": strings.Repeat("x", 64<<20)})
+	code, _, err := f.auth.NewPairingCode(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, token, err := f.auth.Pair(t.Context(), code, "Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := strings.Replace(f.play(t, id, token).URL, "index.m3u8", "recording.mp4", 1)
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		f.h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.Status)
+	}
+	time.Sleep(200 * time.Millisecond) // until it can't send any more
+	if rec := f.do("DELETE", "/api/v1/devices/"+d.ID, f.admin, ""); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Body)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("it still waits for the client")
+		resp.Body.Close()
 	}
 }
