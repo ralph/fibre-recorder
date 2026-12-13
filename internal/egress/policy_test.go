@@ -29,7 +29,7 @@ func TestClassify(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
-	own := []netip.Addr{netip.MustParseAddr("192.168.1.20"), netip.MustParseAddr("2001:db8::20")}
+	own := []netip.Addr{netip.MustParseAddr("192.168.1.20"), netip.MustParseAddr("2001:db8::20")} // unmapped, as interfaceAddrs gives them
 	cases := []struct {
 		ip           string
 		allowPrivate bool

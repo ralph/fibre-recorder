@@ -1,0 +1,19 @@
+package netaddr
+
+import (
+	"net/netip"
+	"testing"
+)
+
+func TestIsPrivate(t *testing.T) {
+	cases := map[string]bool{
+		"10.1.2.3": true, "172.16.0.1": true, "172.31.255.255": true, "192.168.1.10": true,
+		"100.64.0.1": true, "100.127.255.255": true, "fd12::5": true, "::ffff:192.168.1.10": true,
+		"172.32.0.1": false, "100.128.0.1": false, "203.0.113.10": false, "2001:db8::1": false, "127.0.0.1": false,
+	}
+	for in, want := range cases {
+		if got := IsPrivate(netip.MustParseAddr(in)); got != want {
+			t.Errorf("IsPrivate(%s) = %v, want %v", in, got, want)
+		}
+	}
+}
