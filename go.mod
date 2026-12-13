@@ -2,6 +2,9 @@ module fibre-recorder
 
 go 1.27
 
+// The newest patch release: govulncheck in CI fails on known standard-library issues.
+toolchain go1.27.5
+
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/google/uuid v1.6.0
