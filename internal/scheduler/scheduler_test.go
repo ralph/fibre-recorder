@@ -497,3 +497,59 @@ func TestReloadsThePlaylist(t *testing.T) {
 		}
 	})
 }
+
+// What is only cleaned up after a restart takes nobody's place.
+func TestCleanupTakesNoPlace(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.cfg.Recording.MaxConcurrent = 1
+		old := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
+		b.goTo("00:30")
+		b.stop()
+		if err := os.RemoveAll(filepath.Join(b.cfg.Paths.Recordings, b.must(old).Dir)); err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("02:00")
+		b.start()
+		r := b.create(Request{ChannelID: b.channels["Two"], Now: true, Duration: time.Hour})
+		b.goTo("02:01")
+		b.expect(old, "recording", "scheduled started")
+		b.expect(r, "recording", "scheduled started")
+	})
+}
+
+// A database that is locked for long costs no more than that.
+func TestLockedDatabase(t *testing.T) {
+	onBench(t, func(b *bench) {
+		r := b.create(Request{ChannelID: b.channels["One"], Start: b.at("01:00"), End: b.at("02:00"), PaddingBefore: new(time.Duration(0))})
+		b.goTo("00:59:29")
+		tx, err := b.st.DB().BeginTx(b.Context(), nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("00:59:37")
+		if err := tx.Rollback(); err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("00:59:45")
+		b.expect(r, "recording", "scheduled started")
+	})
+}
+
+// A guide that can't be read doesn't keep anything from being recorded.
+func TestUnreadableGuide(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide("one 01:00 02:00 Film", "two 01:00 02:00 Show")
+		film, show := b.book("One 01:00 Film"), b.book("Two 01:00 Show")
+		b.stop()
+		if _, err := b.st.DB().ExecContext(b.Context(), `UPDATE programmes SET end = 'soon' WHERE title = 'Film'`); err != nil {
+			b.Fatal(err)
+		}
+		b.start()
+		b.goTo("01:10")
+		b.expect(film, "recording", "scheduled started")
+		b.expect(show, "recording", "scheduled started")
+		b.guide("one 01:00 02:30 Film", "two 01:00 02:00 Show")
+		b.goTo("01:11")
+		b.expect(film, "recording", "scheduled started moved_by_guide")
+	})
+}

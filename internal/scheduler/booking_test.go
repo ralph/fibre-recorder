@@ -321,3 +321,20 @@ func TestList(t *testing.T) {
 		}
 	})
 }
+
+// A guide can have anything, and all of it can be recorded.
+func TestOddProgrammes(t *testing.T) {
+	onBench(t, func(b *bench) {
+		long := strings.TrimSpace(strings.Repeat("Long ", 60))
+		b.guide("one 00:00 14:00 Shop", "two 20:00 21:00 "+long)
+		if r := b.create(Request{ChannelID: b.channels["One"], Now: true}); !r.End.Equal(b.at("12:00")) || !r.FollowGuide {
+			b.Errorf("%+v", r)
+		}
+		if r := b.book("Two 20:00 " + long); len([]rune(r.Title)) > MaxTitle || !strings.HasSuffix(r.Title, "Long…") {
+			b.Errorf("title %q", r.Title)
+		}
+	})
+	if got := tidy(" a\n\tb\x00\xff "); got != "a b" {
+		t.Errorf("%q", got)
+	}
+}

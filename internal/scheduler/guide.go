@@ -25,7 +25,10 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 	first := r.Programme.Start
 	found, err := s.Library.Showings(ctx, r.ChannelID, r.Programme.Title, first.Add(-moveMax), first.Add(moveMax))
 	if err != nil {
-		return err
+		// The times it has are good enough to record for now.
+		s.followed = false
+		s.Log.Error("the guide can't be followed", "recording", r.ID, "err", err)
+		return nil
 	}
 	running := r.Status == StatusRecording || r.Origin == Now
 	best, ambiguous := nearest(found, r, running)

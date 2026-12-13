@@ -244,7 +244,7 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, req Request, now time.
 		case !req.End.IsZero():
 			r.End, r.PaddingAfter = req.End, 0
 		case p != nil:
-			r.End, follow = p.End, true
+			r.End, follow = earlier(p.End, now.Add(cfg.MaxDuration.Duration)), true
 		default:
 			r.End, r.PaddingAfter = now.Add(cfg.NowWithoutGuide.Duration), 0
 		}
@@ -271,7 +271,7 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, req Request, now time.
 	if follow {
 		r.FollowGuide, r.GuideStart = true, p.Start
 	}
-	r.Title = cmp.Or(req.Title, r.Title, r.ChannelName)
+	r.Title = cmp.Or(req.Title, tidy(r.Title), tidy(r.ChannelName), "?")
 	if req.PaddingBefore != nil {
 		r.PaddingBefore = *req.PaddingBefore
 	}
@@ -283,6 +283,16 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, req Request, now time.
 	}
 	r.EffectiveStart, r.EffectiveEnd = r.wants()
 	return r, nil
+}
+
+// tidy makes a title out of what a guide or a playlist has, which can be
+// anything.
+func tidy(s string) string {
+	s = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(s, ""), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+	if r := []rune(s); len(r) > MaxTitle {
+		s = strings.TrimSpace(string(r[:MaxTitle-1])) + "…"
+	}
+	return s
 }
 
 // check validates what a client can set.

@@ -179,6 +179,36 @@ func TestSegmentInHandIsKept(t *testing.T) {
 	})
 }
 
+// A network disk that comes back during the recording costs only the time
+// it was away.
+func TestFolderComesBack(t *testing.T) {
+	for _, over := range []bool{false, true} {
+		bubble(t, func(t *testing.T, dir string) {
+			b := newBench(t, dir, 60*sec, []step{media(6 * sec)})
+			b.src.repeat = true
+			if over { // there is media, and it only has to be repaired
+				b.run()
+				b = newBench(t, dir, 0, nil)
+				b.job.Source = nil
+			}
+			runs := filepath.Join(dir, runsDir)
+			away := runs + "-away"
+			os.Rename(runs, away)
+			if err := os.WriteFile(runs, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c := b.rec.Start(t.Context(), b.job)
+			time.Sleep(22 * sec)
+			os.Remove(runs)
+			os.Rename(away, runs)
+			<-c.Done()
+			if res := c.Result(); res.Outcome == Failed || res.Duration < 30*sec {
+				t.Errorf("over: %v, result %+v", over, res)
+			}
+		})
+	}
+}
+
 // A run without a manifest is lost in a restart, so it doesn't count.
 func TestManifestCannotBeWritten(t *testing.T) {
 	for _, passes := range []bool{true, false} {

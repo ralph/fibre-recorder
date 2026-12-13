@@ -33,6 +33,11 @@ const (
 	// A stream with its own clock lags behind ours. Its end is waited for
 	// this long, and a clock further off than that isn't believed.
 	maxLag = 2 * time.Minute
+	// folderRetry is how soon a folder that can't be used is tried again.
+	folderRetry = 5 * time.Second
+	// repairWait is how long the folder of a recording that only has to be
+	// repaired may stay unusable: there may be media in it.
+	repairWait = time.Hour
 	// minGap is the shortest gap worth an event.
 	minGap = time.Second
 )
@@ -77,13 +82,25 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 	if job.Source != nil {
 		defer job.Source.Close()
 	}
-	err := os.MkdirAll(filepath.Join(job.Dir, runsDir), dirMode)
 	var before []Run
-	if err == nil {
-		before, err = Reconcile(job.Dir)
-	}
-	if err != nil {
-		return Result{Outcome: Failed, Reasons: []Reason{Internal}, Err: err}
+	for began := r.Clock.Now(); ; {
+		err := os.MkdirAll(filepath.Join(job.Dir, runsDir), dirMode)
+		if err == nil {
+			before, err = Reconcile(job.Dir)
+		}
+		if err == nil {
+			break
+		}
+		if l.complete() && (job.Source != nil || r.Clock.Now().Sub(began) >= repairWait) {
+			return Result{Outcome: Failed, Reasons: []Reason{Internal}, Err: err}
+		}
+		// The disk may be back in time.
+		r.Log.Error("the recording's folder can't be used yet", "dir", job.Dir, "err", err)
+		select {
+		case <-ctx.Done():
+			return Result{Interrupted: true, Err: err}
+		case <-r.Clock.After(folderRetry):
+		}
 	}
 	for _, b := range before {
 		l.runs = append(l.runs, &run{Run: b, finished: true})

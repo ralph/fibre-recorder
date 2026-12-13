@@ -31,6 +31,10 @@ import (
 // disks can sleep.
 const lookEvery = 30 * time.Second
 
+// passRetry is how soon Run tries again after an error, like a database that
+// is locked for long: a recording may be about to start.
+const passRetry = 2 * time.Second
+
 // Options configures New. All are required.
 type Options struct {
 	DB      *sql.DB
@@ -56,7 +60,7 @@ type Scheduler struct {
 	// guide is the library's GuideChanges that every recording has followed.
 	// Only pass uses it.
 	guide    uint64
-	followed bool // false until the first pass
+	followed bool // false until the first pass, and after an error
 
 	// For tests.
 	capture     func(ctx context.Context, j recorder.Job) capture
@@ -99,7 +103,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 			if ctx.Err() == nil {
 				s.Log.Error("the recordings can't be looked after", "err", err)
 			}
-			next = s.Clock.Now().Add(lookEvery)
+			next = s.Clock.Now().Add(passRetry)
 		}
 		select {
 		case <-ctx.Done():
@@ -129,6 +133,7 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 	next := now.Add(lookEvery)
 	guide := s.Library.GuideChanges()
 	moved := !s.followed || guide != s.guide
+	s.followed = true
 	var open []*Recording
 	err := s.tx(ctx, func(tx *sql.Tx) (err error) {
 		if open, err = findOpen(ctx, tx); err != nil {
@@ -151,9 +156,10 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 		return s.saveAll(ctx, tx, open, now)
 	})
 	if err != nil {
+		s.followed = false
 		return next, err
 	}
-	s.guide, s.followed = guide, true
+	s.guide = guide
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -217,7 +223,7 @@ func (s *Scheduler) replan(ctx context.Context, tx *sql.Tx, recs []*Recording, n
 // startDue turns recordings that are due into running ones, as far as there
 // is room, and gives up on those whose time has passed.
 func (s *Scheduler) startDue(ctx context.Context, tx *sql.Tx, open []*Recording, now time.Time) error {
-	running := slices.DeleteFunc(slices.Clone(open), func(r *Recording) bool { return r.Status != StatusRecording })
+	running := slices.DeleteFunc(slices.Clone(open), func(r *Recording) bool { return !s.connected(r, now) })
 	var due []*Recording
 	for _, r := range open {
 		switch {
@@ -270,6 +276,18 @@ func (s *Scheduler) startDue(ctx context.Context, tx *sql.Tx, open []*Recording,
 		running = append(running, r)
 	}
 	return nil
+}
+
+// connected reports whether a recording has a connection, or is about to.
+// One that only gets repaired after a restart has none.
+func (s *Scheduler) connected(r *Recording, now time.Time) bool {
+	if r.Status != StatusRecording || r.occupies(now) {
+		return r.Status == StatusRecording
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[r.ID]
+	return j != nil && j.capture != nil
 }
 
 // fail ends a recording that has no media.
