@@ -67,12 +67,19 @@ type fakeCapture struct {
 	end     time.Time
 	stopped bool
 	dead    bool
+	deaf    bool // SetEnd comes too late
 	began   time.Time
 	done    chan struct{}
 	res     recorder.Result
 }
 
-func (c *fakeCapture) SetEnd(t time.Time)      { c.mu.Lock(); defer c.mu.Unlock(); c.end = t }
+func (c *fakeCapture) SetEnd(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.deaf {
+		c.end = t
+	}
+}
 func (c *fakeCapture) Stop()                   { c.mu.Lock(); defer c.mu.Unlock(); c.stopped = true }
 func (c *fakeCapture) Done() <-chan struct{}   { return c.done }
 func (c *fakeCapture) Result() recorder.Result { return c.res }
@@ -98,13 +105,13 @@ func (c *fakeCapture) run(ctx context.Context, lag time.Duration) {
 	for {
 		c.mu.Lock()
 		over := c.stopped || !time.Now().Before(c.end)
-		stopped := c.stopped
+		stopped, end := c.stopped, c.end
 		c.mu.Unlock()
 		if over || ctx.Err() != nil {
 			if !past {
 				time.Sleep(lag)
 			}
-			c.res = recorder.Result{Status: c.Status(), Interrupted: ctx.Err() != nil && !over, Outcome: recorder.Completed}
+			c.res = recorder.Result{Status: c.Status(), Interrupted: ctx.Err() != nil && !over, Outcome: recorder.Completed, End: end}
 			switch {
 			case c.dead:
 				c.res.Outcome, c.res.Reasons, c.res.Err = recorder.Failed, []recorder.Reason{recorder.SourceUnavailable}, errors.New("the server answered 404")

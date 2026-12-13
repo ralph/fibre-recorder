@@ -472,7 +472,7 @@ paths:
                     start: { type: string, format: date-time }
                     title: { type: string }
                 start_at: { type: string, format: date-time, description: "Without padding. May be past: the rest is recorded." }
-                end_at: { type: string, format: date-time }
+                end_at: { type: string, format: date-time, description: "With start_at, at least a minute after it." }
                 now: { type: boolean }
                 duration_seconds: { type: integer, minimum: 60, description: Only with now. }
                 follow_guide: { type: boolean, description: "Move with the programme. Default: true for a programme." }

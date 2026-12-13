@@ -65,6 +65,18 @@ func TestServeStartsAndStops(t *testing.T) {
 	}
 	waitForSnapshot(t, filepath.Join(data, "backups"))
 
+	// Two of them would record into the same files.
+	err := Serve(t.Context(), Options{
+		ConfigPath: filepath.Join(data, "fibre-recorder.toml"),
+		Sets:       []string{"listen=127.0.0.1:0", "paths.data=" + data, "paths.recordings=" + filepath.Join(dir, "recordings")},
+		GOOS:       "linux",
+		Log:        io.Discard,
+		Ready:      func(string) { t.Error("there are two servers"); cancel() },
+	})
+	if err == nil || !strings.Contains(err.Error(), "another server") {
+		t.Errorf("a second server: %v", err)
+	}
+
 	cancel()
 	select {
 	case err := <-errc:

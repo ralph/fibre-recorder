@@ -39,6 +39,7 @@ func TestCreateRefuses(t *testing.T) {
 			"an end before the start":   {Request{ChannelID: one, Start: end, End: start}, ErrInvalid},
 			"in the past":               {Request{ChannelID: one, Start: b.at("10:00"), End: b.at("11:00")}, ErrInvalid},
 			"too long":                  {Request{ChannelID: one, Start: start, End: start.Add(12*time.Hour + time.Second)}, ErrInvalid},
+			"too short":                 {Request{ChannelID: one, Start: start, End: start.Add(59 * time.Second)}, ErrInvalid},
 			"negative padding":          {Request{ChannelID: one, Start: start, End: end, PaddingBefore: new(-time.Second)}, ErrInvalid},
 			"a lot of padding":          {Request{ChannelID: one, Start: start, End: end, PaddingAfter: new(MaxPadding + time.Second)}, ErrInvalid},
 			"a long title":              {Request{ChannelID: one, Start: start, End: end, Title: strings.Repeat("ü", MaxTitle+1)}, ErrInvalid},
@@ -267,7 +268,7 @@ func TestDelete(t *testing.T) {
 			b.Fatal(err)
 		}
 		dir := b.must(r).Dir
-		for _, bad := range []string{".", "..", "../x", "/", "2000/..", "2000"} {
+		for _, bad := range []string{".", "..", "../x", "/", "2000/..", "2000", "cache/session", "2026/somebody else's", "cache/" + filepath.Base(dir), filepath.Base(dir)} {
 			if _, err := b.st.DB().Exec(`UPDATE recordings SET dir = ? WHERE id = ?`, bad, r.ID); err != nil {
 				b.Fatal(err)
 			}

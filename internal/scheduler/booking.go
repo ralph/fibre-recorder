@@ -308,6 +308,9 @@ func (s *Scheduler) check(r *Recording, now time.Time) (err error) {
 		return invalid("title has control characters")
 	case !r.End.After(r.Start):
 		return invalid("the end must be after the start")
+	case r.Origin == Manual && r.End.Sub(r.Start) < minNow:
+		// The next one on the same connection may take half a minute of it.
+		return invalid("a recording must be at least %d seconds long", int(minNow.Seconds()))
 	case !r.End.After(now):
 		return invalid("the end must be in the future")
 	case r.End.Sub(r.Start) > most:

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,8 +141,9 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 			return err
 		}
 		for _, r := range open {
-			// A guide for a thousand recordings isn't read every time.
-			if moved || r.Status == StatusRecording {
+			// A guide for a thousand recordings isn't read every time. What
+			// starts now needs the latest, which may not be counted yet.
+			if moved || r.Status == StatusRecording || !now.Before(r.connects()) {
 				if err := s.follow(ctx, tx, r, now); err != nil {
 					return err
 				}
@@ -331,9 +333,11 @@ func (s *Scheduler) folder(r *Recording) string {
 // removeFolder deletes a recording's files. Links that lead out of the
 // recordings folder aren't followed.
 func (s *Scheduler) removeFolder(r *Recording) error {
-	// It's always year/name. Anything else could be a year, or all of them.
+	// It's always as finalize.Folder makes it. Anything else could be
+	// somebody else's, or all of them.
 	dir := filepath.Clean(r.Dir)
-	if !filepath.IsLocal(dir) || filepath.Dir(dir) == "." {
+	year, name := filepath.Split(dir)
+	if len(year) != len("2006/") || strings.Contains(year, ".") || !strings.HasSuffix(name, " ["+r.ID[len(r.ID)-8:]+"]") {
 		return fmt.Errorf("recording %s has no folder of its own", r.ID)
 	}
 	root, err := os.OpenRoot(s.Config().Paths.Recordings)

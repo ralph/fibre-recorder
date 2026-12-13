@@ -489,6 +489,60 @@ func TestStopAndSetEnd(t *testing.T) {
 	})
 }
 
+// Once it has ended, a later end doesn't change what it came to: whoever
+// moved it sees that in the result.
+func TestSetEndTooLate(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 30*sec, []step{media(6 * sec)})
+		b.src.repeat, b.runner.slow = true, 3*sec
+		c := b.rec.Start(t.Context(), b.job)
+		time.Sleep(31 * sec)
+		c.SetEnd(b.job.End.Add(time.Hour))
+		<-c.Done()
+		b.expect(c.Result(), Completed, "", "started")
+		if got := c.Result().End; !got.Equal(b.job.End) {
+			t.Errorf("end %v", got)
+		}
+		// Not even between the decision and the cleaning up.
+		l := &loop{Recorder: b.rec, ctx: t.Context(), c: &Capture{end: time.Now()}}
+		before := l.complete()
+		l.c.SetEnd(time.Now().Add(time.Hour))
+		if !before || !l.complete() {
+			t.Error("it goes on after its end")
+		}
+	})
+}
+
+// After a restart the recorder may be faster than a network disk. One that
+// is lost keeps nothing from being recorded.
+func TestResumedBeforeTheDisk(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		bubble(t, func(t *testing.T, dir string) {
+			b := newBench(t, dir, 600*sec, []step{media(6 * sec)})
+			b.src.repeat, b.job.Resumed = true, true
+			away := dir + "-away"
+			if err := os.Rename(dir, away); err != nil {
+				t.Fatal(err)
+			}
+			c := b.rec.Start(t.Context(), b.job)
+			time.Sleep(62 * sec)
+			if _, err := os.Stat(dir); err == nil {
+				t.Error("there's a new folder")
+			}
+			min, max := 520*sec, 540*sec
+			if lost {
+				min, max = 280*sec, 300*sec
+			} else if err := os.Rename(away, dir); err != nil {
+				t.Fatal(err)
+			}
+			<-c.Done()
+			if res := c.Result(); res.Duration < min || res.Duration > max {
+				t.Errorf("lost: %v, duration %v", lost, res.Duration)
+			}
+		})
+	}
+}
+
 func TestRestart(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
 		b := newBench(t, dir, 120*sec, []step{media(6 * sec)})

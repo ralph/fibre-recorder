@@ -566,3 +566,68 @@ func TestUnreadableGuide(t *testing.T) {
 		b.expect(late, "scheduled", "scheduled moved_by_guide")
 	})
 }
+
+// A later end that comes when the capture has just ended still counts.
+func TestLongerAtTheLastMoment(t *testing.T) {
+	onBench(t, func(b *bench) {
+		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
+		b.goTo("00:30")
+		first := b.started()[0]
+		first.mu.Lock()
+		first.deaf = true
+		first.mu.Unlock()
+		b.goTo("00:59:59")
+		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("02:00"))}); err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("01:30")
+		b.expect(r, "recording", "scheduled started changed started")
+		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("02:10"))}); err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("02:09")
+		b.expect(r, "recording", "scheduled started changed started changed")
+		b.goTo("02:11")
+		if got := b.expect(r, "completed", "scheduled started changed started changed finished"); len(b.started()) != 2 || got.Open {
+			b.Errorf("%d captures, %+v", len(b.started()), got)
+		}
+	})
+}
+
+// Padding doesn't take the place of somebody who has a right to it.
+func TestPaddingAgainstOthers(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.cfg.Recording.MaxConcurrent = 1
+		b.guide("one 09:30 10:30 Film", "two 12:00 13:00 Show")
+		film := b.book("One 09:30 Film")
+		show := b.create(Request{ChannelID: b.channels["Two"], Programme: &ProgrammeRef{b.at("12:00"), "Show"}, PaddingBefore: new(time.Hour)})
+		b.guide("one 09:30 10:30 Film", "two 10:00 11:00 Show")
+		b.skipTo("08:50")
+		b.goTo("09:35")
+		b.expect(film, "recording", "scheduled started")
+		b.expect(show, "scheduled", "scheduled moved_by_guide")
+	})
+}
+
+// The next showing isn't the same one, even if it starts right at the end.
+func TestNextShowing(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide("one 01:00 01:30 News", "one 01:30 02:00 News")
+		r := b.book("One 01:00 News")
+		b.goTo("01:10")
+		b.guide("one 01:30 02:00 News")
+		b.goTo("01:12")
+		if got := b.expect(r, "recording", "scheduled started"); !got.End.Equal(b.at("01:30")) {
+			b.Errorf("%+v", got)
+		}
+		// Not even if it's recorded for longer.
+		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("01:40"))}); err != nil {
+			b.Fatal(err)
+		}
+		b.guide("one 01:30 02:01 News")
+		b.goTo("01:14")
+		if got := b.expect(r, "recording", "scheduled started changed"); !got.End.Equal(b.at("01:40")) {
+			b.Errorf("%+v", got)
+		}
+	})
+}

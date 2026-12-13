@@ -38,7 +38,8 @@ func (r *Recording) connects() time.Time {
 // start, less the preflight. The later one goes without its padding before.
 //
 // For a recording that has no place even so, blocked lists those in its way.
-// It keeps the window it wants, and the others go on as if it weren't there.
+// It goes without its padding before, which could only take somebody's
+// place, and the others go on as if it weren't there.
 func plan(recs []*Recording, limit int, now time.Time) (blocked map[string][]*Recording) {
 	blocked = map[string][]*Recording{}
 	order := slices.DeleteFunc(slices.Clone(recs), func(r *Recording) bool { return !r.occupies(now) })
@@ -95,6 +96,7 @@ next:
 		for _, playlist := range []bool{true, false} {
 			if all, yield, over := busy(playlist); over > len(yield) {
 				blocked[r.ID] = all
+				r.EffectiveStart = later(r.EffectiveStart, r.Start)
 				continue next
 			}
 		}

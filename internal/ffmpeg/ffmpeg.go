@@ -198,8 +198,8 @@ func (p *process) Finish() {
 func (p *process) Segments() ([]Segment, error) {
 	path := filepath.Join(p.dir, listFile)
 	fi, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	if errors.Is(err, os.ErrNotExist) && len(p.segments) == 0 {
+		return nil, nil // not yet
 	}
 	if err != nil || fi.Size() == p.listSize {
 		return p.segments, err

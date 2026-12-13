@@ -27,7 +27,7 @@ const (
 type job struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
-	capture capture // nil if it was over before
+	capture capture // nil if it was over before; Scheduler.mu guards it
 }
 
 // begin starts to work on a recording: the capture if its time isn't over,
@@ -49,8 +49,20 @@ func (s *Scheduler) begin(ctx context.Context, r *Recording) *job {
 			if !s.resume(ctx, &rec) {
 				return
 			}
-		} else if !s.watch(ctx, &rec, j.capture, events) {
-			return
+		} else {
+			done, again := s.watch(ctx, &rec, j.capture, events)
+			for again { // its end was moved at the last moment
+				var c capture
+				c, events = s.start(ctx, &rec, rec.EffectiveEnd, s.open(&rec))
+				s.mu.Lock()
+				j.capture = c
+				s.mu.Unlock()
+				s.poke() // the end may have moved once more
+				done, again = s.watch(ctx, &rec, c, events)
+			}
+			if !done {
+				return
+			}
 		}
 		s.poke()
 		s.finish(ctx, &rec)
@@ -60,36 +72,38 @@ func (s *Scheduler) begin(ctx context.Context, r *Recording) *job {
 
 // open returns a channel's stream.
 func (s *Scheduler) open(r *Recording) source.Source {
+	id, playlist, channel := r.ID, r.playlist, r.ChannelID // r changes meanwhile
 	return source.New(source.Options{
 		Fetch:     s.Fetch,
 		Clock:     s.Clock,
 		MaxHeight: s.Config().Sources.MaxHeight,
 		Resolve: func(ctx context.Context, failed bool) (source.Target, error) {
 			if failed {
-				if err := s.Library.ReloadPlaylist(ctx, r.playlist); err != nil {
-					s.Log.Warn("the playlist can't be loaded again", "recording", r.ID, "err", err)
+				if err := s.Library.ReloadPlaylist(ctx, playlist); err != nil {
+					s.Log.Warn("the playlist can't be loaded again", "recording", id, "err", err)
 				}
 			}
-			stream, err := s.Library.StreamFor(ctx, r.ChannelID)
+			stream, err := s.Library.StreamFor(ctx, channel)
 			return source.Target{URL: stream.URL, Header: stream.Header()}, err
 		},
 	})
 }
 
 func (s *Scheduler) start(ctx context.Context, r *Recording, end time.Time, src source.Source) (capture, chan recorder.Event) {
-	events := make(chan recorder.Event, 256)
-	return s.capture(ctx, recorder.Job{Dir: s.folder(r), Start: r.EffectiveStart, End: end, Source: src, Event: func(e recorder.Event) {
+	events, id := make(chan recorder.Event, 256), r.ID // r changes meanwhile
+	return s.capture(ctx, recorder.Job{Dir: s.folder(r), Start: r.EffectiveStart, End: end, Resumed: r.PlaybackAvailable(), Source: src, Event: func(e recorder.Event) {
 		select {
 		case events <- e:
 		default:
-			s.Log.Warn("an event is lost: the database is too slow", "recording", r.ID, "kind", e.Kind)
+			s.Log.Warn("an event is lost: the database is too slow", "recording", id, "kind", e.Kind)
 		}
 	}}), events
 }
 
-// watch stores what a capture does, until it ends. It returns false if
-// there's nothing more to do for now.
-func (s *Scheduler) watch(ctx context.Context, r *Recording, c capture, events chan recorder.Event) bool {
+// watch stores what a capture does, until it ends. done means that its files
+// can be made, again that it has to go on: it ended before it heard of a
+// later end. If it's neither, there's nothing more to do for now.
+func (s *Scheduler) watch(ctx context.Context, r *Recording, c capture, events chan recorder.Event) (done, again bool) {
 	timer := s.Clock.After(s.statusEvery)
 	for {
 		var batch []recorder.Event
@@ -118,16 +132,21 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c capture, events c
 				}
 			}
 			r.progress(status)
+			again = false
 			if !over || res.Interrupted {
+				return nil
+			}
+			if r.StoppedAt.IsZero() && r.EffectiveEnd.After(res.End) && now.Before(r.EffectiveEnd) {
+				again = true
 				return nil
 			}
 			return s.captured(ctx, tx, r, res, now)
 		})
 		if over || !ok {
-			if ok && r.Status != StatusFinalizing && !res.Interrupted {
+			if ok && !again && r.Status != StatusFinalizing && !res.Interrupted {
 				s.removeEmpty(r)
 			}
-			return ok && r.Status == StatusFinalizing
+			return ok && r.Status == StatusFinalizing, ok && again
 		}
 	}
 }
@@ -224,7 +243,8 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 	}
 	c, events := s.start(ctx, r, end, nil)
 	if r.Status == StatusRecording {
-		return s.watch(ctx, r, c, events)
+		done, _ := s.watch(ctx, r, c, events) // its time is over
+		return done
 	}
 	<-c.Done()
 	res := c.Result()

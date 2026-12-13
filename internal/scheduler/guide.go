@@ -67,6 +67,8 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 // had it. Two that are equally close are ambiguous.
 func nearest(found []library.Programme, r *Recording, running bool) (best *library.Programme, ambiguous bool) {
 	var distance time.Duration
+	// Where the programme ends if nobody makes it longer.
+	last := earlier(r.End, r.GuideStart.Add(r.Programme.End.Sub(r.Programme.Start)))
 	for i := range found {
 		p := &found[i]
 		if p.Episode != "" && r.Programme.Episode != "" && p.Episode != r.Programme.Episode {
@@ -74,7 +76,7 @@ func nearest(found []library.Programme, r *Recording, running bool) (best *libra
 		}
 		// What starts after the end of a programme that is on isn't the
 		// same one, but a repeat.
-		if running && p.Start.After(r.End) {
+		if running && !p.Start.Before(last) {
 			continue
 		}
 		d := p.Start.Sub(r.GuideStart).Abs()
