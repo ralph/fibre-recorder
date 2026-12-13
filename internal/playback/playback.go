@@ -57,8 +57,9 @@ type Sessions struct {
 
 type session struct {
 	recording, dir, device string
-	runs                   bool      // it plays the runs, not the finished files
-	until, last            time.Time // when it ends if it isn't used, and in any case
+	runs                   bool              // it plays the runs, not the finished files
+	until, last            time.Time         // when it ends if it isn't used, and in any case
+	files                  map[*os.File]bool // that are open
 }
 
 // New returns Sessions for the recordings below the folder root.
@@ -86,7 +87,7 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 	now := s.clk.Now()
 	// The runs are claimed first and looked for then: whoever deletes them
 	// sees that, or they are gone and there are files instead.
-	n := &session{recording: r.ID, dir: r.Dir, device: device, runs: true, until: now.Add(idle), last: now.Add(longest)}
+	n := &session{recording: r.ID, dir: r.Dir, device: device, runs: true, until: now.Add(idle), last: now.Add(longest), files: map[*os.File]bool{}}
 	if err := s.add(key, n, now); err != nil {
 		return Session{}, err
 	}
@@ -167,7 +168,12 @@ func (s *Sessions) end(which func(*session) bool) {
 		if !which(n) {
 			return false
 		}
-		n.until = time.Time{} // for files that are still open
+		n.until = time.Time{}
+		// A client that has stopped reading would keep them open, and then
+		// a network folder can't be deleted.
+		for f := range n.files {
+			f.Close()
+		}
 		return true
 	})
 }
@@ -240,6 +246,13 @@ func (s *Sessions) File(token, name string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n.until.IsZero() { // it was ended meanwhile
+		f.Close()
+		return nil, ErrNotFound
+	}
+	n.files[f] = true
 	return &File{f: f, sessions: s, session: n, Modified: info.ModTime()}, nil
 }
 
@@ -273,7 +286,7 @@ func (s *Sessions) file(dir, name string) (_ *os.File, _ fs.FileInfo, err error)
 }
 
 // File is an open file of a session. Reading it keeps the session going, and
-// fails once that has ended. That rules out sendfile, which costs some CPU
+// fails with ErrNotFound once that has ended. That rules out sendfile, which costs some CPU
 // in a fast download and nothing that matters while playing.
 type File struct {
 	Modified time.Time
@@ -287,10 +300,20 @@ func (f *File) Read(p []byte) (int, error) {
 	if !f.sessions.use(f.session) {
 		return 0, ErrNotFound
 	}
-	return f.f.Read(p)
+	n, err := f.f.Read(p)
+	if errors.Is(err, os.ErrClosed) { // the session has just ended
+		err = ErrNotFound
+	}
+	return n, err
 }
 
 func (f *File) Seek(offset int64, whence int) (int64, error) { return f.f.Seek(offset, whence) }
-func (f *File) Close() error                                 { return f.f.Close() }
+
+func (f *File) Close() error {
+	f.sessions.mu.Lock()
+	defer f.sessions.mu.Unlock()
+	delete(f.session.files, f.f)
+	return f.f.Close()
+}
 
 var _ io.ReadSeekCloser = (*File)(nil)

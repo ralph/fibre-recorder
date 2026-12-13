@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -77,13 +78,23 @@ func TestServeStartsAndStops(t *testing.T) {
 		t.Errorf("a second server: %v", err)
 	}
 
+	// It doesn't wait for a client that takes forever.
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "POST /api/v1/pair HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
 	cancel()
 	select {
 	case err := <-errc:
 		if err != nil {
 			t.Errorf("Serve: %v", err)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(8 * time.Second):
 		t.Fatal("server didn't stop")
 	}
 }

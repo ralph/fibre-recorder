@@ -204,8 +204,11 @@ func TestEnd(t *testing.T) {
 	}
 	defer f.Close()
 	b.EndDevice("one")
-	if _, err := io.ReadAll(f); err == nil {
-		t.Error("a revoked device reads on")
+	if _, err := io.ReadAll(f); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a revoked device reads on: %v", err)
+	}
+	if _, err := f.f.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("its file is still open: %v", err)
 	}
 	b.expect(one, map[string]string{"index.m3u8": "not found"})
 	// Its last request may have been let in before.

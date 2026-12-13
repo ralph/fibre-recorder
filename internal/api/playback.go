@@ -52,6 +52,13 @@ func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
 func (s *server) media(w http.ResponseWriter, r *http.Request) {
 	name := path.Join(r.PathValue("run"), r.PathValue("file"))
 	f, err := s.Playback.File(r.PathValue("session"), name)
+	var list []byte
+	if err == nil {
+		defer f.Close()
+		if name == playback.IndexFile {
+			list, err = io.ReadAll(f)
+		}
+	}
 	if errors.Is(err, playback.ErrNotFound) {
 		problem(w, http.StatusNotFound, codeNotFound, "the session has ended, or has no such file")
 		return
@@ -60,15 +67,9 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	defer f.Close()
 	w.Header().Set("Cache-Control", "no-store") // neither what's in it nor its URL
 	if name == playback.IndexFile {
-		b, err := io.ReadAll(f)
-		if err != nil {
-			s.internalError(w, r, err)
-			return
-		}
-		writePlaylist(w, r, b)
+		writePlaylist(w, r, list)
 		return
 	}
 	w.Header().Set("Content-Type", "video/mp4")

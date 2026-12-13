@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -71,7 +72,8 @@ func (s *server) listDevices(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.Auth.Revoke(r.Context(), id)
+	// Its sessions have to end as well, also if the client doesn't wait.
+	err := s.Auth.Revoke(context.WithoutCancel(r.Context()), id)
 	switch {
 	case errors.Is(err, auth.ErrNotFound):
 		problem(w, http.StatusNotFound, codeNotFound, "no such device")

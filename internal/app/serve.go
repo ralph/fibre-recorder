@@ -208,7 +208,7 @@ func Serve(ctx context.Context, o Options) error {
 	for {
 		select {
 		case <-ctx.Done():
-			shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stop()
 			log.Info("shutting down")
 			err := srv.Shutdown(shutdownCtx)
