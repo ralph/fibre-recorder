@@ -1,0 +1,72 @@
+# Archives for Linux and macOS and the GitHub release. The images and the
+# Homebrew formula are made by .github/workflows/release.yml.
+version: 2
+project_name: fibre-recorder
+
+builds:
+  - &build
+    id: linux
+    main: ./cmd/fibre-recorder
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: -s -w -X fibre-recorder/internal/buildinfo.Version={{ .Version }} -X fibre-recorder/internal/buildinfo.Commit={{ .ShortCommit }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux]
+    goarch: [amd64, arm64]
+  - <<: *build
+    id: macos
+    goos: [darwin]
+
+universal_binaries:
+  - id: macos
+    ids: [macos]
+    name_template: fibre-recorder
+    replace: true
+
+# Without the certificate (pull requests, prereleases) the binary isn't signed.
+notarize:
+  macos:
+    - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
+      ids: [macos]
+      sign:
+        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
+        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
+        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        wait: true
+        timeout: 20m
+
+archives:
+  - id: linux
+    ids: [linux]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_linux_{{ .Arch }}"
+    files:
+      - src: packaging/systemd/fibre-recorder.service
+        strip_parent: true
+  - id: macos
+    ids: [macos]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_macos"
+    files: [none*]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github-native
+
+release:
+  prerelease: auto
+  replace_existing_artifacts: true
+  extra_files:
+    - glob: api/openapi.yaml
+    - glob: release/compose.yaml
+  footer: |
+    ## Docker
+
+    `{{ envOrDefault "IMAGE" "ghcr.io/OWNER/fibre-recorder" }}:{{ .Version }}`, digest `{{ envOrDefault "IMAGE_DIGEST" "none" }}`
+
+    ## Updating
+
+    The database is upgraded at the first start, after a snapshot in the folder `backups`. There is no way back to an older version without that snapshot: see [Backup](https://github.com/{{ envOrDefault "GITHUB_REPOSITORY" "OWNER/fibre-recorder" }}/blob/{{ .Tag }}/docs/guide/backup.md).

@@ -58,6 +58,11 @@ func TestWriteDefaultKeepsExistingFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("listen = \":9000\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The folder may be read-only, e.g. /etc for a systemd service.
+	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(filepath.Dir(path), 0o700)
 	wrote, err := WriteDefault(path, Defaults("linux", ""))
 	if err != nil || wrote {
 		t.Fatalf("WriteDefault overwrote or failed: %v, %v", wrote, err)

@@ -1,0 +1,38 @@
+# Guide: docs/guide/linux.md
+[Unit]
+Description=Fibre Recorder
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=fibre-recorder
+Group=fibre-recorder
+ExecStart=/usr/local/bin/fibre-recorder serve
+ExecReload=kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=10
+
+# Settings: /var/lib/fibre-recorder/fibre-recorder.toml, made at the first start.
+StateDirectory=fibre-recorder
+StateDirectoryMode=0700
+Environment=FIBRE_RECORDER_PATHS_DATA=/var/lib/fibre-recorder
+# Another folder for the recordings also has to be in ReadWritePaths.
+Environment=FIBRE_RECORDER_PATHS_RECORDINGS=/srv/fibre-recorder
+ReadWritePaths=/srv/fibre-recorder
+
+# The recorder ends ffmpeg itself, so that the last seconds are kept.
+KillMode=mixed
+TimeoutStopSec=45
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

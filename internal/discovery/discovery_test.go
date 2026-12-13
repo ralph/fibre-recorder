@@ -446,7 +446,7 @@ func TestWhere(t *testing.T) {
 func TestNotReady(t *testing.T) {
 	onBench(t, nil, func(b *bench, _ func()) {
 		b.set(func() { b.nets, b.down = []link{home}, errors.New("no route to host") })
-		time.Sleep(time.Minute)
+		time.Sleep(70 * time.Second) // between two looks at the networks
 		b.set(func() { b.down = nil })
 		time.Sleep(20 * time.Second)
 		b.expect("eth0"+all, "eth0"+all)

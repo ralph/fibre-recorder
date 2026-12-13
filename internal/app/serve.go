@@ -68,7 +68,7 @@ func Serve(ctx context.Context, o Options) error {
 
 	wrote, err := config.WriteDefault(o.ConfigPath, config.Defaults(o.GOOS, o.Home))
 	if err != nil {
-		return fmt.Errorf("writing default config: %w", err)
+		return fmt.Errorf("writing default config: %w", hint(err))
 	}
 	cfg, err := LoadConfig(o)
 	if err != nil {
@@ -85,8 +85,11 @@ func Serve(ctx context.Context, o Options) error {
 	}
 
 	// Two servers would record the same into the same files.
-	if err := os.MkdirAll(cfg.Paths.Data, 0o700); err != nil {
-		return fmt.Errorf("data folder: %w", err)
+	if err := folder("data", cfg.Paths.Data, 0o700); err != nil {
+		return err
+	}
+	if err := folder("recordings", cfg.Paths.Recordings, 0o755); err != nil {
+		return err
 	}
 	unlock, err := fsutil.Lock(filepath.Join(cfg.Paths.Data, "server.lock"))
 	switch {
@@ -103,9 +106,6 @@ func Serve(ctx context.Context, o Options) error {
 		return err
 	}
 	defer st.Close()
-	if err := os.MkdirAll(cfg.Paths.Recordings, 0o755); err != nil {
-		return fmt.Errorf("recordings folder: %w", err)
-	}
 
 	serverID, err := st.ServerID(ctx)
 	if err != nil {
@@ -239,6 +239,33 @@ func Serve(ctx context.Context, o Options) error {
 			reload(o, &current, log)
 		}
 	}
+}
+
+// folder makes a folder if needed and tries to write there. Otherwise only
+// the first recording would show that it's the wrong user's.
+func folder(name, path string, mode fs.FileMode) error {
+	err := os.MkdirAll(path, mode)
+	if err == nil {
+		var f *os.File
+		if f, err = os.CreateTemp(path, ".write-test.*.tmp"); err == nil {
+			f.Close()
+			err = os.Remove(f.Name())
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%s folder: %w", name, hint(err))
+	}
+	return nil
+}
+
+// hint adds what to do if a folder belongs to somebody else, which is what
+// goes wrong most with a container.
+func hint(err error) error {
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	return fmt.Errorf("%w (the server runs as user %d:%d: give that user the folder, or run the server as its owner, in Docker with \"user:\" in compose.yaml)",
+		err, os.Getuid(), os.Getgid())
 }
 
 // firstPairingCode logs a pairing code while no device is paired, so the

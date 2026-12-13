@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"text/template"
@@ -26,6 +27,9 @@ func DefaultFile(d Config) string {
 // WriteDefault writes the commented config file to path unless a file is
 // already there. It reports whether it wrote one.
 func WriteDefault(path string, d Config) (bool, error) {
+	if _, err := os.Stat(path); err == nil {
+		return false, nil // and its folder may be read-only
+	}
 	err := fsutil.WriteNew(path, []byte(DefaultFile(d)))
 	if errors.Is(err, fs.ErrExist) {
 		return false, nil
