@@ -1,0 +1,40 @@
+# Fibre Recorder configuration.
+# Every option is listed with its default value. Remove the leading "# " to change one.
+# Each option can also be set with an environment variable: FIBRE_RECORDER_ plus the
+# key in capitals, sections joined with "_" (e.g. FIBRE_RECORDER_RECORDING_MAX_CONCURRENT=3).
+
+# listen = ":8080"
+# name = ""                      # shown to clients; empty means the host name
+# exposure = "lan"               # "lan", or "internet" (needs [tls] or trusted_proxies)
+# public_url = ""                # e.g. "https://tv.example.invalid", reported to clients
+# trusted_proxies = []           # reverse proxies allowed to forward client addresses, e.g. ["192.168.1.2/32"]
+
+[paths]
+# data = {{printf "%q" .Paths.Data}}
+# recordings = {{printf "%q" .Paths.Recordings}}
+
+[recording]
+# max_concurrent = 2
+# padding_before = "2m"
+# padding_after = "10m"
+# max_duration = "12h"
+# now_without_guide = "1h"       # "record now" length when the guide has nothing on air
+# gap_tolerance = "10s"          # more missing time than this makes a recording "partial"
+# disk_reserve = "2GB"           # recording stops when less space than this is left
+
+[sources]
+# allow_private = true           # record from LAN sources (TVHeadend, SAT>IP, ...)
+
+[refresh]
+# playlists = "24h"
+# guide = "6h"
+
+[tls]
+# cert_file = ""
+# key_file = ""
+
+[transcode]
+# video = "off"                  # video conversion comes in a later version
+
+[backup]
+# keep = 7                       # daily database snapshots in <data>/backups; 0 turns them off
