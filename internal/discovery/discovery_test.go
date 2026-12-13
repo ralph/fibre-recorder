@@ -16,8 +16,6 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
-
-	"fibre-recorder/internal/clock"
 )
 
 const (
@@ -61,7 +59,9 @@ type bench struct {
 	name   string
 	nets   []link
 	joined map[int]bool
-	fail   error
+	fail   error // to join
+	down   error // to send
+	slept  time.Duration
 	out    []sent
 	closed chan struct{}
 }
@@ -95,7 +95,19 @@ func (b *bench) leave(l link) error {
 	delete(b.joined, l.index)
 	return nil
 }
-func (b *bench) multicast(l link, m []byte) error { return b.record(l.name, m) }
+func (b *bench) multicast(l link, m []byte) error {
+	b.mu.Lock()
+	down := b.down
+	b.mu.Unlock()
+	if down != nil {
+		return down
+	}
+	return b.record(l.name, m)
+}
+
+// The bench is a clock that can jump, as after a sleep.
+func (b *bench) Now() time.Time                         { b.mu.Lock(); defer b.mu.Unlock(); return time.Now().Add(b.slept) }
+func (b *bench) After(d time.Duration) <-chan time.Time { return time.After(d) }
 func (b *bench) send(to netip.AddrPort, m []byte) error {
 	return b.record(to.String(), m)
 }
@@ -189,7 +201,7 @@ func onBenchAt(t *testing.T, listen string, nets []link, f func(b *bench, stop f
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			run(ctx, Service{ID: serverID, Name: func() string { b.mu.Lock(); defer b.mu.Unlock(); return b.name }, Listen: netip.MustParseAddrPort(listen)}, b, clock.Real{},
+			run(ctx, Service{ID: serverID, Name: func() string { b.mu.Lock(); defer b.mu.Unlock(); return b.name }, Listen: netip.MustParseAddrPort(listen)}, b, b,
 				slog.New(slog.NewTextHandler(b.logs, nil)))
 		}()
 		stop := func() { cancel(); <-done }
@@ -385,6 +397,28 @@ func TestWhere(t *testing.T) {
 			b.expect(want...)
 		})
 	}
+}
+
+// What couldn't be sent, e.g. because a network isn't ready yet, is sent later.
+func TestNotReady(t *testing.T) {
+	onBench(t, nil, func(b *bench, _ func()) {
+		b.set(func() { b.nets, b.down = []link{home}, errors.New("no route to host") })
+		time.Sleep(time.Minute)
+		b.set(func() { b.down = nil })
+		time.Sleep(20 * time.Second)
+		b.expect("eth0"+all, "eth0"+all)
+		time.Sleep(time.Hour)
+		b.expect()
+	})
+}
+
+func TestSleep(t *testing.T) {
+	onBench(t, []link{home}, func(b *bench, _ func()) {
+		b.settle()
+		b.set(func() { b.slept = 2 * time.Hour })
+		time.Sleep(20 * time.Second)
+		b.expect("eth0"+all, "eth0"+all)
+	})
 }
 
 func TestProblems(t *testing.T) {

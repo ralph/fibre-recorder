@@ -165,6 +165,7 @@ type responder struct {
 	log     *slog.Logger
 
 	active []*active
+	looked time.Time // when refresh ran last
 	warned map[string]bool
 }
 
@@ -174,19 +175,20 @@ type active struct {
 	due   time.Time // when to send the next message; zero: nothing to say
 	again bool      // and once more after that
 	last  time.Time // when the last one was sent
+	lost  bool      // that failed
 }
 
 // refresh looks for changes of the network and of the name.
 func (r *responder) refresh(now time.Time) {
+	// After a sleep the others may have forgotten the recorder. Round leaves
+	// the time of day, as the other clock stands still meanwhile.
+	today := now.Round(0)
+	slept := !r.looked.IsZero() && today.Sub(r.looked) > 2*pollEvery
+	r.looked = today
 	links, err := r.net.links()
 	if err != nil {
 		r.warn("", err)
 		return
-	}
-	renamed := false
-	if n := r.service.names(); !slices.Equal(n.txt, r.names.txt) {
-		r.bye()
-		r.names, renamed = n, true
 	}
 	for i := range links {
 		links[i].addrs = slices.DeleteFunc(links[i].addrs, func(p netip.Prefix) bool { return !r.service.at(p.Addr()) })
@@ -201,6 +203,17 @@ func (r *responder) refresh(now time.Time) {
 		}
 		return gone
 	})
+	n := r.service.names()
+	renamed := !slices.Equal(n.txt, r.names.txt)
+	if renamed {
+		r.bye()
+		r.names = n
+	}
+	for _, a := range r.active {
+		if renamed || slept || a.lost {
+			a.due, a.again = now, true
+		}
+	}
 	for _, l := range links {
 		if slices.ContainsFunc(r.active, func(a *active) bool { return a.same(l) }) {
 			continue
@@ -210,11 +223,6 @@ func (r *responder) refresh(now time.Time) {
 			continue
 		}
 		r.active = append(r.active, &active{link: l, due: now, again: true})
-	}
-	if renamed {
-		for _, a := range r.active {
-			a.due, a.again = now, true
-		}
 	}
 }
 
@@ -233,7 +241,7 @@ func (r *responder) flush(now, next time.Time) time.Time {
 			continue
 		}
 		if !a.due.After(now) {
-			r.announce(a, false)
+			a.lost = !r.announce(a, false)
 			a.last, a.due = now, time.Time{}
 			if a.again {
 				a.due, a.again = now.Add(pause), false
@@ -246,7 +254,7 @@ func (r *responder) flush(now, next time.Time) time.Time {
 	return next
 }
 
-func (r *responder) announce(a *active, bye bool) {
+func (r *responder) announce(a *active, bye bool) (ok bool) {
 	b, err := answer{names: r.names, port: r.service.Listen.Port(), addrs: a.ips(), bye: bye}.pack()
 	if err == nil {
 		err = r.net.multicast(a.link, b)
@@ -254,6 +262,7 @@ func (r *responder) announce(a *active, bye bool) {
 	if err != nil {
 		r.warn(a.name, err)
 	}
+	return err == nil
 }
 
 // bye tells the networks that the recorder is gone, at least by this name.

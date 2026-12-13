@@ -9,5 +9,5 @@ import (
 var shared = []int{syscall.SO_REUSEADDR, syscall.SO_REUSEPORT}
 
 // bindTo is everything: macOS can't send from a socket that has the group's
-// address. Its own service gets everything all the same.
+// address. Messages to this computer alone still go to its own service.
 var bindTo = netip.IPv4Unspecified()
