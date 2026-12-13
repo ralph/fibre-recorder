@@ -107,6 +107,8 @@ func TestValidate(t *testing.T) {
 		{"negative padding", []string{"recording.padding_after=-1m"}, "negative"},
 		{"record now too long", []string{"recording.now_without_guide=13h"}, "at most max_duration"},
 		{"transcode", []string{"transcode.video=h264"}, "only \"off\""},
+		{"no height limit", []string{"sources.max_height=0"}, ""},
+		{"negative height", []string{"sources.max_height=-1"}, "sources.max_height"},
 		{"tiny refresh", []string{"refresh.guide=10s"}, "at least 1m"},
 		{"tiny guide_min", []string{"refresh.guide_min=10s"}, "at least 1m"},
 	}
