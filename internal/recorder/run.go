@@ -218,6 +218,9 @@ func (r *run) describe(runner Runner) ([]Track, error) {
 			s = streams[i]
 		} else {
 			s.Config = "unknown in run " + runName(r.Number)
+			if from.Convert {
+				s.Codec = "aac"
+			}
 		}
 		out[i] = Track{
 			Format: Format{

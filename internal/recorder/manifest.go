@@ -245,3 +245,6 @@ func livePlaylist(runs []Run, ended bool) []byte {
 	}
 	return []byte(b.String())
 }
+
+// RemoveRuns deletes all captured runs and the live playlist.
+func RemoveRuns(dir string) error { return os.RemoveAll(filepath.Join(dir, runsDir)) }
