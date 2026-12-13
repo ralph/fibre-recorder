@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/recorder"
@@ -92,7 +92,6 @@ type Recording struct {
 	Status                       Status
 	Outcome                      recorder.Outcome // what Status becomes once it's finalized
 	Reasons                      []recorder.Reason
-	PlaybackAvailable            bool
 	ApplePlayable                bool
 	Duration                     time.Duration
 	Bytes                        int64
@@ -113,6 +112,11 @@ type Recording struct {
 	stored []any // the columns as they are in the database
 }
 
+// PlaybackAvailable reports whether there is something to play.
+func (r *Recording) PlaybackAvailable() bool {
+	return len(r.Tracks) > 0 && r.Status != StatusFailed && r.Status != StatusCancelled
+}
+
 // Event is something that happened to a recording.
 type Event struct {
 	At     time.Time
@@ -122,23 +126,17 @@ type Event struct {
 
 // columns are what changes over time, in the order of values and scan.
 const columns = `title, channel_id, follow_guide, guide_start, start_at, end_at, padding_before, padding_after, asked_at,
-	effective_start, effective_end, waiting, stopped_at, status, outcome, reasons, playback_available, apple_playable,
+	effective_start, effective_end, waiting, stopped_at, status, outcome, reasons, apple_playable,
 	duration_ms, bytes, tracks, parts, dir, open, started_at, finished_at`
 
+var columnNames = strings.FieldsFunc(columns, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+
 func (r *Recording) values() []any {
-	return []any{r.Title, text(r.ChannelID), r.FollowGuide, when(r.GuideStart), when(r.Start), when(r.End),
+	return []any{r.Title, store.Null(r.ChannelID), r.FollowGuide, when(r.GuideStart), when(r.Start), when(r.End),
 		int64(r.PaddingBefore / time.Second), int64(r.PaddingAfter / time.Second), when(r.AskedAt),
 		when(r.EffectiveStart), when(r.EffectiveEnd), r.Waiting, when(r.StoppedAt), string(r.Status), string(r.Outcome),
-		list(r.Reasons), r.PlaybackAvailable, r.ApplePlayable, r.Duration.Milliseconds(), r.Bytes,
+		list(r.Reasons), r.ApplePlayable, r.Duration.Milliseconds(), r.Bytes,
 		list(r.Tracks), list(r.Parts), r.Dir, r.Open, when(r.StartedAt), when(r.FinishedAt)}
-}
-
-// text is s, or NULL when it's empty.
-func text(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }
 
 // when is t for a column, or NULL.
@@ -200,16 +198,14 @@ const selectRecording = `SELECT id, origin, channel_name, programme, created_at,
 	coalesce((SELECT connection_limit FROM channels c JOIN playlists p ON p.id = c.playlist_id WHERE c.id = r.channel_id), 0)
 	FROM recordings r `
 
-type scanner interface{ Scan(...any) error }
-
-func scan(row scanner) (*Recording, error) {
+func scan(row store.Scanner) (*Recording, error) {
 	r := &Recording{}
 	var channel sql.NullString
 	var before, after, millis int64
 	err := row.Scan(&r.ID, &r.Origin, &r.ChannelName, parsed{&r.Programme}, moment{&r.CreatedAt}, moment{&r.UpdatedAt},
 		&r.Title, &channel, &r.FollowGuide, moment{&r.GuideStart}, moment{&r.Start}, moment{&r.End}, &before, &after, moment{&r.AskedAt},
 		moment{&r.EffectiveStart}, moment{&r.EffectiveEnd}, &r.Waiting, moment{&r.StoppedAt}, &r.Status, &r.Outcome, parsed{&r.Reasons},
-		&r.PlaybackAvailable, &r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.Dir, &r.Open,
+		&r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.Dir, &r.Open,
 		moment{&r.StartedAt}, moment{&r.FinishedAt}, &r.playlist, &r.limit)
 	if err != nil {
 		return nil, err
@@ -239,19 +235,12 @@ func load(ctx context.Context, q querier, id string) (*Recording, error) {
 // limit.
 func find(ctx context.Context, q querier, where string, args ...any) ([]*Recording, error) {
 	rows, err := q.QueryContext(ctx, selectRecording+where, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*Recording
-	for rows.Next() {
-		r, err := scan(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return store.Collect(rows, err, scan)
+}
+
+// findOpen returns the recordings with something left to do.
+func findOpen(ctx context.Context, q querier) ([]*Recording, error) {
+	return find(ctx, q, `WHERE open = 1 ORDER BY id`)
 }
 
 func insert(ctx context.Context, tx *sql.Tx, r *Recording) error {
@@ -270,12 +259,18 @@ func insert(ctx context.Context, tx *sql.Tx, r *Recording) error {
 // transaction.
 func save(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
 	v := r.values()
-	if slices.Equal(v, r.stored) {
+	set, args := `updated_at = ?`, []any{when(now)}
+	for i, name := range columnNames { // an index is written even if its column stays the same
+		if v[i] != r.stored[i] {
+			set += `, ` + name + ` = ?`
+			args = append(args, v[i])
+		}
+	}
+	if len(args) == 1 {
 		return nil
 	}
 	r.stored, r.UpdatedAt = v, now
-	_, err := tx.ExecContext(ctx, `UPDATE recordings SET (updated_at, `+columns+`) = (?`+strings.Repeat(", ?", len(v))+`) WHERE id = ?`,
-		append(append([]any{when(now)}, v...), r.ID)...)
+	_, err := tx.ExecContext(ctx, `UPDATE recordings SET `+set+` WHERE id = ?`, append(args, r.ID)...)
 	return err
 }
 
@@ -288,10 +283,10 @@ func addEvent(ctx context.Context, tx *sql.Tx, id string, at time.Time, kind rec
 	if len(detail) > 0 {
 		d = document(detail)
 	}
-	var capped bool
-	switch kind { // these can come in any number
-	case recorder.Gap, recorder.Reconnected, recorder.PartStarted, recorder.AudioConverted, recorder.TrackSkipped:
-		capped = true
+	capped := true
+	switch kind { // how it ended is always told
+	case EventStopped, EventCancelled, EventMP4Pending, EventFinished, EventFailed:
+		capped = false
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO recording_events (recording_id, at, kind, detail) SELECT ?1, ?2, ?3, ?4
 		WHERE NOT ?5 OR (SELECT count(*) FROM recording_events WHERE recording_id = ?1) < ?6`, id, when(at), string(kind), d, capped, maxEvents)

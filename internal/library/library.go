@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -56,13 +57,12 @@ type Library struct {
 	// server, but RefreshPlaylist and RefreshGuide are exported.
 	refreshMu sync.Mutex
 
-	soonMu sync.Mutex
-	soon   map[string]time.Time // kind and id → when RefreshSoon last asked
+	guides atomic.Uint64 // see GuideChanges
 }
 
 // New returns a Library. cfg gives the live settings (refresh intervals).
 func New(db *sql.DB, clk clock.Clock, fetch Fetcher, cfg func() *config.Config, log *slog.Logger) *Library {
-	return &Library{db: db, clk: clk, fetch: fetch, cfg: cfg, log: log, wake: make(chan struct{}, 1), soon: map[string]time.Time{}}
+	return &Library{db: db, clk: clk, fetch: fetch, cfg: cfg, log: log, wake: make(chan struct{}, 1)}
 }
 
 // Playlist is a playlist as the API shows it, minus the redaction.
@@ -165,7 +165,7 @@ func normalize(in Input) ([]column, error) {
 		if required {
 			cols = append(cols, column{name, s})
 		} else {
-			cols = append(cols, column{name, null(s)})
+			cols = append(cols, column{name, store.Null(s)})
 		}
 		return err
 	}
@@ -177,7 +177,7 @@ func normalize(in Input) ([]column, error) {
 		if required {
 			cols = append(cols, column{name, s})
 		} else {
-			cols = append(cols, column{name, null(s)})
+			cols = append(cols, column{name, store.Null(s)})
 		}
 		return err
 	}
@@ -208,7 +208,7 @@ const playlistColumns = `p.id, p.name, coalesce(p.client_ref, ''), p.url, coales
 	coalesce(p.guide_refreshed_at, ''), p.guide_next_at, coalesce(p.guide_error, ''), p.guide_failures, p.guide_generation,
 	(SELECT count(*) FROM channels c WHERE c.playlist_id = p.id AND c.gone_at IS NULL)`
 
-func scanPlaylist(row scanner) (Playlist, error) {
+func scanPlaylist(row store.Scanner) (Playlist, error) {
 	var p Playlist
 	var created, updated, pRef, pNext, gRef, gNext string
 	if err := row.Scan(&p.ID, &p.Name, &p.ClientRef, &p.URL, &p.GuideURL, &p.M3UGuideURL, &p.ConnectionLimit,
@@ -240,7 +240,7 @@ func (l *Library) Get(ctx context.Context, id string) (Playlist, error) {
 // List returns up to limit playlists after the id after, in id order.
 func (l *Library) List(ctx context.Context, after string, limit int) ([]Playlist, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT `+playlistColumns+` FROM playlists p WHERE p.id > ? ORDER BY p.id LIMIT ?`, after, limit)
-	return collect(rows, err, scanPlaylist)
+	return store.Collect(rows, err, scanPlaylist)
 }
 
 // Add stores a new playlist and schedules its first refresh. A client_ref
@@ -400,7 +400,7 @@ func (l *Library) Delete(ctx context.Context, id string) error {
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT r.id FROM recordings r JOIN channels c ON c.id = r.channel_id
 		WHERE c.playlist_id = ? AND r.open = 1 AND r.status IN ('scheduled', 'recording') ORDER BY r.id`, id)
-	used, err := collect(rows, err, func(row scanner) (id string, err error) { return id, row.Scan(&id) })
+	used, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
 	if err != nil {
 		return err
 	}
@@ -432,9 +432,14 @@ func (l *Library) RequestRefresh(ctx context.Context, id string) error {
 	return nil
 }
 
-// minReload is how often a playlist is loaded again at most because its
-// streams don't work.
-const minReload = 5 * time.Minute
+const (
+	// minReload is how often a playlist is loaded again at most because its
+	// streams don't work.
+	minReload = 5 * time.Minute
+	// freshGuide is how old a guide may be around a recording that follows
+	// it, unless the settings want longer pauses.
+	freshGuide = 30 * time.Minute
+)
 
 // ReloadPlaylist loads a playlist again, unless that was tried just now: a
 // recording gets nothing from a stream, so its URL may have expired.
@@ -442,29 +447,22 @@ func (l *Library) ReloadPlaylist(ctx context.Context, id string) error {
 	return l.refreshSoon(ctx, id, kindPlaylist, minReload)
 }
 
-// FreshenGuide loads a playlist's guide again if it's older than age, for a
+// FreshenGuide loads a playlist's guide again if it isn't fresh, for a
 // programme that is about to start or end.
-func (l *Library) FreshenGuide(ctx context.Context, id string, age time.Duration) error {
-	return l.refreshSoon(ctx, id, kindGuide, age)
+func (l *Library) FreshenGuide(ctx context.Context, id string) error {
+	return l.refreshSoon(ctx, id, kindGuide, max(freshGuide, l.cfg().Refresh.GuideMin.Duration))
 }
 
-// refreshSoon makes a refresh due now, unless the last one or the last
-// request is younger than age. It isn't a new generation: one that runs
-// right now is as good.
+// refreshSoon makes a refresh due now, unless the last try is younger than
+// age. It isn't a new generation: one that runs right now is as good.
 func (l *Library) refreshSoon(ctx context.Context, id, kind string, age time.Duration) error {
-	l.soonMu.Lock()
-	defer l.soonMu.Unlock()
 	now := l.clk.Now()
-	if at, ok := l.soon[kind+id]; ok && now.Sub(at) < age {
-		return nil
-	}
 	res, err := l.db.ExecContext(ctx, `UPDATE playlists SET `+kind+`_next_at = ?1 WHERE id = ?2
-		AND `+kind+`_next_at > ?1 AND coalesce(`+kind+`_refreshed_at, '') <= ?3`, store.Time(now), id, store.Time(now.Add(-age)))
+		AND `+kind+`_next_at > ?1 AND coalesce(`+kind+`_tried_at, '') <= ?3`, store.Time(now), id, store.Time(now.Add(-age)))
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
-		l.soon[kind+id] = now
 		l.poke()
 	}
 	return nil
@@ -478,38 +476,10 @@ func (l *Library) poke() {
 	}
 }
 
-// scanner is a *sql.Row or *sql.Rows.
-type scanner interface{ Scan(...any) error }
-
-// collect scans every row; err is the query's.
-func collect[T any](rows *sql.Rows, err error, scan func(scanner) (T, error)) ([]T, error) {
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []T{}
-	for rows.Next() {
-		v, err := scan(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
-}
-
 // optTime reads a stored time; "" is the zero time.
 func optTime(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
 	return store.ParseTime(s)
-}
-
-// null is s, or NULL when s is empty.
-func null(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }

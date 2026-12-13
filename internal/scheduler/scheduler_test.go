@@ -1,7 +1,6 @@
 package scheduler
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -32,7 +31,7 @@ func TestProgramme(t *testing.T) {
 			b.Errorf("%+v", got)
 		}
 		b.goTo("20:30")
-		if got, _ = b.get(r); !got.PlaybackAvailable || !got.ApplePlayable || got.Duration < 17*time.Minute || got.Bytes == 0 || len(got.Tracks) != 1 {
+		if got, _ = b.get(r); !got.PlaybackAvailable() || !got.ApplePlayable || got.Duration < 17*time.Minute || got.Bytes == 0 || len(got.Tracks) != 1 {
 			b.Errorf("%+v", got)
 		}
 		b.goTo("21:55:01")
@@ -41,7 +40,7 @@ func TestProgramme(t *testing.T) {
 		b.expect(r, "finalizing", "scheduled started")
 		b.goTo("21:55:10")
 		got = b.expect(r, "completed", "scheduled started finished")
-		if len(got.Parts) != 1 || got.Duration != time.Minute || got.Bytes != 5 || got.Open || !got.PlaybackAvailable || !got.FinishedAt.Equal(b.at("21:55:03")) {
+		if len(got.Parts) != 1 || got.Duration != time.Minute || got.Bytes != 5 || got.Open || !got.PlaybackAvailable() || !got.FinishedAt.Equal(b.at("21:55:03")) {
 			b.Errorf("%+v", got)
 		}
 		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 thumbnail.jpg" {
@@ -65,11 +64,6 @@ func TestQuiet(t *testing.T) {
 			}
 			return n
 		}
-		c, err := b.st.DB().Conn(b.Context())
-		if err != nil {
-			b.Fatal(err)
-		}
-		defer c.Close()
 		before, _ := os.Stat(filepath.Join(b.dir, "fr.db-wal"))
 		n := changes()
 		b.goTo("03:00")
@@ -183,6 +177,28 @@ func TestWaits(t *testing.T) {
 	})
 }
 
+// What has waited for a place and is moved to later isn't late.
+func TestWaitsAndMoves(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.cfg.Recording.MaxConcurrent = 1
+		b.guide("one 01:00 02:00 Film", "two 03:00 03:30 Show")
+		b.book("One 01:00 Film")
+		show := b.book("Two 03:00 Show")
+		b.guide("one 01:00 02:00 Film", "two 01:20 01:50 Show")
+		b.goTo("01:30")
+		if got := b.expect(show, "scheduled", "scheduled moved_by_guide conflict"); !got.Waiting {
+			b.Errorf("%+v", got)
+		}
+		b.guide("one 01:00 02:00 Film", "two 02:30 03:00 Show")
+		b.goTo("02:20")
+		if got := b.expect(show, "scheduled", "scheduled moved_by_guide conflict moved_by_guide"); got.Waiting {
+			b.Errorf("%+v", got)
+		}
+		b.goTo("03:15")
+		b.expect(show, "completed", "scheduled moved_by_guide conflict moved_by_guide started finished")
+	})
+}
+
 func TestNeverGetsAPlace(t *testing.T) {
 	onBench(t, func(b *bench) {
 		b.cfg.Recording.MaxConcurrent = 1
@@ -214,7 +230,7 @@ func TestRestart(t *testing.T) {
 		b.skipTo("20:00")
 		b.goTo("20:20")
 		b.stop() // in the middle of the film and the news
-		if got, _ := b.get(film); got.Status != StatusRecording || !got.PlaybackAvailable {
+		if got, _ := b.get(film); got.Status != StatusRecording || !got.PlaybackAvailable() {
 			b.Errorf("%+v", got)
 		}
 		b.goTo("20:50")
@@ -248,7 +264,7 @@ func TestRestartWhileFinalizing(t *testing.T) {
 		b.finalizer(func(f *fakeFinalizer) { f.noThumb = true })
 		b.goTo("00:33")
 		b.expect(r, "partial stopped_by_user", "scheduled started stopped finished")
-		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 runs" {
+		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4" || !b.must(r).Open {
 			b.Errorf("files: %s", f)
 		}
 		b.finalizer(func(f *fakeFinalizer) { f.noThumb = false })
@@ -341,7 +357,7 @@ func TestPendingFiles(t *testing.T) {
 		two := b.create(Request{ChannelID: b.channels["Two"], Now: true, Duration: time.Minute})
 		b.goTo("00:05")
 		got := b.expect(one, "completed", "scheduled started finished mp4_pending")
-		if !got.Open || !got.PlaybackAvailable || len(got.Parts) > 0 {
+		if !got.Open || !got.PlaybackAvailable() || len(got.Parts) > 0 {
 			b.Errorf("%+v", got)
 		}
 		if err := b.s.Delete(b.Context(), two.ID); err != nil {
@@ -447,10 +463,7 @@ func TestFreshensTheGuide(t *testing.T) {
 		b.guide("one 20:15 21:45 Film", "two 20:15 21:45 Show")
 		b.book("One 20:15 Film")
 		b.book("Two 20:15 Show")
-		done := make(chan struct{})
-		ctx, cancel := context.WithCancel(b.Context())
-		go func() { defer close(done); b.lib.Run(ctx) }()
-		defer func() { cancel(); <-done }()
+		defer b.runLibrary()()
 		b.skipTo("19:42")
 		n := b.net.count(guideURL)
 		b.goTo("19:43:30") // 18:00 was the last one
@@ -468,10 +481,7 @@ func TestFreshensTheGuide(t *testing.T) {
 // the time.
 func TestReloadsThePlaylist(t *testing.T) {
 	onBench(t, func(b *bench) {
-		done := make(chan struct{})
-		ctx, cancel := context.WithCancel(b.Context())
-		go func() { defer close(done); b.lib.Run(ctx) }()
-		defer func() { cancel(); <-done }()
+		defer b.runLibrary()()
 		b.goTo("01:00")
 		n := b.net.count(listURL)
 		r := b.must(b.create(Request{ChannelID: b.channels["One"], Now: true}))

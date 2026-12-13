@@ -13,8 +13,6 @@ import (
 	"fibre-recorder/internal/store"
 )
 
-func ptr[T any](v T) *T { return &v }
-
 func TestCreateRefuses(t *testing.T) {
 	onBench(t, func(b *bench) {
 		b.guide("one 20:15 21:45 Film", "one 08:00 09:00 Old")
@@ -36,17 +34,17 @@ func TestCreateRefuses(t *testing.T) {
 			"a duration without now":    {Request{ChannelID: one, Start: start, End: end, Duration: time.Hour}, ErrInvalid},
 			"a short duration":          {Request{ChannelID: one, Now: true, Duration: 59 * time.Second}, ErrInvalid},
 			"a duration and an end":     {Request{ChannelID: one, Now: true, Duration: time.Hour, End: end}, ErrInvalid},
-			"padding before now":        {Request{ChannelID: one, Now: true, PaddingBefore: ptr(time.Minute)}, ErrInvalid},
+			"padding before now":        {Request{ChannelID: one, Now: true, PaddingBefore: new(time.Minute)}, ErrInvalid},
 			"a start without an end":    {Request{ChannelID: one, Start: start}, ErrInvalid},
 			"an end before the start":   {Request{ChannelID: one, Start: end, End: start}, ErrInvalid},
 			"in the past":               {Request{ChannelID: one, Start: b.at("10:00"), End: b.at("11:00")}, ErrInvalid},
 			"too long":                  {Request{ChannelID: one, Start: start, End: start.Add(12*time.Hour + time.Second)}, ErrInvalid},
-			"negative padding":          {Request{ChannelID: one, Start: start, End: end, PaddingBefore: ptr(-time.Second)}, ErrInvalid},
-			"a lot of padding":          {Request{ChannelID: one, Start: start, End: end, PaddingAfter: ptr(MaxPadding + time.Second)}, ErrInvalid},
+			"negative padding":          {Request{ChannelID: one, Start: start, End: end, PaddingBefore: new(-time.Second)}, ErrInvalid},
+			"a lot of padding":          {Request{ChannelID: one, Start: start, End: end, PaddingAfter: new(MaxPadding + time.Second)}, ErrInvalid},
 			"a long title":              {Request{ChannelID: one, Start: start, End: end, Title: strings.Repeat("ü", MaxTitle+1)}, ErrInvalid},
 			"a title with a line break": {Request{ChannelID: one, Start: start, End: end, Title: "a\nb"}, ErrInvalid},
-			"following nothing":         {Request{ChannelID: one, Start: start, End: end, FollowGuide: ptr(true)}, ErrInvalid},
-			"following with an end":     {Request{ChannelID: one, Now: true, End: end, FollowGuide: ptr(true)}, ErrInvalid},
+			"following nothing":         {Request{ChannelID: one, Start: start, End: end, FollowGuide: new(true)}, ErrInvalid},
+			"following with an end":     {Request{ChannelID: one, Now: true, End: end, FollowGuide: new(true)}, ErrInvalid},
 			"far away":                  {Request{ChannelID: one, Start: start.AddDate(8000, 0, 0), End: end.AddDate(8000, 0, 0)}, ErrInvalid},
 		} {
 			if _, _, err := b.s.Create(b.Context(), c.req, "key"); !errors.Is(err, c.want) {
@@ -165,25 +163,25 @@ func TestUpdate(t *testing.T) {
 			synctest.Wait()
 			return err
 		}
-		if err := update(film, Change{Title: ptr(" Movie "), PaddingAfter: ptr(time.Minute)}); err != nil {
+		if err := update(film, Change{Title: new(" Movie "), PaddingAfter: new(time.Minute)}); err != nil {
 			b.Fatal(err)
 		}
 		b.window(film, "20:13:00-21:46:00")
 		if got := b.expect(film, "scheduled", "scheduled changed"); got.Title != "Movie" || !got.FollowGuide {
 			b.Errorf("%+v", got)
 		}
-		if err := update(film, Change{Title: ptr("Movie"), End: ptr(b.at("21:45"))}); err != nil {
+		if err := update(film, Change{Title: new("Movie"), End: new(b.at("21:45"))}); err != nil {
 			b.Fatal(err)
 		}
 		b.expect(film, "scheduled", "scheduled changed") // as it was
 		var conflict *ConflictError
-		if err := update(news, Change{Start: ptr(b.at("21:00"))}); !errors.As(err, &conflict) || len(conflict.Recordings) != 2 {
+		if err := update(news, Change{Start: new(b.at("21:00"))}); !errors.As(err, &conflict) || len(conflict.Recordings) != 2 {
 			b.Errorf("%v", err)
 		}
-		if err := update(news, Change{End: ptr(b.at("21:00"))}); !errors.Is(err, ErrInvalid) {
+		if err := update(news, Change{End: new(b.at("21:00"))}); !errors.Is(err, ErrInvalid) {
 			b.Errorf("%v", err)
 		}
-		if err := update(news, Change{Start: ptr(b.at("22:30"))}); err != nil {
+		if err := update(news, Change{Start: new(b.at("22:30"))}); err != nil {
 			b.Fatal(err)
 		}
 		if got := b.expect(news, "scheduled", "scheduled changed"); got.FollowGuide || !got.End.Equal(b.at("23:00")) {
@@ -192,19 +190,19 @@ func TestUpdate(t *testing.T) {
 
 		b.skipTo("20:00")
 		b.goTo("21:00")
-		for name, c := range map[string]Change{"title": {Title: ptr("x")}, "start": {Start: ptr(b.at("20:00"))}, "padding": {PaddingAfter: ptr(time.Hour)}, "earlier end": {End: ptr(b.at("21:30"))}} {
+		for name, c := range map[string]Change{"title": {Title: new("x")}, "start": {Start: new(b.at("20:00"))}, "padding": {PaddingAfter: new(time.Hour)}, "earlier end": {End: new(b.at("21:30"))}} {
 			if err := update(film, c); !errors.Is(err, ErrState) {
 				b.Errorf("%s: %v", name, err)
 			}
 		}
-		if err := update(film, Change{End: ptr(b.at("21:55"))}); err != nil {
+		if err := update(film, Change{End: new(b.at("21:55"))}); err != nil {
 			b.Fatal(err)
 		}
 		b.goTo("21:55:30")
 		b.expect(film, "recording", "scheduled changed started changed")
 		b.goTo("21:57")
 		b.expect(film, "completed", "scheduled changed started changed finished")
-		if err := update(film, Change{Title: ptr("x")}); !errors.Is(err, ErrState) {
+		if err := update(film, Change{Title: new("x")}); !errors.Is(err, ErrState) {
 			b.Error(err)
 		}
 		if err := update(&Recording{ID: "nope"}, Change{}); !errors.Is(err, ErrNotFound) {
@@ -221,14 +219,14 @@ func TestLongerAgainstOthers(t *testing.T) {
 		one := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: 10 * time.Minute})
 		two := b.create(Request{ChannelID: b.channels["Two"], Start: b.at("00:20"), End: b.at("00:30")})
 		b.window(two, "00:18:00-00:40:00")
-		if _, err := b.s.Update(b.Context(), one.ID, Change{End: ptr(b.at("00:20"))}); err != nil {
+		if _, err := b.s.Update(b.Context(), one.ID, Change{End: new(b.at("00:20"))}); err != nil {
 			b.Fatal(err)
 		}
 		synctest.Wait()
 		b.window(one, "00:00:00-00:19:30")
 		b.window(two, "00:20:00-00:40:00")
 		var conflict *ConflictError
-		if _, err := b.s.Update(b.Context(), one.ID, Change{End: ptr(b.at("00:21"))}); !errors.As(err, &conflict) || len(conflict.Recordings) != 1 || conflict.Recordings[0].ID != two.ID {
+		if _, err := b.s.Update(b.Context(), one.ID, Change{End: new(b.at("00:21"))}); !errors.As(err, &conflict) || len(conflict.Recordings) != 1 || conflict.Recordings[0].ID != two.ID {
 			b.Errorf("%v", err)
 		}
 		b.goTo("00:45")

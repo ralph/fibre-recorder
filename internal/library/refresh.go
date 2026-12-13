@@ -166,8 +166,8 @@ var countName = map[string]string{kindPlaylist: "new_channels", kindGuide: "prog
 func (l *Library) record(ctx context.Context, id, kind string, gen int, interval time.Duration, err error) error {
 	now := l.clk.Now()
 	if err == nil {
-		_, dbErr := l.db.ExecContext(ctx, `UPDATE playlists SET `+kind+`_refreshed_at = ?, `+kind+`_next_at = ?, `+kind+`_error = NULL, `+kind+`_failures = 0
-			WHERE id = ? AND `+kind+`_generation = ?`, store.Time(now), store.Time(now.Add(interval)), id, gen)
+		_, dbErr := l.db.ExecContext(ctx, `UPDATE playlists SET `+kind+`_tried_at = ?1, `+kind+`_refreshed_at = ?1, `+kind+`_next_at = ?2, `+kind+`_error = NULL, `+kind+`_failures = 0
+			WHERE id = ?3 AND `+kind+`_generation = ?4`, store.Time(now), store.Time(now.Add(interval)), id, gen)
 		return dbErr
 	}
 	tx, dbErr := l.db.BeginTx(ctx, nil)
@@ -184,7 +184,7 @@ func (l *Library) record(ctx context.Context, id, kind string, gen int, interval
 	if dbErr != nil {
 		return dbErr
 	}
-	if _, dbErr := tx.ExecContext(ctx, `UPDATE playlists SET `+kind+`_next_at = ? WHERE id = ?`, store.Time(retryAt(now, failures, interval)), id); dbErr != nil {
+	if _, dbErr := tx.ExecContext(ctx, `UPDATE playlists SET `+kind+`_tried_at = ?, `+kind+`_next_at = ? WHERE id = ?`, store.Time(now), store.Time(retryAt(now, failures, interval)), id); dbErr != nil {
 		return dbErr
 	}
 	return tx.Commit()
@@ -237,7 +237,7 @@ func (l *Library) importPlaylist(ctx context.Context, p Playlist) (int, error) {
 	}
 	// A new guide URL from the playlist, or new channels without programmes,
 	// make the guide due now.
-	guide := null(parsed.GuideURL)
+	guide := store.Null(parsed.GuideURL)
 	if _, err := tx.ExecContext(ctx, `UPDATE playlists SET
 		guide_next_at = CASE WHEN ?1 > 0 OR (guide_url IS NULL AND m3u_guide_url IS NOT ?2) THEN ?3 ELSE guide_next_at END,
 		guide_generation = guide_generation + (?1 > 0 OR (guide_url IS NULL AND m3u_guide_url IS NOT ?2)),
@@ -278,7 +278,7 @@ var matchPasses = []matchPass{
 // change aren't written.
 func syncChannels(ctx context.Context, tx *sql.Tx, playlistID string, entries []m3u.Entry, now time.Time) (added int, err error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id, coalesce(tvg_id, ''), name, stream_url, gone_at IS NOT NULL FROM channels WHERE playlist_id = ? ORDER BY position`, playlistID)
-	old, err := collect(rows, err, func(row scanner) (*existing, error) {
+	old, err := store.Collect(rows, err, func(row store.Scanner) (*existing, error) {
 		e := &existing{}
 		return e, row.Scan(&e.id, &e.tvgID, &e.name, &e.url, &e.gone)
 	})
@@ -328,7 +328,7 @@ func syncChannels(ctx context.Context, tx *sql.Tx, playlistID string, entries []
 	}
 	defer ins.Close()
 	for i, en := range entries {
-		f := []any{i, en.Name, null(en.Number), null(en.Group), null(en.Logo), null(en.TvgID), null(en.TvgName), en.URL, null(en.UserAgent), null(en.Referrer)}
+		f := []any{i, en.Name, store.Null(en.Number), store.Null(en.Group), store.Null(en.Logo), store.Null(en.TvgID), store.Null(en.TvgName), en.URL, store.Null(en.UserAgent), store.Null(en.Referrer)}
 		if m := match[i]; m != nil {
 			args := append(append(append([]any{}, f...), ts, m.id), f...)
 			_, err = upd.ExecContext(ctx, args...)
@@ -383,7 +383,7 @@ func normName(s string) string { return strings.ToLower(strings.Join(strings.Fie
 func (l *Library) newGuideMatch(ctx context.Context, playlistID string) (*guideMatch, error) {
 	m := &guideMatch{byTvgID: map[string][]string{}, byName: map[string][]string{}, guide: map[string][]string{}}
 	rows, err := l.db.QueryContext(ctx, `SELECT id, coalesce(tvg_id, ''), name, coalesce(tvg_name, '') FROM channels WHERE playlist_id = ? AND gone_at IS NULL`, playlistID)
-	_, err = collect(rows, err, func(row scanner) (struct{}, error) {
+	_, err = store.Collect(rows, err, func(row store.Scanner) (struct{}, error) {
 		var id, tvg, name, tvgName string
 		if err := row.Scan(&id, &tvg, &name, &tvgName); err != nil {
 			return struct{}{}, err
@@ -528,8 +528,8 @@ func (s *stager) add(channelID string, p xmltv.Programme) error {
 	if p.Image == s.secret {
 		p.Image = ""
 	}
-	s.batch = append(s.batch, []any{channelID, store.Time(p.Start), end, p.Title, null(p.Subtitle), null(p.Description),
-		null(p.Episode), null(p.Category), null(p.Image)})
+	s.batch = append(s.batch, []any{channelID, store.Time(p.Start), end, p.Title, store.Null(p.Subtitle), store.Null(p.Description),
+		store.Null(p.Episode), store.Null(p.Category), store.Null(p.Image)})
 	if len(s.batch) >= stagingBatch {
 		return s.flush()
 	}
@@ -598,8 +598,16 @@ func (l *Library) swapGuide(ctx context.Context, playlistID string, gen int, now
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	return int(n), tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	l.guides.Add(1)
+	return int(n), nil
 }
+
+// GuideChanges goes up with every new guide, so that callers can tell when
+// to look again.
+func (l *Library) GuideChanges() uint64 { return l.guides.Load() }
 
 // Stream is what capture needs to open a channel (spec §6.1).
 type Stream struct {

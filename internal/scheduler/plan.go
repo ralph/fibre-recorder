@@ -11,14 +11,8 @@ import (
 const preflight = 30 * time.Second
 
 // occupies reports whether a recording has a claim to its time.
-func (r *Recording) occupies() bool {
-	return r.Status == StatusScheduled || r.Status == StatusRecording && r.StoppedAt.IsZero()
-}
-
-// closing reports whether a running recording's time is over. Its capture may
-// take a moment to end, but it can't go on any more.
-func (r *Recording) closing(now time.Time) bool {
-	return r.Status == StatusRecording && !now.Before(r.EffectiveEnd)
+func (r *Recording) occupies(now time.Time) bool {
+	return r.Status == StatusScheduled || r.Status == StatusRecording && r.StoppedAt.IsZero() && now.Before(r.EffectiveEnd)
 }
 
 // wants is the window with all of the padding.
@@ -47,7 +41,7 @@ func (r *Recording) connects() time.Time {
 // It keeps the window it wants, and the others go on as if it weren't there.
 func plan(recs []*Recording, limit int, now time.Time) (blocked map[string][]*Recording) {
 	blocked = map[string][]*Recording{}
-	order := slices.DeleteFunc(slices.Clone(recs), func(r *Recording) bool { return !r.occupies() })
+	order := slices.DeleteFunc(slices.Clone(recs), func(r *Recording) bool { return !r.occupies(now) })
 	slices.SortFunc(order, func(a, b *Recording) int {
 		// What runs, runs.
 		if a, b := a.Status == StatusRecording, b.Status == StatusRecording; a != b {
@@ -56,15 +50,13 @@ func plan(recs []*Recording, limit int, now time.Time) (blocked map[string][]*Re
 			}
 			return 1
 		}
-		return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.ID, b.ID))
+		return byStart(a, b)
 	})
 	var placed []*Recording
+next:
 	for _, r := range order {
 		from, to := r.wants()
 		r.rival = ""
-		if r.closing(now) {
-			continue
-		}
 		r.EffectiveEnd = to
 		if r.Status == StatusRecording {
 			placed = append(placed, r)
@@ -74,6 +66,9 @@ func plan(recs []*Recording, limit int, now time.Time) (blocked map[string][]*Re
 			from = later(from, earlier(r.EffectiveStart, r.Start))
 		}
 		r.EffectiveStart = from
+		// The others start later, so what ends before this one's padding is
+		// in nobody's way any more.
+		placed = slices.DeleteFunc(placed, func(o *Recording) bool { return !o.EffectiveEnd.After(r.Start.Add(-MaxPadding - preflight)) })
 		begin := later(r.Start, now) // one that is late takes what it can get
 
 		// Those that overlap with r, and how many of them are too many.
@@ -81,6 +76,9 @@ func plan(recs []*Recording, limit int, now time.Time) (blocked map[string][]*Re
 			max := limit
 			if playlist {
 				max = r.limit
+				if max == 0 {
+					return nil, nil, 0
+				}
 			}
 			at := later(r.connects(), now)
 			for _, o := range placed {
@@ -94,23 +92,13 @@ func plan(recs []*Recording, limit int, now time.Time) (blocked map[string][]*Re
 			slices.SortStableFunc(yield, func(a, b *Recording) int { return a.EffectiveEnd.Compare(b.EffectiveEnd) })
 			return all, yield, len(all) + 1 - max
 		}
-		var limits []bool
-		if r.playlist != "" && r.limit > 0 {
-			limits = append(limits, true)
-		}
-		limits = append(limits, false)
-		fits := true
-		for _, playlist := range limits {
+		for _, playlist := range []bool{true, false} {
 			if all, yield, over := busy(playlist); over > len(yield) {
 				blocked[r.ID] = all
-				fits = false
-				break
+				continue next
 			}
 		}
-		if !fits {
-			continue
-		}
-		for _, playlist := range limits {
+		for _, playlist := range []bool{true, false} {
 			_, yield, over := busy(playlist)
 			for _, o := range yield[:max(0, over)] {
 				if handover := later(begin.Add(-preflight), now); o.EffectiveEnd.After(handover) {
@@ -124,6 +112,10 @@ func plan(recs []*Recording, limit int, now time.Time) (blocked map[string][]*Re
 		placed = append(placed, r)
 	}
 	return blocked
+}
+
+func byStart(a, b *Recording) int {
+	return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.ID, b.ID))
 }
 
 func earlier(a, b time.Time) time.Time {

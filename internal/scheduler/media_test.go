@@ -94,7 +94,7 @@ func TestRecordsForReal(t *testing.T) {
 	for _, e := range events {
 		kinds = append(kinds, e.Kind)
 	}
-	if r.Status != StatusCompleted || !r.PlaybackAvailable || !r.ApplePlayable || r.Duration < 9*time.Second || len(r.Parts) != 1 || len(r.Tracks) != 2 {
+	if r.Status != StatusCompleted || !r.PlaybackAvailable() || !r.ApplePlayable || r.Duration < 9*time.Second || len(r.Parts) != 1 || len(r.Tracks) != 2 {
 		t.Errorf("%+v", r)
 	}
 	if !slices.Contains(kinds, recorder.Started) || kinds[len(kinds)-1] != EventFinished {

@@ -42,7 +42,7 @@ type Options struct {
 	Runner  recorder.Runner
 	// Free is how much space is left where path is: fsutil.Free.
 	Free     func(path string) (int64, error)
-	Finalize *finalize.Finalizer
+	Finalize Finalizer
 }
 
 // Scheduler is the recordings.
@@ -53,9 +53,14 @@ type Scheduler struct {
 	mu   sync.Mutex
 	jobs map[string]*job // by recording
 
+	// guide is the library's GuideChanges that every recording has followed.
+	// Only pass uses it.
+	guide    uint64
+	followed bool // false until the first pass
+
 	// For tests.
-	capture  func(ctx context.Context, j recorder.Job) capture
-	finalize finalizer
+	capture     func(ctx context.Context, j recorder.Job) capture
+	statusEvery time.Duration // how often a capture's progress is stored
 }
 
 // capture is a *recorder.Capture.
@@ -67,15 +72,15 @@ type capture interface {
 	Result() recorder.Result
 }
 
-// finalizer is a *finalize.Finalizer.
-type finalizer interface {
+// Finalizer is a *finalize.Finalizer.
+type Finalizer interface {
 	Run(ctx context.Context, j finalize.Job) (finalize.Info, error)
 	Thumbnail(ctx context.Context, dir string) error
 }
 
 // New returns a Scheduler. Run does the work.
 func New(o Options) *Scheduler {
-	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, finalize: o.Finalize}
+	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, statusEvery: 5 * time.Second}
 	s.capture = func(ctx context.Context, j recorder.Job) capture {
 		r := o.Config().Recording
 		rec := &recorder.Recorder{Runner: o.Runner, Clock: o.Clock, Log: o.Log, Free: o.Free,
@@ -122,17 +127,22 @@ func (s *Scheduler) poke() {
 func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 	now := s.Clock.Now()
 	next := now.Add(lookEvery)
+	guide := s.Library.GuideChanges()
+	moved := !s.followed || guide != s.guide
 	var open []*Recording
 	err := s.tx(ctx, func(tx *sql.Tx) (err error) {
-		if open, err = find(ctx, tx, `WHERE r.open = 1 ORDER BY r.id`); err != nil {
+		if open, err = findOpen(ctx, tx); err != nil {
 			return err
 		}
 		for _, r := range open {
-			if err := s.follow(ctx, tx, r, now); err != nil {
-				return err
+			// A guide for a thousand recordings isn't read every time.
+			if moved || r.Status == StatusRecording {
+				if err := s.follow(ctx, tx, r, now); err != nil {
+					return err
+				}
 			}
 		}
-		if err := s.replan(ctx, tx, open, now, nil); err != nil {
+		if _, err := s.replan(ctx, tx, open, now); err != nil {
 			return err
 		}
 		if err := s.startDue(ctx, tx, open, now); err != nil {
@@ -143,6 +153,7 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return next, err
 	}
+	s.guide, s.followed = guide, true
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -184,30 +195,39 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 }
 
 // replan works out the windows again and tells when neighbours share their
-// padding. isNew is a booking that isn't in the database yet.
-func (s *Scheduler) replan(ctx context.Context, tx *sql.Tx, recs []*Recording, now time.Time, isNew *Recording) error {
+// padding. It returns what plan does.
+func (s *Scheduler) replan(ctx context.Context, tx *sql.Tx, recs []*Recording, now time.Time) (map[string][]*Recording, error) {
 	type window struct{ start, end time.Time }
 	before := map[string]window{}
 	for _, r := range recs {
 		before[r.ID] = window{r.EffectiveStart, r.EffectiveEnd}
 	}
-	plan(recs, s.Config().Recording.MaxConcurrent, now)
+	blocked := plan(recs, s.Config().Recording.MaxConcurrent, now)
 	for _, r := range recs {
-		if r.rival == "" || r != isNew && before[r.ID].end.Equal(r.EffectiveEnd) && before[r.ID].start.Equal(r.EffectiveStart) {
+		if r.rival == "" || before[r.ID].end.Equal(r.EffectiveEnd) && before[r.ID].start.Equal(r.EffectiveStart) {
 			continue
 		}
 		if err := addEvent(ctx, tx, r.ID, now, EventConflict, map[string]any{"recordings": []string{r.rival}, "start": r.EffectiveStart, "end": r.EffectiveEnd}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return blocked, nil
 }
 
 // startDue turns recordings that are due into running ones, as far as there
 // is room, and gives up on those whose time has passed.
 func (s *Scheduler) startDue(ctx context.Context, tx *sql.Tx, open []*Recording, now time.Time) error {
 	running := slices.DeleteFunc(slices.Clone(open), func(r *Recording) bool { return r.Status != StatusRecording })
-	due := slices.DeleteFunc(slices.Clone(open), func(r *Recording) bool { return r.Status != StatusScheduled || now.Before(r.connects()) })
+	var due []*Recording
+	for _, r := range open {
+		switch {
+		case r.Status != StatusScheduled:
+		case now.Before(r.connects()):
+			r.Waiting = false // the guide has moved it on
+		default:
+			due = append(due, r)
+		}
+	}
 	slices.SortStableFunc(due, func(a, b *Recording) int { return a.EffectiveStart.Compare(b.EffectiveStart) })
 	for _, r := range due {
 		if !now.Before(r.EffectiveEnd) {
@@ -255,7 +275,7 @@ func (s *Scheduler) startDue(ctx context.Context, tx *sql.Tx, open []*Recording,
 // fail ends a recording that has no media.
 func (s *Scheduler) fail(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time, reason recorder.Reason, detail map[string]any) error {
 	r.Status, r.Reasons, r.Outcome = StatusFailed, []recorder.Reason{reason}, recorder.Failed
-	r.Open, r.PlaybackAvailable, r.FinishedAt = false, false, now
+	r.Open, r.FinishedAt = false, now
 	d := map[string]any{"reasons": r.Reasons}
 	maps.Copy(d, detail)
 	s.Log.Warn("a recording failed", "recording", r.ID, "reason", reason)

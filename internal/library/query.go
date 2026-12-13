@@ -26,7 +26,7 @@ type Channel struct {
 
 const channelColumns = `id, playlist_id, position, name, coalesce(number, ''), coalesce(group_title, ''), coalesce(logo, ''), coalesce(tvg_id, ''), coalesce(gone_at, '')`
 
-func scanChannel(row scanner) (Channel, error) {
+func scanChannel(row store.Scanner) (Channel, error) {
 	var c Channel
 	var gone string
 	if err := row.Scan(&c.ID, &c.PlaylistID, &c.Position, &c.Name, &c.Number, &c.Group, &c.Logo, &c.TvgID, &gone); err != nil {
@@ -56,7 +56,7 @@ func (l *Library) Channels(ctx context.Context, playlistID, after string, limit 
 		args = append(args, playlistID)
 	}
 	rows, err := l.db.QueryContext(ctx, q+` ORDER BY id LIMIT ?`, append(args, limit)...)
-	return collect(rows, err, scanChannel)
+	return store.Collect(rows, err, scanChannel)
 }
 
 // Programme is a guide entry. (ChannelID, Start, Title) identifies it.
@@ -74,7 +74,7 @@ type Programme struct {
 const programmeColumns = `channel_id, start, end, title, coalesce(subtitle, ''), coalesce(description, ''), coalesce(episode, ''),
 	coalesce(category, ''), coalesce(image, '')`
 
-func scanProgramme(row scanner) (Programme, error) {
+func scanProgramme(row store.Scanner) (Programme, error) {
 	var p Programme
 	var start, end string
 	if err := row.Scan(&p.ChannelID, &start, &end, &p.Title, &p.Subtitle, &p.Description, &p.Episode, &p.Category, &p.Image); err != nil {
@@ -91,7 +91,7 @@ func scanProgramme(row scanner) (Programme, error) {
 func (l *Library) Showings(ctx context.Context, channelID, title string, from, to time.Time) ([]Programme, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT `+programmeColumns+` FROM programmes
 		WHERE channel_id = ? AND start >= ? AND start <= ? AND title = ? ORDER BY start`, channelID, store.Time(from), store.Time(to), title)
-	return collect(rows, err, scanProgramme)
+	return store.Collect(rows, err, scanProgramme)
 }
 
 // OnAir returns what is on a channel at a time, according to the guide. Of
@@ -147,5 +147,5 @@ func (l *Library) Guide(ctx context.Context, channels []string, from, to time.Ti
 		}
 	}
 	rows, err := l.db.QueryContext(ctx, q+` ORDER BY channel_id, start, title LIMIT ?`, append(args, limit)...)
-	return collect(rows, err, scanProgramme)
+	return store.Collect(rows, err, scanProgramme)
 }

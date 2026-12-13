@@ -78,7 +78,7 @@ func toRecordingJSON(r *scheduler.Recording) recordingJSON {
 		FollowGuide: r.FollowGuide, StartAt: r.Start, EndAt: r.End,
 		PaddingBefore: int(r.PaddingBefore / time.Second), PaddingAfter: int(r.PaddingAfter / time.Second),
 		EffectiveStart: r.EffectiveStart, EffectiveEnd: r.EffectiveEnd, Status: r.Status, Reasons: r.Reasons, StoppedAt: r.StoppedAt,
-		PlaybackAvailable: r.PlaybackAvailable, ApplePlayable: r.ApplePlayable, DurationSeconds: r.Duration.Seconds(), Bytes: r.Bytes,
+		PlaybackAvailable: r.PlaybackAvailable(), ApplePlayable: r.ApplePlayable, DurationSeconds: r.Duration.Seconds(), Bytes: r.Bytes,
 		Tracks: toTracksJSON(r.Tracks), StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }
@@ -226,7 +226,7 @@ func (s *server) getRecording(w http.ResponseWriter, r *http.Request) {
 	}
 	out := recordingDetailJSON{toRecordingJSON(rec), toPartsJSON(rec.Parts), make([]eventJSON, len(events))}
 	for i, e := range events {
-		out.Events[i] = eventJSON{e.At, e.Kind, e.Detail}
+		out.Events[i] = eventJSON(e)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

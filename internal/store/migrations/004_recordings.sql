@@ -20,7 +20,6 @@ CREATE TABLE recordings (
     status             TEXT NOT NULL,
     outcome            TEXT NOT NULL DEFAULT '',   -- the status it gets once it's finalized
     reasons            TEXT NOT NULL DEFAULT '[]', -- JSON
-    playback_available INTEGER NOT NULL DEFAULT 0,
     apple_playable     INTEGER NOT NULL DEFAULT 0,
     duration_ms        INTEGER NOT NULL DEFAULT 0,
     bytes              INTEGER NOT NULL DEFAULT 0,
@@ -54,3 +53,8 @@ CREATE TABLE idempotency_keys (
     created_at   TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX idempotency_keys_recording ON idempotency_keys (recording_id);
+
+-- The last try, whether it worked or not: what asks for a refresh out of turn
+-- mustn't do so again and again.
+ALTER TABLE playlists ADD COLUMN playlist_tried_at TEXT;
+ALTER TABLE playlists ADD COLUMN guide_tried_at TEXT;

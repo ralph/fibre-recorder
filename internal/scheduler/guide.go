@@ -11,15 +11,15 @@ import (
 const (
 	// moveMax is how far from its first time a programme is looked for.
 	moveMax = 3 * time.Hour
-	// guideAge is how old the guide may be around a recording that follows
-	// it, from this long before its start to its end.
-	guideAge = 30 * time.Minute
+	// guideLead is how long before the start of a recording that follows the
+	// guide it's kept fresh, until the end.
+	guideLead = 30 * time.Minute
 )
 
 // follow moves a recording with its programme, if the guide has it at
 // another time now (spec §6.5).
 func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
-	if !r.FollowGuide || r.Programme == nil || r.ChannelID == "" || !r.occupies() || r.closing(now) {
+	if !r.FollowGuide || !r.occupies(now) {
 		return nil
 	}
 	first := r.Programme.Start
@@ -88,11 +88,10 @@ func nearest(found []library.Programme, r *Recording, running bool) (best *libra
 // freshenGuide has the guide loaded more often around a recording that
 // follows it.
 func (s *Scheduler) freshenGuide(ctx context.Context, r *Recording, now time.Time) {
-	if !r.FollowGuide || !r.occupies() || r.playlist == "" || now.Before(r.EffectiveStart.Add(-guideAge)) || !now.Before(r.EffectiveEnd) {
+	if !r.FollowGuide || !r.occupies(now) || now.Before(r.EffectiveStart.Add(-guideLead)) {
 		return
 	}
-	age := max(guideAge, s.Config().Refresh.GuideMin.Duration)
-	if err := s.Library.FreshenGuide(ctx, r.playlist, age); err != nil && ctx.Err() == nil {
+	if err := s.Library.FreshenGuide(ctx, r.playlist); err != nil && ctx.Err() == nil {
 		s.Log.Warn("the guide can't be loaded for a recording", "recording", r.ID, "err", err)
 	}
 }

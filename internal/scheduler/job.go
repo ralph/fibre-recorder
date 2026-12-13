@@ -15,8 +15,7 @@ import (
 )
 
 const (
-	statusEvery = 5 * time.Second // how often progress is stored
-	storeRetry  = 10 * time.Second
+	storeRetry = 10 * time.Second
 	// missingFolder is how long a recording's folder may be missing after a
 	// start before the recording is lost: a network disk may take a while.
 	missingFolder = time.Hour
@@ -29,7 +28,6 @@ type job struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	capture capture // nil if it was over before
-	events  chan recorder.Event
 }
 
 // begin starts to work on a recording: the capture if its time isn't over,
@@ -38,9 +36,10 @@ func (s *Scheduler) begin(ctx context.Context, r *Recording) *job {
 	ctx, cancel := context.WithCancel(ctx)
 	j := &job{cancel: cancel, done: make(chan struct{})}
 	rec := *r
-	over := r.Status != StatusRecording || !r.StoppedAt.IsZero() || !s.Clock.Now().Before(r.EffectiveEnd)
+	over := !r.occupies(s.Clock.Now())
+	var events chan recorder.Event
 	if !over {
-		j.capture, j.events = s.start(ctx, &rec, r.EffectiveEnd, s.open(&rec))
+		j.capture, events = s.start(ctx, &rec, r.EffectiveEnd, s.open(&rec))
 	}
 	go func() {
 		defer close(j.done)
@@ -50,7 +49,7 @@ func (s *Scheduler) begin(ctx context.Context, r *Recording) *job {
 			if !s.resume(ctx, &rec) {
 				return
 			}
-		} else if !s.watch(ctx, &rec, j.capture, j.events) {
+		} else if !s.watch(ctx, &rec, j.capture, events) {
 			return
 		}
 		s.poke()
@@ -66,7 +65,7 @@ func (s *Scheduler) open(r *Recording) source.Source {
 		Clock:     s.Clock,
 		MaxHeight: s.Config().Sources.MaxHeight,
 		Resolve: func(ctx context.Context, failed bool) (source.Target, error) {
-			if failed && r.playlist != "" {
+			if failed {
 				if err := s.Library.ReloadPlaylist(ctx, r.playlist); err != nil {
 					s.Log.Warn("the playlist can't be loaded again", "recording", r.ID, "err", err)
 				}
@@ -91,7 +90,7 @@ func (s *Scheduler) start(ctx context.Context, r *Recording, end time.Time, src 
 // watch stores what a capture does, until it ends. It returns false if
 // there's nothing more to do for now.
 func (s *Scheduler) watch(ctx context.Context, r *Recording, c capture, events chan recorder.Event) bool {
-	timer := s.Clock.After(statusEvery)
+	timer := s.Clock.After(s.statusEvery)
 	for {
 		var batch []recorder.Event
 		over := false
@@ -99,7 +98,7 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c capture, events c
 		case e := <-events:
 			batch = append(batch, e)
 		case <-timer:
-			timer = s.Clock.After(statusEvery)
+			timer = s.Clock.After(s.statusEvery)
 		case <-c.Done():
 			over = true
 		}
@@ -138,7 +137,7 @@ func (r *Recording) progress(s recorder.Status) {
 	if s.Tracks == nil {
 		return
 	}
-	r.PlaybackAvailable, r.ApplePlayable = true, s.ApplePlayable
+	r.ApplePlayable = s.ApplePlayable
 	r.Duration, r.Bytes, r.Tracks = s.Duration, s.Bytes, s.Tracks
 }
 
@@ -147,7 +146,7 @@ func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res 
 	stopped := !r.StoppedAt.IsZero()
 	if res.Outcome == recorder.Failed {
 		if stopped {
-			r.Status, r.Open, r.PlaybackAvailable, r.FinishedAt = StatusCancelled, false, false, now
+			r.Status, r.Open, r.FinishedAt = StatusCancelled, false, now
 			return addEvent(ctx, tx, r.ID, now, EventCancelled, nil)
 		}
 		detail := map[string]any{}
@@ -201,7 +200,7 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 			return nil
 		})
 	}
-	if r.PlaybackAvailable { // there was media, so there has to be a folder
+	if r.PlaybackAvailable() { // there was media, so there has to be a folder
 		for until := s.Clock.Now().Add(missingFolder); ; {
 			_, err := os.Stat(s.folder(r))
 			if err == nil {
@@ -256,7 +255,7 @@ func (s *Scheduler) lost(ctx context.Context, r *Recording, why string) {
 func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 	dir := s.folder(r)
 	if len(r.Parts) == 0 {
-		info, err := s.finalize.Run(ctx, finalize.Job{Dir: dir, Info: r.info(), Pending: func(err error) {
+		info, err := s.Finalize.Run(ctx, finalize.Job{Dir: dir, Info: r.info(), Pending: func(err error) {
 			reason := "error"
 			if errors.Is(err, finalize.ErrNoSpace) {
 				reason = "no_space"
@@ -284,14 +283,19 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 		}
 	}
 	// The recording is done. What fails now is tried again after a restart.
-	if err := s.finalize.Thumbnail(ctx, dir); err != nil {
-		if ctx.Err() == nil {
-			s.Log.Warn("a recording's thumbnail can't be made", "recording", r.ID, "err", err)
+	failed := false
+	if err := s.Finalize.Thumbnail(ctx, dir); err != nil {
+		if ctx.Err() != nil {
+			return
 		}
-		return
+		failed = true
+		s.Log.Warn("a recording's thumbnail can't be made", "recording", r.ID, "err", err)
 	}
 	if err := finalize.RemoveRuns(dir); err != nil {
+		failed = true
 		s.Log.Warn("a recording's runs can't be removed", "recording", r.ID, "err", err)
+	}
+	if failed {
 		return
 	}
 	s.update(ctx, r, func(context.Context, *sql.Tx, time.Time) error { r.Open = false; return nil })

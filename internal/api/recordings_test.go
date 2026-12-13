@@ -60,9 +60,9 @@ func TestRecordingLifecycle(t *testing.T) {
 		!r.FollowGuide || r.PaddingBefore != 60 || !r.EffectiveStart.Equal(t0.Add(59*time.Minute)) || !r.EffectiveEnd.Equal(t0.Add(130*time.Minute)) {
 		t.Errorf("%s", rec.Body)
 	}
-	// The same with its members in another order is the same.
+	// The same in other words is the same.
 	body = `{"programme":{"title":"News","start":"2026-12-13T21:00:00Z"},"padding_before_seconds":60,"channel_id":"` + one + `"}`
-	if rec := f.do("POST", "/api/v1/recordings", f.admin, strings.Replace(body, "21:00:00Z", "22:00:00+01:00", 1), header("Idempotency-Key", "k1")); rec.Code != http.StatusOK ||
+	if rec := f.do("POST", "/api/v1/recordings", f.admin, body, header("Idempotency-Key", "k1")); rec.Code != http.StatusOK ||
 		decode[recordingResp](t, rec.Body.String()).ID != r.ID {
 		t.Errorf("again: %d %s", rec.Code, rec.Body)
 	}

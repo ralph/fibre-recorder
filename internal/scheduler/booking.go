@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -86,6 +87,11 @@ func (s *Scheduler) Create(ctx context.Context, req Request, key string) (r *Rec
 	if len(key) > MaxKey {
 		return nil, false, invalid("the idempotency key is longer than %d bytes", MaxKey)
 	}
+	// The same moment can be written in many ways.
+	req.Start, req.End = req.Start.UTC(), req.End.UTC()
+	if p := req.Programme; p != nil {
+		req.Programme = &ProgrammeRef{p.Start.UTC(), p.Title}
+	}
 	b, err := json.Marshal(req)
 	if err != nil {
 		return nil, false, invalid("a time is out of range")
@@ -101,7 +107,7 @@ func (s *Scheduler) Create(ctx context.Context, req Request, key string) (r *Rec
 		if r, err = s.book(ctx, tx, req, now); err != nil {
 			return err
 		}
-		open, err := find(ctx, tx, `WHERE r.open = 1 ORDER BY r.id`)
+		open, err := findOpen(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -266,13 +272,11 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, req Request, now time.
 		r.FollowGuide, r.GuideStart = true, p.Start
 	}
 	r.Title = cmp.Or(req.Title, r.Title, r.ChannelName)
-	for _, pad := range []struct {
-		to   *time.Duration
-		from *time.Duration
-	}{{&r.PaddingBefore, req.PaddingBefore}, {&r.PaddingAfter, req.PaddingAfter}} {
-		if pad.from != nil {
-			*pad.to = *pad.from
-		}
+	if req.PaddingBefore != nil {
+		r.PaddingBefore = *req.PaddingBefore
+	}
+	if req.PaddingAfter != nil {
+		r.PaddingAfter = *req.PaddingAfter
 	}
 	if err := s.check(r, now); err != nil {
 		return nil, err
@@ -323,32 +327,24 @@ func (s *Scheduler) unplaced(open []*Recording, now time.Time) map[string][]*Rec
 // them. If r, or another one that had room before, has none, it's a
 // ConflictError.
 func (s *Scheduler) place(ctx context.Context, tx *sql.Tx, open []*Recording, before map[string][]*Recording, r *Recording, now time.Time) error {
-	all := s.unplaced(open, now)
+	all, err := s.replan(ctx, tx, open, now)
+	if err != nil {
+		return err
+	}
 	inTheWay := map[string]*Recording{}
-	for id, others := range all {
-		if _, was := before[id]; was && id != r.ID {
+	for _, o := range open {
+		others, is := all[o.ID]
+		if _, was := before[o.ID]; !is || was {
 			continue
 		}
+		inTheWay[o.ID] = o
 		for _, o := range others {
 			inTheWay[o.ID] = o
-		}
-		for _, o := range open {
-			if o.ID == id {
-				inTheWay[id] = o
-			}
 		}
 	}
 	delete(inTheWay, r.ID)
 	if len(inTheWay) > 0 {
-		e := &ConflictError{}
-		for _, o := range inTheWay {
-			e.Recordings = append(e.Recordings, o)
-		}
-		slices.SortFunc(e.Recordings, func(a, b *Recording) int { return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.ID, b.ID)) })
-		return e
-	}
-	if err := s.replan(ctx, tx, open, now, r); err != nil {
-		return err
+		return &ConflictError{slices.SortedFunc(maps.Values(inTheWay), byStart)}
 	}
 	return s.saveAll(ctx, tx, open, now)
 }
@@ -365,7 +361,7 @@ type Change struct {
 func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recording, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.Clock.Now()
-		open, err := find(ctx, tx, `WHERE r.open = 1 ORDER BY r.id`)
+		open, err := findOpen(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -399,7 +395,7 @@ func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recordi
 			if c.PaddingAfter != nil {
 				r.PaddingAfter = *c.PaddingAfter
 			}
-		case r.Status == StatusRecording && r.StoppedAt.IsZero() && !r.closing(now):
+		case r.occupies(now):
 			if c.Title != nil || c.Start != nil || c.PaddingBefore != nil || c.PaddingAfter != nil {
 				return fmt.Errorf("%w: only end_at can be changed while it's recording", ErrState)
 			}
@@ -424,8 +420,6 @@ func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recordi
 			if err := addEvent(ctx, tx, r.ID, now, EventChanged, map[string]any{"start": r.Start, "end": r.End}); err != nil {
 				return err
 			}
-		} else if _, ok := before[r.ID]; ok {
-			return save(ctx, tx, r, now) // it has no room, but that isn't new
 		}
 		return s.place(ctx, tx, open, before, r, now)
 	})
@@ -514,19 +508,11 @@ func (s *Scheduler) Get(ctx context.Context, id string) (*Recording, []Event, er
 		return nil, nil, err
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT at, kind, detail FROM recording_events WHERE recording_id = ? ORDER BY id`, id)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	var events []Event
-	for rows.Next() {
-		var e Event
-		if err := rows.Scan(moment{&e.At}, &e.Kind, parsed{&e.Detail}); err != nil {
-			return nil, nil, err
-		}
-		events = append(events, e)
-	}
-	return r, events, rows.Err()
+	events, err := store.Collect(rows, err, func(row store.Scanner) (e Event, err error) {
+		err = row.Scan(moment{&e.At}, &e.Kind, parsed{&e.Detail})
+		return e, err
+	})
+	return r, events, err
 }
 
 // Filter narrows a List.
@@ -547,6 +533,9 @@ func (s *Scheduler) List(ctx context.Context, f Filter, after string, limit int)
 		where += ` AND r.status IN (?` + strings.Repeat(", ?", len(f.Statuses)-1) + `)`
 		for _, s := range f.Statuses {
 			args = append(args, string(s))
+		}
+		if !slices.ContainsFunc(f.Statuses, func(s Status) bool { return s != StatusScheduled && s != StatusRecording && s != StatusFinalizing }) {
+			where += ` AND r.open = 1` // which they are, and there's an index
 		}
 	}
 	return find(ctx, s.DB, where+` ORDER BY r.id LIMIT ?`, append(args, limit)...)

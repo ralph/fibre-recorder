@@ -62,15 +62,14 @@ const (
 // fakeCapture stands in for a recorder.Capture. It has media from the start
 // unless dead, and takes lag to end.
 type fakeCapture struct {
-	job       recorder.Job
-	mu        sync.Mutex
-	end       time.Time
-	stopped   bool
-	dead      bool
-	began     time.Time
-	done      chan struct{}
-	res       recorder.Result
-	stopFirst chan recorder.Result // ends it with this
+	job     recorder.Job
+	mu      sync.Mutex
+	end     time.Time
+	stopped bool
+	dead    bool
+	began   time.Time
+	done    chan struct{}
+	res     recorder.Result
 }
 
 func (c *fakeCapture) SetEnd(t time.Time)      { c.mu.Lock(); defer c.mu.Unlock(); c.end = t }
@@ -101,11 +100,6 @@ func (c *fakeCapture) run(ctx context.Context, lag time.Duration) {
 		over := c.stopped || !time.Now().Before(c.end)
 		stopped := c.stopped
 		c.mu.Unlock()
-		select {
-		case c.res = <-c.stopFirst:
-			return
-		default:
-		}
 		if over || ctx.Err() != nil {
 			if !past {
 				time.Sleep(lag)
@@ -258,10 +252,10 @@ func onBench(t *testing.T, test func(b *bench)) {
 // start starts the scheduler, as after a restart.
 func (b *bench) start() {
 	b.s = New(Options{DB: b.st.DB(), Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
-		Config: func() *config.Config { return &b.cfg }, Library: b.lib, Fetch: b.net, Free: fsutil.Free})
-	b.s.finalize = b.fin
+		Config: func() *config.Config { return &b.cfg }, Library: b.lib, Fetch: b.net, Free: fsutil.Free, Finalize: b.fin})
+	b.s.statusEvery = time.Minute // each one is a real transaction
 	b.s.capture = func(ctx context.Context, j recorder.Job) capture {
-		c := &fakeCapture{job: j, end: j.End, dead: b.dead, began: time.Now(), done: make(chan struct{}), stopFirst: make(chan recorder.Result, 1)}
+		c := &fakeCapture{job: j, end: j.End, dead: b.dead, began: time.Now(), done: make(chan struct{})}
 		b.mu.Lock()
 		b.captures = append(b.captures, c)
 		b.mu.Unlock()
@@ -273,6 +267,14 @@ func (b *bench) start() {
 	go func() { defer close(done); b.s.Run(ctx) }()
 	b.stop = func() { cancel(); <-done }
 	synctest.Wait()
+}
+
+// runLibrary has the library refresh what is due, until stop is called.
+func (b *bench) runLibrary() (stop func()) {
+	ctx, cancel := context.WithCancel(b.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); b.lib.Run(ctx) }()
+	return func() { cancel(); <-done }
 }
 
 // guide sets the guide: "channel start end title", with times like 20:15,
