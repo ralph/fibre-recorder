@@ -47,7 +47,7 @@ One Go process. Packages under `internal/`:
 | `egress` | The only outbound HTTP client. Its dialer checks each resolved address at connect time against the source policy (§8.2), so redirects, nested manifests and DNS rebinding are covered. Caps response sizes, sets timeouts. |
 | `m3u`, `xmltv` | Lenient, size-limited parsers (fuzzed). |
 | `library` | Stores playlists, channels and programmes; refreshes them (playlist daily, guide every 6 h by default); resolves a channel to its current stream URL. |
-| `source` | `ts`: HTTP byte stream. `hls`: our HLS client (pin one variant, follow the media sequence, fetch segments in order, separate audio renditions on a second reader). Both emit data plus events (gap, end, error). |
+| `source` | `ts`: HTTP byte stream. `hls`: our HLS client (pin one variant, follow the media sequence, fetch segments in order, line up a separate audio rendition). Both hand over chunks with run boundaries and known gaps, and go on after an error when asked again (decision 26). Uses `hls` (playlist parser) and `mediatime` (first timestamp of a segment). |
 | `ffmpeg` | Process supervisor: argument arrays, own process group, bounded stderr capture, EOF-then-SIGTERM-then-SIGKILL stop, probing, track map. `-protocol_whitelist pipe,file`. |
 | `recorder` | One job per recording: runs, reconnect backoff, wall-clock deadline, gap accounting, progress in the store. |
 | `finalize` | Join runs into MP4 parts, validate, write the byte-range index, thumbnail. Idempotent. |
@@ -111,9 +111,9 @@ scheduled ──start──► recording ──end / stop──► finalizing �
 
 At effective start minus 30 s: resolve the channel's stream URL from the stored playlist. If the request fails, refresh the playlist once and retry. Open the source, then let ffmpeg probe it (bounded, 10 s).
 
-**Track map** (deterministic): the first video stream (if several, the highest resolution); every audio stream. AAC, AC-3 and E-AC-3 are copied (copied AAC from TS needs `-bsf:a aac_adtstoasc`, M0); MP2 is converted to AAC (128 kbit/s per stereo pair, event `audio_converted`). Subtitles and data streams are skipped in M1 (event `track_skipped`). Video is always copied; MPEG-2 or any video codec not in {H.264, HEVC} sets `apple_playable = false`. For HLS sources, one variant is pinned for the whole recording (the highest bandwidth with video ≤ 1080p unless configured otherwise).
+**Track map** (deterministic): the first video stream (if several, the highest resolution); every audio stream. AAC, AC-3 and E-AC-3 are copied (copied AAC from TS needs `-bsf:a aac_adtstoasc`, M0); MP2 is converted to AAC (128 kbit/s per stereo pair, event `audio_converted`). Subtitles and data streams are skipped in M1 (event `track_skipped`). Video is always copied; MPEG-2 or any video codec not in {H.264, HEVC} sets `apple_playable = false`. For HLS sources, one variant is pinned for the whole recording (the highest bandwidth with video ≤ 1080p; `sources.max_height` changes the limit, 0 removes it).
 
-**Supported HLS input in M1:** unencrypted live media playlists with TS or fMP4 segments (including `EXT-X-BYTERANGE` and `EXT-X-MAP`), muxed, or with one separate audio rendition. Encrypted streams (`EXT-X-KEY` other than `NONE`) fail with `unsupported_format`. `source.HLS` (F5) hands capture an ordered stream of segments with their boundaries: init (map) changes, `EXT-X-DISCONTINUITY`, and `EXT-X-PROGRAM-DATE-TIME` where present. Separate audio is aligned to video by program date-time, else by media timestamps, never by sequence number (renditions number independently). F5's fixtures cover muxed TS, byte-range fMP4 and separate audio with unequal sequence numbers.
+**Supported HLS input in M1:** unencrypted live media playlists with TS or fMP4 segments (including `EXT-X-BYTERANGE` and `EXT-X-MAP`), muxed, or with one separate audio rendition. Encrypted streams (`EXT-X-KEY` other than `NONE`) fail with `unsupported_format`. `source.HLS` (F5) hands capture an ordered stream of segments with their boundaries: init (map) changes, `EXT-X-DISCONTINUITY`, and `EXT-X-PROGRAM-DATE-TIME` where present. Separate audio is aligned to video by program date-time, else by media timestamps, never by sequence number (renditions number independently). F5's fixtures cover muxed TS, byte-range fMP4 and separate audio with unequal sequence numbers. Packed audio segments (bare AAC), playlists with variables (`EXT-X-DEFINE`) and DASH are `unsupported_format` too.
 
 ### 6.3 Runs
 
@@ -121,7 +121,7 @@ At effective start minus 30 s: resolve the channel's stream URL from the stored 
 - **Run boundaries without a reconnect:** a source discontinuity, an init change, or a format change that Go sees in the stream (TS: new PMT version, changed H.264/HEVC SPS or PPS, changed audio configuration; HLS: the boundaries from §6.2) ends the current run and starts a new ffmpeg process on the same connection. So a mid-broadcast switch (ads in another resolution, an added Dolby track) never ends up inside one init segment. Each run records its format fingerprint (§6.4) in its manifest.
 - **Run manifest:** `runs/NNN/run.json` (format fingerprint, wall-clock start, first and last media timestamps, program date-time if known, segment list) is rewritten atomically after each segment. It's the durable record of what a run contains; segments not listed in it don't exist for playback or finalize.
 - Go publishes the served playlist atomically (write temporary file, rename): an `EVENT` playlist over all runs with `EXT-X-DISCONTINUITY` and a fresh `EXT-X-MAP` at each run boundary.
-- **Errors:** source error, stall (no data for 15 s) or ffmpeg exit → new run after backoff (1 s, doubling, max 30 s) until the window ends. Gaps are measured on the wall clock and recorded as events. No busy loops.
+- **Errors:** source error, stall (no data for 15 s; for HLS no new segment for 15 s or three target durations, whichever is longer) or ffmpeg exit → new run after backoff (1 s, doubling, max 30 s) until the window ends. Gaps are measured on the wall clock and recorded as events. No busy loops.
 - **End:** at effective end Go closes the pipe; ffmpeg finishes on EOF. For HLS sources with `EXT-X-PROGRAM-DATE-TIME`, capture continues until a segment's date-time passes the effective end (bounded: at most 2 minutes past it), because a live edge lags behind the wall clock. Without date-time the wall clock decides. `completed` is judged on media coverage (date-time where known, else wall clock minus gaps), with the tolerance below. After 10 s: SIGTERM to the process group; after 5 s more: SIGKILL.
 - **Disk:** free space under `/recordings` is checked before start and every 10 s. Below `disk_reserve` (default 2 GB) every capture stops cleanly and becomes `partial`/`failed` with `disk_full`. Nothing is deleted automatically.
 
@@ -230,6 +230,7 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 
 [sources]
 # allow_private = true         # record from LAN sources (TVHeadend, SAT>IP, ...)
+# max_height = 1080            # HLS with several qualities: the best one up to this picture height; 0 = no limit
 
 [refresh]
 # playlists = "24h"
@@ -350,4 +351,4 @@ Not part of this repository; listed so the API serves it. Pair (Bonjour or addre
 
 - License: MIT proposed (handover); confirm before the public release.
 - Docker Hub namespace and GitHub owner for the public repository (`OWNER` placeholders until then).
-- Default HLS variant choice (§6.2): highest bandwidth ≤ 1080p, or highest overall.
+- Default HLS variant choice (§6.2): built as highest bandwidth ≤ 1080p with the `sources.max_height` setting (decision 26c); confirm the default before the first release.
