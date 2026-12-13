@@ -118,6 +118,14 @@ func TestRefused(t *testing.T) {
 	}
 }
 
+// A late tag must not number segments out of order.
+func TestLateMediaSequence(t *testing.T) {
+	m := parse(t, "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:2,\na.ts\n#EXT-X-MEDIA-SEQUENCE:9\n#EXTINF:2,\nb.ts\n").Media
+	if a, b := m.Segments[0].Sequence, m.Segments[1].Sequence; a != 5 || b != 6 {
+		t.Errorf("numbered %d, %d", a, b)
+	}
+}
+
 func TestHostileNumbers(t *testing.T) {
 	m := parse(t, `#EXTM3U
 #EXT-X-MEDIA-SEQUENCE:9223372036854775807

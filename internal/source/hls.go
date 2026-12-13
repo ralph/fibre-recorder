@@ -43,6 +43,9 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 	info := Info{HLS: true}
 	r := &hlsReader{l: l}
 	if p.Master == nil {
+		if l.variant.URI != "" {
+			last.seq = -1 // numbered on its own
+		}
 		r.main = &track{fetch: l.o.Fetch, clk: l.o.Clock, header: header, url: base.String(), loaded: l.o.Clock.Now()}
 		r.main.begin(p, last)
 	} else {
@@ -78,7 +81,8 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 // all are taller, the lowest picture. Audio-only variants count only when
 // there is nothing else.
 func pickVariant(vs []hls.Variant, maxHeight int) hls.Variant {
-	rank := func(v hls.Variant) int { // the lowest wins
+	maxHeight = (maxHeight + 15) / 16 * 16 // H.264 codes 1080 lines as 1088, and some say so
+	rank := func(v hls.Variant) int {      // the lowest wins
 		switch {
 		case audioOnly(v):
 			return math.MaxInt
@@ -186,8 +190,7 @@ func (h *hlsReader) next(ctx context.Context) (Chunk, error) {
 		} else if h.ready, err = h.line(ctx, v, boundary); err != nil {
 			return Chunk{}, err
 		}
-		h.l.last = positionOf(v.Segment)
-		h.l.last.init = v.init
+		h.l.last = v.at
 	}
 	c := h.ready[0]
 	h.ready[0] = Chunk{} // don't keep its data while waiting for the next
@@ -223,6 +226,9 @@ func (h *hlsReader) line(ctx context.Context, v piece, boundary bool) ([]Chunk, 
 		// comes before it is the old run's.
 		for n := 0; ; n++ {
 			a, err := h.peek(ctx)
+			if err == io.EOF {
+				return nil, errRealign // only the audio ended
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -298,6 +304,9 @@ func (h *hlsReader) peek(ctx context.Context) (piece, error) {
 		a, err := h.audio.next(ctx)
 		if err != nil {
 			return piece{}, err
+		}
+		if a.restarted {
+			return piece{}, errRealign // its timestamps may have started anew
 		}
 		h.held = &a
 	}

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"fibre-recorder/internal/clock"
@@ -35,6 +36,10 @@ type position struct {
 	seq        int64     // -1: numbered by another playlist
 	start, end time.Time // zero when unknown
 	init       []byte
+	// newest is the last sequence number its playlist had, and seen when
+	// that was loaded: how far the numbering can have moved on since.
+	newest int64
+	seen   time.Time
 }
 
 // piece is a downloaded segment.
@@ -47,6 +52,7 @@ type piece struct {
 	jumped     bool          // a discontinuity before it
 	restarted  bool          // doesn't follow on what came before
 	lost       bool          // an unknown amount is missing before it
+	at         position
 }
 
 // track follows one media playlist and downloads its segments in order.
@@ -106,7 +112,10 @@ func (t *track) next(ctx context.Context) (piece, error) {
 		} else if t.ended {
 			return piece{}, io.EOF
 		}
-		if t.clk.Now().Sub(began) >= t.patience() {
+		// Segments that the server doesn't have won't come back: go on with
+		// the next, or a reconnect would only start at them again.
+		gone := len(t.queue) > 0 && answered(t.err, http.StatusNotFound, http.StatusGone)
+		if !gone && t.clk.Now().Sub(began) >= t.patience() {
 			return piece{}, cmp.Or(t.err, ErrStalled)
 		}
 		if len(t.queue) == 0 && !t.ended {
@@ -156,7 +165,8 @@ func (t *track) loadOnce(ctx context.Context, s hls.Segment) (piece, error) {
 	if data, err = checkSegment(data, t.init != nil); err != nil {
 		return piece{}, err
 	}
-	p := piece{Segment: s, init: t.init, data: data}
+	p := piece{Segment: s, init: t.init, data: data, at: t.positionOf(s)}
+	p.at.init = t.init
 	p.stamp, p.stamped = mediatime.First(p.init, p.data)
 	return p, nil
 }
@@ -170,7 +180,7 @@ func checkSegment(b []byte, hasInit bool) ([]byte, error) {
 	}
 	if len(b) >= 8 {
 		switch string(b[4:8]) {
-		case "styp", "moof", "sidx", "emsg", "prft", "free":
+		case "styp", "ftyp", "moov", "moof", "sidx", "emsg", "prft", "free":
 			if !hasInit {
 				return nil, fmt.Errorf("%w: fMP4 segments without an init section", ErrUnsupported)
 			}
@@ -261,6 +271,9 @@ func (t *track) reload(ctx context.Context) error {
 		if final(ctx, err) {
 			return err
 		}
+		if refused(err) && refused(t.err) {
+			return err // the session is over: reconnect before more is lost
+		}
 		t.err = err
 		return nil
 	}
@@ -278,15 +291,31 @@ func (t *track) reload(ctx context.Context) error {
 		return nil
 	}
 	t.err = nil
-	t.resume(p, t.at)
+	if segs[0].Sequence > t.at.seq+1 { // missed some, or numbered anew
+		t.begin(p, t.at)
+	} else {
+		t.resume(p, t.at)
+	}
 	return nil
+}
+
+// answered reports whether err is an answer with one of these statuses.
+func answered(err error, codes ...int) bool {
+	var status *egress.StatusError
+	return errors.As(err, &status) && slices.Contains(codes, status.Code)
+}
+
+// refused reports whether the server turned a request down for good, as it
+// does once a session or a signed URL has expired.
+func refused(err error) bool {
+	return answered(err, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone)
 }
 
 // take queues a playlist's segments from index i on.
 func (t *track) take(p *hls.Playlist, i int) {
 	segs := p.Media.Segments
 	t.list, t.queue, t.changed, t.ended, t.empty = p, segs[i:], true, p.Media.Ended, false
-	t.at = positionOf(segs[len(segs)-1])
+	t.at = t.positionOf(segs[len(segs)-1])
 }
 
 // resume queues what comes after last in a playlist with the same
@@ -300,7 +329,7 @@ func (t *track) resume(p *hls.Playlist, last position) {
 	}
 	if missed := first.Sequence - last.seq - 1; missed > 0 {
 		if last.end.IsZero() || first.Time.IsZero() {
-			t.gap += time.Duration(min(missed, hls.MaxSegments)) * t.target()
+			t.gap += time.Duration(missed) * meanDuration(segs) // follows checked that it's plausible
 		} else {
 			t.gap += max(0, first.Time.Sub(last.end))
 		}
@@ -317,7 +346,7 @@ func (t *track) begin(p *hls.Playlist, last position) {
 	}
 	newest := segs[len(segs)-1]
 	switch {
-	case last.valid && last.follows(segs):
+	case last.valid && last.follows(segs, t.clk.Now()):
 		t.resume(p, last)
 	case last.valid && !last.end.IsZero() && !segs[0].Time.IsZero() && newest.End().After(last.end.Add(-staleBy*newest.Duration)):
 		// Numbered anew, but the date-times tell where we were.
@@ -327,7 +356,7 @@ func (t *track) begin(p *hls.Playlist, last position) {
 		}
 		t.take(p, i)
 		if i < len(segs) {
-			t.gap = max(0, segs[i].Time.Sub(last.end))
+			t.gap += max(0, segs[i].Time.Sub(last.end))
 		}
 		t.restarted = true
 	default:
@@ -341,7 +370,7 @@ func (t *track) begin(p *hls.Playlist, last position) {
 }
 
 // follows reports whether segs go on with the numbering of p.
-func (p position) follows(segs []hls.Segment) bool {
+func (p position) follows(segs []hls.Segment, now time.Time) bool {
 	first, newest := segs[0], segs[len(segs)-1]
 	if p.seq < 0 || p.seq > newest.Sequence+staleBy {
 		return false
@@ -352,7 +381,13 @@ func (p position) follows(segs []hls.Segment) bool {
 		return p.start.IsZero() || at.IsZero() || at.Sub(p.start).Abs() < sameTime
 	}
 	if p.seq < first.Sequence {
-		return p.end.IsZero() || first.Time.IsZero() || first.Time.After(p.end.Add(-sameTime))
+		if p.end.IsZero() || first.Time.IsZero() {
+			// More than can have been published since, with room for uneven
+			// segments, means that the packager started anew.
+			most := 2*now.Sub(p.seen) + stallAfter
+			return first.Sequence-p.newest-1 <= int64(most/meanDuration(segs))
+		}
+		return first.Time.After(p.end.Add(-sameTime))
 	}
 	return true
 }
@@ -379,6 +414,17 @@ func (p piece) chunk(t Track, boundary bool) Chunk {
 	return Chunk{Track: t, Data: p.data, Init: p.init, Boundary: boundary, Gap: p.gap, GapUnknown: p.lost, Time: p.Time, Duration: p.Duration}
 }
 
-func positionOf(s hls.Segment) position {
-	return position{valid: true, seq: s.Sequence, start: s.Time, end: s.End()}
+// positionOf is the position of a segment of t.list.
+func (t *track) positionOf(s hls.Segment) position {
+	segs := t.list.Media.Segments
+	return position{valid: true, seq: s.Sequence, start: s.Time, end: s.End(), newest: segs[len(segs)-1].Sequence, seen: t.loaded}
+}
+
+// meanDuration is the average length of segs, and not 0.
+func meanDuration(segs []hls.Segment) time.Duration {
+	var sum time.Duration
+	for _, s := range segs {
+		sum += s.Duration
+	}
+	return max(sum/time.Duration(len(segs)), 100*time.Millisecond)
 }

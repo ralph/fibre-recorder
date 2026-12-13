@@ -377,6 +377,40 @@ func TestHLSReloadErrors(t *testing.T) {
 	})
 }
 
+// An expired session must not cost more than it has to.
+func TestHLSExpiredSession(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		p := &streams.Playlist{Segments: segments("ABCDE", 0, 2*time.Second, false)}
+		p.Publish(3)
+		s.AddHLS("ch1", p)
+		s.Fail("/ch1.m3u8", 200, 403, 403)
+		l := start(t, options(s, "/ch1.m3u8"))
+		began := time.Now()
+		if got, err := script(t, l); got != "|ABC" || !refused(err) || time.Since(began) > 5*time.Second {
+			t.Errorf("%q, %v after %v", got, err, time.Since(began))
+		}
+		p.Publish(2)
+		wantScript(t, l, "DE", io.EOF)
+	})
+}
+
+// Segments that are gone for good must not hold up the rest.
+func TestHLSManyDeadSegments(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		p := &streams.Playlist{Segments: segments("ABCDEFGHIJKLMNOP", 0, 2*time.Second, false)}
+		p.Publish(16)
+		s.AddHLS("ch1", p)
+		for i := 1; i < 15; i++ {
+			s.Fail(fmt.Sprintf("/ch1/%d.seg", i), 404, 404, 404)
+		}
+		wantScript(t, start(t, options(s, "/ch1.m3u8")), "|A|(28s)P", io.EOF)
+	})
+}
+
 func TestHLSReconnectAfterGap(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -420,6 +454,23 @@ func TestHLSReconnectAfterRenumbering(t *testing.T) {
 		q.Renumber(0)
 		q.Publish(5)
 		wantScript(t, l, "|(?)FGH", ErrStalled)
+
+		// Higher numbers than can have been published since are new ones
+		// too, after a reconnect and while connected.
+		q.Renumber(1_700_000_000)
+		wantScript(t, l, "|(?)FGH", ErrStalled)
+		r := &streams.Playlist{Segments: segments("ABCDEF", 0, 2*time.Second, false), First: 100, Window: 3, Endless: true}
+		r.Publish(3)
+		s.AddHLS("ch3", r)
+		l = start(t, options(s, "/ch3.m3u8"))
+		for range 3 {
+			if _, err := l.Next(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.Renumber(1_700_000_000)
+		r.Publish(3)
+		wantScript(t, l, "|(?)DEF", ErrStalled)
 	})
 }
 
@@ -497,6 +548,7 @@ func TestCheckSegment(t *testing.T) {
 		"cut short":        {ts[:len(ts)-1], false, len(ts) - packet, nil},
 		"fMP4":             {box("moof", ""), true, 8, nil},
 		"fMP4, no init":    {box("moof", ""), false, 0, ErrUnsupported},
+		"fMP4, own init":   {box("ftyp", ""), false, 0, ErrUnsupported},
 		"AAC with ID3":     {[]byte("ID3\x04\x00\x00\x00\x00\x00"), false, 0, ErrUnsupported},
 		"ADTS":             {[]byte{0xff, 0xf1, 0, 0, 0, 0, 0, 0}, false, 0, ErrUnsupported},
 		"error page":       {[]byte("<html>hunter2</html>"), false, 0, nil},
@@ -528,6 +580,7 @@ func TestPickVariant(t *testing.T) {
 		{all, 1080, "1080"},
 		{all, 0, "2160"},
 		{all, 720, "720"},
+		{[]hls.Variant{v("720", 3, 720, ""), v("1088", 6, 1088, "")}, 1080, "1088"},
 		{all[3:], 720, "1080"}, // all too tall: the lowest
 		{all[:1], 1080, "audio"},
 		{[]hls.Variant{v("a", 1, 0, ""), v("b", 2, 0, "")}, 1080, "b"},
@@ -700,6 +753,44 @@ func TestSeparateAudioLost(t *testing.T) {
 	})
 }
 
+// The audio's end isn't the stream's.
+func TestSeparateAudioEndsAtADiscontinuity(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		v := &streams.Playlist{Segments: segments("ABC|DEF", 0, 2*time.Second, false)}
+		a := &streams.Playlist{Segments: segments("abc", 0, 2*time.Second, true)}
+		v.Publish(6)
+		a.Publish(3)
+		master(s, v, a)
+		wantScript(t, start(t, options(s, "/ch1.m3u8")), "|AaBbCc", errRealign)
+	})
+}
+
+// Audio numbered anew may have new timestamps too.
+func TestSeparateAudioNumberedAnew(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		v := &streams.Playlist{Segments: segments("ABCDEF", 0, 2*time.Second, false), Endless: true}
+		a := &streams.Playlist{Segments: segments("abcdef", 0, 2*time.Second, true), Endless: true}
+		v.Publish(3)
+		a.Publish(3)
+		master(s, v, a)
+		l := start(t, options(s, "/ch1.m3u8"))
+		for range 6 {
+			if _, err := l.Next(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.Renumber(1_700_000_000)
+		v.Publish(3)
+		a.Publish(3)
+		wantScript(t, l, "", errRealign)
+		wantScript(t, l, "|DdEeFf", ErrStalled)
+	})
+}
+
 // Whatever a channel turns into between two connections, other tracks than
 // before start a new run.
 func TestChannelChangesKind(t *testing.T) {
@@ -727,6 +818,12 @@ func TestChannelChangesKind(t *testing.T) {
 		path = "/inside"
 		v.Publish(1)
 		wantScript(t, l, "|D", ErrStalled)
+		// On its own the playlist has other numbers: 3 isn't D's successor.
+		path = "/alone.m3u8"
+		w := &streams.Playlist{Segments: segments("UVWXYZ", 0, 2*time.Second, false), Endless: true}
+		w.Publish(6)
+		s.AddHLS("alone", w)
+		wantScript(t, l, "|(?)XYZ", ErrStalled)
 		path = "/ts"
 		wantScript(t, l, "|(?)T", io.EOF)
 		path = "/inside"
