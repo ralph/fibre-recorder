@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -51,6 +52,9 @@ type Library struct {
 	cfg   func() *config.Config
 	log   *slog.Logger
 	wake  chan struct{}
+	// refreshMu runs one refresh at a time: Run is the only caller in the
+	// server, but RefreshPlaylist and RefreshGuide are exported.
+	refreshMu sync.Mutex
 }
 
 // New returns a Library. cfg gives the live settings (refresh intervals).
@@ -85,8 +89,11 @@ func (p Playlist) EffectiveGuideURL() string {
 type RefreshState struct {
 	RefreshedAt time.Time // last success; zero if none yet
 	NextAt      time.Time
-	Error       string // the last failure, redacted; empty after a success
-	Failures    int    // in a row
+	// Generation counts the requests that made it due (a new source, a
+	// refresh request). A refresh publishes nothing if it moved meanwhile.
+	Generation int
+	Error      string // the last failure, redacted; empty after a success
+	Failures   int    // in a row
 }
 
 // Input is what a client sends to add or change a playlist. For a change,
@@ -194,16 +201,16 @@ func normalize(in Input) ([]column, error) {
 
 const playlistColumns = `p.id, p.name, coalesce(p.client_ref, ''), p.url, coalesce(p.guide_url, ''), coalesce(p.m3u_guide_url, ''),
 	coalesce(p.connection_limit, 0), p.created_at, p.updated_at,
-	coalesce(p.playlist_refreshed_at, ''), p.playlist_next_at, coalesce(p.playlist_error, ''), p.playlist_failures,
-	coalesce(p.guide_refreshed_at, ''), p.guide_next_at, coalesce(p.guide_error, ''), p.guide_failures,
+	coalesce(p.playlist_refreshed_at, ''), p.playlist_next_at, coalesce(p.playlist_error, ''), p.playlist_failures, p.playlist_generation,
+	coalesce(p.guide_refreshed_at, ''), p.guide_next_at, coalesce(p.guide_error, ''), p.guide_failures, p.guide_generation,
 	(SELECT count(*) FROM channels c WHERE c.playlist_id = p.id AND c.gone_at IS NULL)`
 
 func scanPlaylist(row scanner) (Playlist, error) {
 	var p Playlist
 	var created, updated, pRef, pNext, gRef, gNext string
 	if err := row.Scan(&p.ID, &p.Name, &p.ClientRef, &p.URL, &p.GuideURL, &p.M3UGuideURL, &p.ConnectionLimit,
-		&created, &updated, &pRef, &pNext, &p.Playlist.Error, &p.Playlist.Failures,
-		&gRef, &gNext, &p.Guide.Error, &p.Guide.Failures, &p.Channels); err != nil {
+		&created, &updated, &pRef, &pNext, &p.Playlist.Error, &p.Playlist.Failures, &p.Playlist.Generation,
+		&gRef, &gNext, &p.Guide.Error, &p.Guide.Failures, &p.Guide.Generation, &p.Channels); err != nil {
 		return Playlist{}, err
 	}
 	var err error
@@ -254,8 +261,8 @@ func (l *Library) Add(ctx context.Context, in Input) (p Playlist, created bool, 
 			return p, false, err
 		}
 	}
-	id, err := l.insert(ctx, cols)
-	if store.IsUnique(err) && ref != "" {
+	id, err := l.insert(ctx, cols, ref)
+	if ref != "" && (store.IsUnique(err) || errors.Is(err, errRefExists)) {
 		// Another device added the same client_ref meanwhile.
 		p, err := l.replace(ctx, ref, in)
 		return p, false, err
@@ -284,12 +291,27 @@ func (l *Library) replace(ctx context.Context, ref string, in Input) (Playlist, 
 	return l.Update(ctx, id, in)
 }
 
-func (l *Library) insert(ctx context.Context, cols []column) (string, error) {
+// errRefExists is an insert whose client_ref is taken: replace instead.
+var errRefExists = errors.New("client_ref exists")
+
+func (l *Library) insert(ctx context.Context, cols []column, ref string) (string, error) {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
+	// Checked in the transaction, before the cap: a second device adding
+	// the same playlist at 99 playlists must update, not hit the limit.
+	if ref != "" {
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM playlists WHERE client_ref = ?`, ref).Scan(&one)
+		if err == nil {
+			return "", errRefExists
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM playlists`).Scan(&n); err != nil {
 		return "", err
@@ -327,11 +349,13 @@ func (l *Library) Update(ctx context.Context, id string, in Input) (Playlist, er
 		for _, c := range cols {
 			switch c.name {
 			case "url":
-				sets = append(sets, "playlist_next_at = CASE WHEN url = ? THEN playlist_next_at ELSE ? END")
-				args = append(args, c.val, now)
+				sets = append(sets, "playlist_next_at = CASE WHEN url = ? THEN playlist_next_at ELSE ? END",
+					"playlist_generation = playlist_generation + (url IS NOT ?)")
+				args = append(args, c.val, now, c.val)
 			case "guide_url":
-				sets = append(sets, "guide_next_at = CASE WHEN guide_url IS ? THEN guide_next_at ELSE ? END")
-				args = append(args, c.val, now)
+				sets = append(sets, "guide_next_at = CASE WHEN guide_url IS ? THEN guide_next_at ELSE ? END",
+					"guide_generation = guide_generation + (guide_url IS NOT ?)")
+				args = append(args, c.val, now, c.val)
 			case "client_ref":
 				if c.val == nil {
 					continue // a client_ref is never removed
@@ -370,7 +394,8 @@ func (l *Library) Delete(ctx context.Context, id string) error {
 // RequestRefresh makes a playlist and its guide due now.
 func (l *Library) RequestRefresh(ctx context.Context, id string) error {
 	now := store.Time(l.clk.Now())
-	res, err := l.db.ExecContext(ctx, `UPDATE playlists SET playlist_next_at = ?, guide_next_at = ? WHERE id = ?`, now, now, id)
+	res, err := l.db.ExecContext(ctx, `UPDATE playlists SET playlist_next_at = ?, guide_next_at = ?,
+		playlist_generation = playlist_generation + 1, guide_generation = guide_generation + 1 WHERE id = ?`, now, now, id)
 	if err != nil {
 		return err
 	}

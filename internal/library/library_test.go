@@ -27,6 +27,7 @@ type fakeNet struct {
 	mu     sync.Mutex
 	bodies map[string][]byte
 	calls  []string
+	during func() // runs while a fetch is in flight, if set
 }
 
 func (f *fakeNet) set(u string, body string) {
@@ -39,6 +40,11 @@ func (f *fakeNet) Fetch(ctx context.Context, req egress.Request) (*egress.Respon
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, req.URL)
+	if f.during != nil {
+		f.mu.Unlock()
+		f.during()
+		f.mu.Lock()
+	}
 	b, ok := f.bodies[req.URL]
 	if !ok {
 		return nil, &egress.Error{URL: "http://iptv.example.invalid/•••", Err: &egress.StatusError{Code: 404}}
@@ -535,10 +541,10 @@ func TestChangeDuringRefreshStaysDue(t *testing.T) {
 	f.clk.Advance(time.Minute)
 	f.lib.Update(ctx, p.ID, Input{URL: ptr(plURL + "&new=1")})
 	f.lib.RequestRefresh(ctx, p.ID)
-	if err := f.lib.record(ctx, p.ID, kindPlaylist, t0, time.Hour, nil); err != nil {
+	if err := f.lib.record(ctx, p.ID, kindPlaylist, p.Playlist.Generation, time.Hour, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.lib.record(ctx, p.ID, kindGuide, t0, time.Hour, errors.New("x")); err != nil {
+	if err := f.lib.record(ctx, p.ID, kindGuide, p.Guide.Generation, time.Hour, errors.New("x")); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := f.lib.Get(ctx, p.ID)
@@ -546,7 +552,7 @@ func TestChangeDuringRefreshStaysDue(t *testing.T) {
 		t.Errorf("a stale refresh was stored: %+v", got)
 	}
 	// The refresh that is due now is stored.
-	if err := f.lib.record(ctx, p.ID, kindGuide, got.Guide.NextAt, time.Hour, errors.New("x")); err != nil {
+	if err := f.lib.record(ctx, p.ID, kindGuide, got.Guide.Generation, time.Hour, errors.New("x")); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := f.lib.Get(ctx, p.ID); got.Guide.Failures != 1 || !got.Guide.NextAt.Equal(f.clk.Now().Add(firstRetry)) {
@@ -682,6 +688,149 @@ func TestBareURLListKeepsIDsWhenEntriesMove(t *testing.T) {
 	for _, c := range cs {
 		s, _ := f.lib.StreamFor(ctx, c.ID)
 		if c.GoneAt.IsZero() && ids[s.URL] != c.ID {
+			t.Errorf("%s changed its id", s.URL)
+		}
+	}
+}
+
+func TestSupersededRefreshPublishesNothing(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, list1)
+	f.net.set(guideURL, guideBody())
+	// A refresh request arrives while each download runs.
+	f.net.during = func() { f.lib.RequestRefresh(ctx, p.ID) }
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	if cs, _ := f.lib.Channels(ctx, p.ID, "", 10); len(cs) != 0 {
+		t.Errorf("published %d channels", len(cs))
+	}
+	f.net.during = nil
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	f.net.during = func() { f.lib.RequestRefresh(ctx, p.ID) }
+	f.lib.RefreshGuide(ctx, p.ID)
+	if ps, _ := f.lib.Guide(ctx, nil, t0.Add(-48*time.Hour), t0, GuideCursor{}, 100); len(ps) != 0 {
+		t.Errorf("published %s", titles(ps))
+	}
+	if got, _ := f.lib.Get(ctx, p.ID); got.Guide.NextAt.After(f.clk.Now()) || got.Guide.Error != "" {
+		t.Errorf("the newer request isn't due: %+v", got.Guide)
+	}
+}
+
+func TestOnAirProgrammeTakesCorrection(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, list1)
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	prog := func(stop time.Duration) string {
+		return `<tv><programme start="` + at(0) + `" stop="` + at(stop) + `" channel="one.example"><title>Match</title></programme></tv>`
+	}
+	f.net.set(guideURL, prog(time.Hour))
+	f.lib.RefreshGuide(ctx, p.ID)
+	f.clk.Advance(90 * time.Minute) // the old listing says it has ended
+	f.net.set(guideURL, prog(2*time.Hour))
+	f.lib.RequestRefresh(ctx, p.ID)
+	f.lib.RefreshGuide(ctx, p.ID)
+	ps, _ := f.lib.Guide(ctx, nil, t0, t0.Add(3*time.Hour), GuideCursor{}, 10)
+	if len(ps) != 1 || !ps[0].End.Equal(t0.Add(2*time.Hour)) {
+		t.Errorf("%+v", ps)
+	}
+}
+
+func TestStopTakenFromProgrammeBeyondHorizon(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, list1)
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	edge := guideAhead - time.Hour
+	f.net.set(guideURL, `<tv>
+<programme start="`+at(edge)+`" channel="one.example"><title>Edge</title></programme>
+<programme start="`+at(edge+2*time.Hour)+`" channel="one.example"><title>Beyond</title></programme>
+</tv>`)
+	f.lib.RefreshGuide(ctx, p.ID)
+	ps, _ := f.lib.Guide(ctx, nil, t0.Add(edge), t0.Add(edge+48*time.Hour), GuideCursor{}, 10)
+	if titles(ps) != "Edge" || !ps[0].End.Equal(t0.Add(edge+2*time.Hour)) {
+		t.Errorf("%+v", ps)
+	}
+}
+
+func TestGuideChannelFeedsIDAndNameMatches(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, `#EXTM3U
+#EXTINF:-1 tvg-id="x.example",X HD
+http://iptv.example.invalid/xhd.ts
+#EXTINF:-1,X
+http://iptv.example.invalid/x.ts
+`)
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	f.net.set(guideURL, `<tv><channel id="x.example"><display-name>X</display-name></channel>
+<programme start="`+at(0)+`" stop="`+at(time.Hour)+`" channel="x.example"><title>T</title></programme></tv>`)
+	f.lib.Update(ctx, p.ID, Input{GuideURL: ptr(guideURL)})
+	f.lib.RefreshGuide(ctx, p.ID)
+	ps, _ := f.lib.Guide(ctx, nil, t0, t0.Add(time.Hour), GuideCursor{}, 10)
+	if len(ps) != 2 {
+		t.Errorf("%d programmes, want one per channel", len(ps))
+	}
+}
+
+func TestArtworkIsNeverASourceURL(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, `#EXTM3U url-tvg="`+guideURL+`"
+#EXTINF:-1 tvg-id="a" tvg-logo="http://iptv.example.invalid/a.ts?token=s",A
+http://iptv.example.invalid/a.ts?token=s
+#EXTINF:-1 tvg-id="b" tvg-logo="http://img.example.invalid/b.png",B
+http://iptv.example.invalid/b.ts
+`)
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	cs := f.channels(t, p.ID)
+	if cs["A"].Logo != "" || cs["B"].Logo == "" {
+		t.Errorf("logos: %q %q", cs["A"].Logo, cs["B"].Logo)
+	}
+	f.net.set(guideURL, `<tv><programme start="`+at(0)+`" stop="`+at(time.Hour)+`" channel="a"><title>T</title><icon src="`+guideURL+`"/></programme></tv>`)
+	f.lib.RefreshGuide(ctx, p.ID)
+	if ps, _ := f.lib.Guide(ctx, nil, t0, t0.Add(time.Hour), GuideCursor{}, 10); len(ps) != 1 || ps[0].Image != "" {
+		t.Errorf("%+v", ps)
+	}
+}
+
+func TestClientRefAtCapUpdates(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.lib.Add(ctx, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("ref")})
+	for range MaxPlaylists - 1 {
+		f.add(t)
+	}
+	// Both devices missed the lookup; the second insert finds the ref.
+	cols, _ := normalize(Input{Name: ptr("B"), URL: ptr(plURL), ClientRef: ptr("ref")})
+	if _, err := f.lib.insert(ctx, cols, "ref"); !errors.Is(err, errRefExists) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestSameNamedChannelsKeepTheirURLs(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, "#EXTM3U\n#EXTINF:-1,Dup\nhttp://iptv.example.invalid/1.ts\n#EXTINF:-1,Dup\nhttp://iptv.example.invalid/2.ts\n")
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	ids := map[string]string{}
+	cs, _ := f.lib.Channels(ctx, p.ID, "", 10)
+	for _, c := range cs {
+		s, _ := f.lib.StreamFor(ctx, c.ID)
+		ids[s.URL] = c.ID
+	}
+	f.net.set(plURL, "#EXTM3U\n#EXTINF:-1,Dup\nhttp://iptv.example.invalid/2.ts\n#EXTINF:-1,Dup\nhttp://iptv.example.invalid/1.ts\n")
+	f.lib.RequestRefresh(ctx, p.ID)
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	cs, _ = f.lib.Channels(ctx, p.ID, "", 10)
+	for _, c := range cs {
+		if s, _ := f.lib.StreamFor(ctx, c.ID); ids[s.URL] != c.ID {
 			t.Errorf("%s changed its id", s.URL)
 		}
 	}

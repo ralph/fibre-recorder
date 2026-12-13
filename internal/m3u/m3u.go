@@ -16,6 +16,16 @@ import (
 	"fibre-recorder/internal/weburl"
 )
 
+// Caps on what a playlist may hold once parsed: relative URLs grow when
+// resolved, so the 20 MB download cap alone doesn't bound memory.
+const (
+	MaxEntries = 200_000
+	maxBytes   = 128 << 20 // all kept fields together
+)
+
+// ErrTooBig is a playlist over MaxEntries or maxBytes.
+var ErrTooBig = fmt.Errorf("the playlist has more than %d channels or %d MB of channel data", MaxEntries, maxBytes>>20)
+
 // MaxLine is the longest line kept; longer ones (inline images, junk) are
 // skipped, not fatal.
 const MaxLine = 64 << 10
@@ -59,6 +69,7 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 	p := &Playlist{}
 	var cur Entry
 	var inEntry, isM3U bool
+	size := 0
 	lines := newLineReader(r)
 	for {
 		line, err := lines.next()
@@ -104,6 +115,11 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 				cur.Name = cmp.Or(cur.Name, cur.TvgName, cur.TvgID)
 				if cur.Name == "" {
 					cur.Name, cur.NumberedName = fmt.Sprintf("Channel %d", len(p.Entries)+1), true
+				}
+				size += len(cur.Name) + len(cur.Number) + len(cur.Group) + len(cur.Logo) + len(cur.TvgID) + len(cur.TvgName) +
+					len(cur.URL) + len(cur.UserAgent) + len(cur.Referrer)
+				if len(p.Entries) >= MaxEntries || size > maxBytes {
+					return nil, ErrTooBig
 				}
 				p.Entries = append(p.Entries, cur)
 			}

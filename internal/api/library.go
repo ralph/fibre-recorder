@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"fibre-recorder/internal/library"
@@ -55,12 +56,16 @@ func toPlaylistJSON(p library.Playlist) playlistJSON {
 			j.GuideURLSource = "client"
 		}
 	}
-	j.Refresh.Playlist = refreshJSON(p.Playlist)
-	j.Refresh.Guide = refreshJSON(p.Guide)
+	j.Refresh.Playlist = toRefreshJSON(p.Playlist)
+	j.Refresh.Guide = toRefreshJSON(p.Guide)
 	return j
 }
 
 // playlistInput is library.Input with JSON names (same fields, same order).
+func toRefreshJSON(r library.RefreshState) refreshJSON {
+	return refreshJSON{RefreshedAt: r.RefreshedAt, NextAt: r.NextAt, Error: r.Error, Failures: r.Failures}
+}
+
 type playlistInput struct {
 	Name            *string `json:"name"`
 	ClientRef       *string `json:"client_ref"`
@@ -221,12 +226,25 @@ func (s *server) guide(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A guide cursor carries its page's window, so pages of a request
+	// without from and to don't drift with the clock.
+	var window []string
+	if after != "" {
+		window = strings.SplitN(after, "\x00", 3)
+		if len(window) == 3 {
+			after = window[2]
+		}
+	}
 	cursor, ok := library.ParseGuideCursor(after)
-	if !ok {
+	if !ok || len(window) == 1 || len(window) == 2 {
 		problem(w, http.StatusBadRequest, codeInvalidRequest, "cursor is invalid")
 		return
 	}
 	q := r.URL.Query()
+	if len(window) == 3 {
+		q.Set("from", window[0])
+		q.Set("to", window[1])
+	}
 	channels := q["channel"]
 	if len(channels) > maxGuideChannels {
 		problem(w, http.StatusBadRequest, codeInvalidRequest, fmt.Sprintf("at most %d channels per request", maxGuideChannels))
@@ -255,7 +273,7 @@ func (s *server) guide(w http.ResponseWriter, r *http.Request) {
 			Description: p.Description, Episode: p.Episode, Category: p.Category, Image: p.Image}
 	}
 	writePage(w, r, rows, limit, func(p programmeJSON) string {
-		return library.CursorAfter(p.ChannelID, p.Start, p.Title).Key()
+		return from.Format(time.RFC3339Nano) + "\x00" + to.Format(time.RFC3339Nano) + "\x00" + library.CursorAfter(p.ChannelID, p.Start, p.Title).Key()
 	})
 }
 

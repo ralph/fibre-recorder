@@ -14,10 +14,12 @@ CREATE TABLE playlists (
     playlist_next_at     TEXT NOT NULL,
     playlist_error       TEXT,
     playlist_failures    INTEGER NOT NULL DEFAULT 0,
+    playlist_generation  INTEGER NOT NULL DEFAULT 0, -- bumped by every request that makes it due
     guide_refreshed_at   TEXT,
     guide_next_at        TEXT NOT NULL,
     guide_error          TEXT,
-    guide_failures       INTEGER NOT NULL DEFAULT 0
+    guide_failures       INTEGER NOT NULL DEFAULT 0,
+    guide_generation     INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 -- Channels keep their id across refreshes (matched by tvg-id, then name,

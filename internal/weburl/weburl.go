@@ -13,7 +13,9 @@ import (
 // ("//::" against a base), hence the second parse.
 func Abs(ref string, base *url.URL, max int) string {
 	ref = strings.TrimSpace(ref)
-	if ref == "" || len(ref) > max {
+	// Whitespace, quotes and angle brackets never appear in a URL: such a
+	// line is text ("Subscription expired", markup), not a relative path.
+	if ref == "" || len(ref) > max || strings.ContainsAny(ref, " \t\"<>") {
 		return ""
 	}
 	u, err := url.Parse(ref)

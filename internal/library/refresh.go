@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,13 +64,14 @@ func (l *Library) Run(ctx context.Context) {
 // refreshDue prunes old programmes, runs every due refresh and returns when
 // the next is due.
 func (l *Library) refreshDue(ctx context.Context) (time.Time, error) {
-	// start bounds the scan on programmes_time: whatever ended before the
-	// cutoff also started before it.
-	cutoff := store.Time(l.clk.Now().Add(-keepPast))
-	if _, err := l.db.ExecContext(ctx, `DELETE FROM programmes WHERE start < ? AND end < ?`, cutoff, cutoff); err != nil {
-		return time.Time{}, err
-	}
 	for {
+		// Before every job, so a backlog of slow guides never delays it.
+		// start bounds the scan on programmes_time: whatever ended before
+		// the cutoff also started before it.
+		cutoff := store.Time(l.clk.Now().Add(-keepPast))
+		if _, err := l.db.ExecContext(ctx, `DELETE FROM programmes WHERE start < ? AND end < ?`, cutoff, cutoff); err != nil {
+			return time.Time{}, err
+		}
 		var id, kind string
 		err := l.db.QueryRowContext(ctx, `
 			SELECT id, kind FROM (
@@ -119,14 +121,18 @@ func retryAt(now time.Time, failures int, interval time.Duration) time.Time {
 }
 
 // refresh runs one refresh with its timeout, logs it and stores how it
-// went. due is when it was due: if a client changed the source or asked for
-// a refresh meanwhile, that moved the due time, and nothing is stored so
-// the newer request stays due. How the refresh went is in the playlist's
+// went. gen is the generation it started for: if a client changed the
+// source or asked for a refresh meanwhile, that bumped it, and nothing is
+// stored so the newer request stays due. How the refresh went is in the playlist's
 // refresh state; the error returned is only about storing that.
-func (l *Library) refresh(ctx context.Context, id, kind string, due time.Time, timeout, interval time.Duration, run func(context.Context) (count int, err error)) error {
+func (l *Library) refresh(ctx context.Context, id, kind string, gen int, timeout, interval time.Duration, run func(context.Context) (count int, err error)) error {
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	n, err := run(rctx)
+	if errors.Is(err, errSuperseded) {
+		l.log.Info(kind+" refresh superseded by a newer request", "playlist", id)
+		return nil
+	}
 	if err != nil {
 		l.log.Warn(kind+" refresh failed", "playlist", id, "err", err) // err is redacted: egress errors carry scheme and host only
 	} else {
@@ -135,18 +141,33 @@ func (l *Library) refresh(ctx context.Context, id, kind string, due time.Time, t
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return l.record(ctx, id, kind, due, interval, err)
+	return l.record(ctx, id, kind, gen, interval, err)
+}
+
+// errSuperseded is a refresh whose generation moved while it ran: its data
+// is not published, and the newer request runs next.
+var errSuperseded = errors.New("superseded")
+
+// stillDue fails with errSuperseded inside a publishing transaction when
+// the refresh is no longer the one that is due.
+func stillDue(ctx context.Context, tx *sql.Tx, id, kind string, gen int) error {
+	var one int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM playlists WHERE id = ? AND `+kind+`_generation = ?`, id, gen).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errSuperseded
+	}
+	return err
 }
 
 // countName labels what a refresh's count counts, in the log.
 var countName = map[string]string{kindPlaylist: "new_channels", kindGuide: "programmes"}
 
-// record stores the outcome of a refresh that was due at due.
-func (l *Library) record(ctx context.Context, id, kind string, due time.Time, interval time.Duration, err error) error {
+// record stores the outcome of a refresh of generation gen.
+func (l *Library) record(ctx context.Context, id, kind string, gen int, interval time.Duration, err error) error {
 	now := l.clk.Now()
 	if err == nil {
 		_, dbErr := l.db.ExecContext(ctx, `UPDATE playlists SET `+kind+`_refreshed_at = ?, `+kind+`_next_at = ?, `+kind+`_error = NULL, `+kind+`_failures = 0
-			WHERE id = ? AND `+kind+`_next_at = ?`, store.Time(now), store.Time(now.Add(interval)), id, store.Time(due))
+			WHERE id = ? AND `+kind+`_generation = ?`, store.Time(now), store.Time(now.Add(interval)), id, gen)
 		return dbErr
 	}
 	tx, dbErr := l.db.BeginTx(ctx, nil)
@@ -156,7 +177,7 @@ func (l *Library) record(ctx context.Context, id, kind string, due time.Time, in
 	defer tx.Rollback()
 	var failures int
 	dbErr = tx.QueryRowContext(ctx, `UPDATE playlists SET `+kind+`_failures = `+kind+`_failures + 1, `+kind+`_error = ?
-		WHERE id = ? AND `+kind+`_next_at = ? RETURNING `+kind+`_failures`, err.Error(), id, store.Time(due)).Scan(&failures)
+		WHERE id = ? AND `+kind+`_generation = ? RETURNING `+kind+`_failures`, err.Error(), id, gen).Scan(&failures)
 	if errors.Is(dbErr, sql.ErrNoRows) {
 		return nil
 	}
@@ -171,11 +192,13 @@ func (l *Library) record(ctx context.Context, id, kind string, due time.Time, in
 
 // RefreshPlaylist downloads a playlist and updates its channels.
 func (l *Library) RefreshPlaylist(ctx context.Context, id string) error {
+	l.refreshMu.Lock()
+	defer l.refreshMu.Unlock()
 	p, err := l.Get(ctx, id)
 	if err != nil {
 		return err
 	}
-	return l.refresh(ctx, id, kindPlaylist, p.Playlist.NextAt, playlistTimeout, l.cfg().Refresh.Playlists.Duration,
+	return l.refresh(ctx, id, kindPlaylist, p.Playlist.Generation, playlistTimeout, l.cfg().Refresh.Playlists.Duration,
 		func(ctx context.Context) (int, error) { return l.importPlaylist(ctx, p) })
 }
 
@@ -198,6 +221,16 @@ func (l *Library) importPlaylist(ctx context.Context, p Playlist) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := stillDue(ctx, tx, p.ID, kindPlaylist, p.Playlist.Generation); err != nil {
+		return 0, err
+	}
+	for i := range parsed.Entries {
+		// Artwork is returned to clients as it is: never when it is one of
+		// the secret source URLs.
+		if e := &parsed.Entries[i]; e.Logo == e.URL || e.Logo == p.URL || e.Logo == p.EffectiveGuideURL() {
+			e.Logo = ""
+		}
+	}
 	added, err := syncChannels(ctx, tx, p.ID, parsed.Entries, l.clk.Now())
 	if err != nil {
 		return 0, err
@@ -206,8 +239,9 @@ func (l *Library) importPlaylist(ctx context.Context, p Playlist) (int, error) {
 	// make the guide due now.
 	guide := null(parsed.GuideURL)
 	if _, err := tx.ExecContext(ctx, `UPDATE playlists SET
-		guide_next_at = CASE WHEN ? > 0 OR (guide_url IS NULL AND m3u_guide_url IS NOT ?) THEN ? ELSE guide_next_at END,
-		m3u_guide_url = ? WHERE id = ?`, added, guide, store.Time(l.clk.Now()), guide, p.ID); err != nil {
+		guide_next_at = CASE WHEN ?1 > 0 OR (guide_url IS NULL AND m3u_guide_url IS NOT ?2) THEN ?3 ELSE guide_next_at END,
+		guide_generation = guide_generation + (?1 > 0 OR (guide_url IS NULL AND m3u_guide_url IS NOT ?2)),
+		m3u_guide_url = ?2 WHERE id = ?4`, added, guide, store.Time(l.clk.Now()), p.ID); err != nil {
 		return 0, err
 	}
 	return added, tx.Commit()
@@ -232,6 +266,7 @@ var matchPasses = []matchPass{
 	{true, true, func(t, n, u string) string { return t + "\x00" + n + "\x00" + u }},
 	{true, true, func(t, n, _ string) string { return t + "\x00" + n }},
 	{true, false, func(t, _, _ string) string { return t }},
+	{false, true, func(_, n, u string) string { return n + "\x00" + u }}, // same-named channels keep their own URL
 	{false, true, func(_, n, _ string) string { return n }},
 	{false, false, func(_, _, u string) string { return u }},
 }
@@ -264,14 +299,17 @@ func syncChannels(ctx context.Context, tx *sql.Tx, playlistID string, entries []
 			if match[i] != nil || (pass.needsTvgID && en.TvgID == "") || (pass.usesName && en.NumberedName) {
 				continue
 			}
-			cands := index[pass.key(en.TvgID, en.Name, en.URL)]
+			k := pass.key(en.TvgID, en.Name, en.URL)
+			cands := index[k]
 			for len(cands) > 0 && cands[0].claimed {
 				cands = cands[1:]
 			}
 			if len(cands) > 0 {
 				cands[0].claimed = true
 				match[i] = cands[0]
+				cands = cands[1:]
 			}
+			index[k] = cands // claimed ones never need a second look: linear, not quadratic, in duplicates
 		}
 	}
 
@@ -314,6 +352,8 @@ func syncChannels(ctx context.Context, tx *sql.Tx, playlistID string, entries []
 
 // RefreshGuide downloads a playlist's guide and replaces its programmes.
 func (l *Library) RefreshGuide(ctx context.Context, id string) error {
+	l.refreshMu.Lock() // one import at a time: guide_staging is shared
+	defer l.refreshMu.Unlock()
 	p, err := l.Get(ctx, id)
 	if err != nil {
 		return err
@@ -322,11 +362,11 @@ func (l *Library) RefreshGuide(ctx context.Context, id string) error {
 	if p.EffectiveGuideURL() == "" {
 		// Nothing to fetch: not an error, but look again with the next
 		// playlist refresh, which may bring a url-tvg.
-		_, err := l.db.ExecContext(ctx, `UPDATE playlists SET guide_next_at = ?, guide_error = NULL, guide_failures = 0 WHERE id = ?`,
-			store.Time(l.clk.Now().Add(interval)), id)
+		_, err := l.db.ExecContext(ctx, `UPDATE playlists SET guide_next_at = ?, guide_error = NULL, guide_failures = 0 WHERE id = ? AND guide_generation = ?`,
+			store.Time(l.clk.Now().Add(interval)), id, p.Guide.Generation)
 		return err
 	}
-	return l.refresh(ctx, id, kindGuide, p.Guide.NextAt, guideTimeout, interval,
+	return l.refresh(ctx, id, kindGuide, p.Guide.Generation, guideTimeout, interval,
 		func(ctx context.Context) (int, error) { return l.importGuide(ctx, p) })
 }
 
@@ -364,17 +404,36 @@ func (l *Library) newGuideMatch(ctx context.Context, playlistID string) (*guideM
 	return m, err
 }
 
-func (m *guideMatch) channel(c xmltv.Channel) {
-	key := strings.ToLower(c.ID)
-	if ids := m.byTvgID[key]; len(ids) > 0 {
-		m.guide[key] = ids
-		return
-	}
-	for _, n := range append([]string{c.ID}, c.Names...) {
-		if ids := m.byName[normName(n)]; len(ids) > 0 {
-			m.guide[key] = ids
-			return
+// maxCachedGuideIDs bounds the lookup cache: a hostile guide could name
+// millions of channels.
+const maxCachedGuideIDs = 100_000
+
+// lookup collects the playlist channels for a guide channel id and its
+// display names: the tvg-id matches and every name match, without
+// duplicates (an HD channel may match by tvg-id, its SD twin by name).
+func (m *guideMatch) lookup(id string, names []string) []string {
+	var ids []string
+	add := func(more []string) {
+		for _, c := range more {
+			if !slices.Contains(ids, c) {
+				ids = append(ids, c)
+			}
 		}
+	}
+	add(m.byTvgID[strings.ToLower(id)])
+	for _, n := range append([]string{id}, names...) {
+		add(m.byName[normName(n)])
+	}
+	return ids
+}
+
+func (m *guideMatch) channel(c xmltv.Channel) {
+	m.remember(strings.ToLower(c.ID), m.lookup(c.ID, c.Names))
+}
+
+func (m *guideMatch) remember(key string, ids []string) {
+	if _, ok := m.guide[key]; ok || len(m.guide) < maxCachedGuideIDs {
+		m.guide[key] = ids
 	}
 }
 
@@ -386,11 +445,8 @@ func (m *guideMatch) channels(guideID string) []string {
 		return ids
 	}
 	// A programme before (or without) its <channel>: tvg-id, or the id as a name.
-	ids := m.byTvgID[key]
-	if len(ids) == 0 {
-		ids = m.byName[normName(guideID)]
-	}
-	m.guide[key] = ids
+	ids := m.lookup(guideID, nil)
+	m.remember(key, ids)
 	return ids
 }
 
@@ -414,13 +470,14 @@ func (l *Library) importGuide(ctx context.Context, p Playlist) (int, error) {
 	}
 	now := l.clk.Now()
 	from, to := now.Add(-keepPast), now.Add(guideAhead)
-	st := &stager{db: l.db, ctx: ctx}
+	st := &stager{db: l.db, ctx: ctx, secret: p.EffectiveGuideURL()}
 	parseErr := xmltv.Parse(body, xmltv.Handler{
 		Channel: func(c xmltv.Channel) error { match.channel(c); return nil },
 		Wanted:  func(c string) bool { return len(match.channels(c)) > 0 },
 		Programme: func(pr xmltv.Programme) error {
-			if pr.Start.After(to) || pr.Start.Before(from.Add(-maxProgramme)) ||
-				(!pr.End.IsZero() && (pr.End.Before(from) || pr.End.Sub(pr.Start) > maxProgramme)) {
+			// Staged a little wider than kept, so a missing stop is taken
+			// from the real next programme; swapGuide trims to the window.
+			if pr.Start.After(to.Add(maxProgramme)) || pr.Start.Before(from.Add(-maxProgramme)) {
 				return nil
 			}
 			for _, ch := range match.channels(pr.Channel) {
@@ -437,7 +494,7 @@ func (l *Library) importGuide(ctx context.Context, p Playlist) (int, error) {
 	if parseErr != nil {
 		return 0, fmt.Errorf("guide: %w", parseErr)
 	}
-	return l.swapGuide(ctx, p.ID, now)
+	return l.swapGuide(ctx, p.ID, p.Guide.Generation, now, from, to)
 }
 
 // maybeGunzip unpacks a .xml.gz guide (served as a file, so the transport
@@ -457,15 +514,19 @@ func maybeGunzip(r io.Reader) (io.Reader, error) {
 
 // stager writes programmes to guide_staging in batches.
 type stager struct {
-	db    *sql.DB
-	ctx   context.Context
-	batch [][]any
+	db     *sql.DB
+	ctx    context.Context
+	secret string // the guide's URL: never returned as an image
+	batch  [][]any
 }
 
 func (s *stager) add(channelID string, p xmltv.Programme) error {
 	end := ""
 	if !p.End.IsZero() {
 		end = store.Time(p.End)
+	}
+	if p.Image == s.secret {
+		p.Image = ""
 	}
 	s.batch = append(s.batch, []any{channelID, store.Time(p.Start), end, p.Title, null(p.Subtitle), null(p.Description),
 		null(p.Episode), null(p.Category), null(p.Image)})
@@ -499,29 +560,37 @@ func (s *stager) flush() error {
 	return tx.Commit()
 }
 
-// swapGuide fills missing end times from the next programme, then replaces
-// the playlist's current and future programmes with the staged ones. Past
-// programmes the new guide no longer lists stay for their day.
-func (l *Library) swapGuide(ctx context.Context, playlistID string, now time.Time) (int, error) {
+// swapGuide fills missing end times from the next programme, trims the
+// staged programmes to [from, to], then replaces the playlist's current and
+// future programmes with them. A programme already on the list takes the
+// new times and details (an on-air show that overruns); past programmes the
+// new guide no longer lists stay for their day.
+func (l *Library) swapGuide(ctx context.Context, playlistID string, gen int, now, from, to time.Time) (int, error) {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := stillDue(ctx, tx, playlistID, kindGuide, gen); err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE guide_staging SET end = coalesce((SELECT min(n.start) FROM guide_staging n
 		WHERE n.channel_id = guide_staging.channel_id AND n.start > guide_staging.start), '') WHERE end = ''`); err != nil {
 		return 0, err
 	}
 	// strftime writes the stored layout (store.Time), so the text comparison holds.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM guide_staging WHERE end = '' OR end <= start OR end > strftime('%Y-%m-%dT%H:%M:%fZ', start, ?)`,
-		fmt.Sprintf("+%d seconds", int(maxProgramme.Seconds()))); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM guide_staging WHERE end = '' OR end <= start OR start > ? OR end < ?
+		OR end > strftime('%Y-%m-%dT%H:%M:%fZ', start, ?)`,
+		store.Time(to), store.Time(from), fmt.Sprintf("+%d seconds", int(maxProgramme.Seconds()))); err != nil {
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM programmes WHERE end > ? AND channel_id IN (SELECT id FROM channels WHERE playlist_id = ?)`,
 		store.Time(now), playlistID); err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO programmes SELECT * FROM guide_staging`)
+	res, err := tx.ExecContext(ctx, `INSERT INTO programmes SELECT * FROM guide_staging WHERE true
+		ON CONFLICT (channel_id, start, title) DO UPDATE SET end = excluded.end, subtitle = excluded.subtitle,
+		description = excluded.description, episode = excluded.episode, category = excluded.category, image = excluded.image`)
 	if err != nil {
 		return 0, err
 	}

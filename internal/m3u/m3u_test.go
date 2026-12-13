@@ -128,3 +128,30 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestTooBig(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n")
+	for range MaxEntries + 1 {
+		b.WriteString("a\n")
+	}
+	if _, err := Parse(strings.NewReader(b.String()), base); !errors.Is(err, ErrTooBig) {
+		t.Errorf("%v", err)
+	}
+	long, _ := url.Parse("http://iptv.example.invalid/" + strings.Repeat("d/", 1900))
+	b.Reset()
+	b.WriteString("#EXTM3U\n")
+	for range 40_000 { // 40k short lines, each resolving to about 3.8 KB
+		b.WriteString("a\n")
+	}
+	if _, err := Parse(strings.NewReader(b.String()), long); !errors.Is(err, ErrTooBig) {
+		t.Errorf("resolved size: %v", err)
+	}
+}
+
+func TestTextLineIsNotAURL(t *testing.T) {
+	p, err := Parse(strings.NewReader("#EXTM3U\nSubscription expired\n"), base)
+	if err != nil || len(p.Entries) != 0 {
+		t.Errorf("%+v %v", p, err)
+	}
+}

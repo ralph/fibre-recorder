@@ -23,6 +23,9 @@ func TestAbs(t *testing.T) {
 		{"http://", nil, ""},
 		{"http://:80/", nil, ""},
 		{"//::", base, ""},
+		{"Subscription expired", base, ""},
+		{"<b>expired</b>", base, ""},
+		{"a%20b.ts", base, "http://iptv.example.invalid/dir/a%20b.ts"},
 		{"", base, ""},
 		{"http://cdn.example.invalid/" + strings.Repeat("x", 100), nil, ""},
 	}

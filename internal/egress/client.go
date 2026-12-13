@@ -354,7 +354,7 @@ func (c *Client) Fetch(ctx context.Context, req Request) (*Response, error) {
 	// (e.g. gzip sent to a Range request) would dodge the size cap's meaning.
 	if enc := resp.Header.Get("Content-Encoding"); !resp.Uncompressed && enc != "" && enc != "identity" {
 		resp.Body.Close()
-		return nil, wrap(redacted, fmt.Errorf("unexpected content encoding %q", enc))
+		return nil, wrap(redacted, errors.New("unexpected content encoding")) // the value is the server's: never quoted
 	}
 	var body io.Reader = resp.Body
 	if req.Limit != NoLimit {

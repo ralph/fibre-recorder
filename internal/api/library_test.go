@@ -159,3 +159,31 @@ func TestGuideParameters(t *testing.T) {
 		t.Errorf("48 h: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestGuideCursorKeepsItsWindow(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	var m3u, guide strings.Builder
+	m3u.WriteString("#EXTM3U\n")
+	guide.WriteString("<tv>")
+	for _, id := range []string{"a", "b", "c"} {
+		m3u.WriteString("#EXTINF:-1 tvg-id=\"" + id + "\"," + id + "\nhttp://iptv.example.invalid/" + id + ".ts\n")
+		guide.WriteString(`<programme start="` + t0.Format("20060102150405 -0700") + `" stop="` + t0.Add(time.Hour).Format("20060102150405 -0700") +
+			`" channel="` + id + `"><title>T</title></programme>`)
+	}
+	guide.WriteString("</tv>")
+	f.net[testPlaylistURL] = m3u.String()
+	f.net[testGuideURL] = guide.String()
+	rec := f.do("POST", "/api/v1/playlists", f.admin, `{"name":"x","url":"`+testPlaylistURL+`","guide_url":"`+testGuideURL+`"}`)
+	id := decode[playlistResp](t, rec.Body.String()).ID
+	f.lib.RefreshPlaylist(ctx, id)
+	f.lib.RefreshGuide(ctx, id)
+
+	first := decode[pageJSON[map[string]any]](t, f.do("GET", "/api/v1/guide?limit=1", f.admin, "").Body.String())
+	f.clk.Advance(2 * time.Hour) // the programmes have ended: a fresh default window has none
+	rest := decode[pageJSON[map[string]any]](t, f.do("GET", "/api/v1/guide?limit=5&cursor="+first.NextCursor, f.admin, "").Body.String())
+	if len(first.Items) != 1 || len(rest.Items) != 2 {
+		t.Errorf("pages: %d then %d", len(first.Items), len(rest.Items))
+	}
+	wantProblem(t, f.do("GET", "/api/v1/guide?cursor=eAB5", f.admin, ""), http.StatusBadRequest, "invalid_request") // "x\x00y"
+}

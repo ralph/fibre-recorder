@@ -179,3 +179,29 @@ func FuzzParse(f *testing.F) {
 		})
 	})
 }
+
+func TestErrorsNeverQuoteTheGuide(t *testing.T) {
+	const secret = "http://u:hunter2@iptv.example.invalid/x"
+	for _, body := range []string{
+		`<?xml version="1.0" encoding="` + secret + `"?><tv></tv>`,
+		`<tv><programme start="1" channel="c"><title>` + secret + `</titel></programme></tv>`,
+		`<tv><` + secret + `></tv>`,
+		`<tv>&` + secret + `;</tv>`,
+	} {
+		err := Parse(strings.NewReader(body), Handler{}) // non-strict parsing accepts some of these
+		if err != nil && strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+}
+
+func TestRunLimit(t *testing.T) {
+	big := `<tv><programme start="20261213200000" channel="c"><title>t</title><desc>` + strings.Repeat("a", MaxRun+1) + `</desc></programme></tv>`
+	if err := Parse(strings.NewReader(big), Handler{}); !errors.Is(err, ErrRunTooLong) {
+		t.Errorf("%v", err)
+	}
+	ok := `<tv><programme start="20261213200000" channel="c"><title>t</title><desc>` + strings.Repeat("a", MaxRun-100) + `</desc></programme></tv>`
+	if err := Parse(strings.NewReader(ok), Handler{}); err != nil {
+		t.Errorf("%v", err)
+	}
+}
