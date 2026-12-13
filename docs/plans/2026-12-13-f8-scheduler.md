@@ -1,5 +1,7 @@
 # F8 Scheduler and recordings API implementation plan
 
+**Status: done** ([#8](https://github.com/ralph/fibre-recorder/pull/8)). The merged code is the reference now; decision 29 says what the reviews changed.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Book, change, stop and delete recordings through the API, and record them: in time, next to each other as far as the limits allow, following the guide, and across restarts. With this feature the server records for the first time.
