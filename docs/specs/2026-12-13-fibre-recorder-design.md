@@ -258,35 +258,9 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 
 ### 10.1 Docker (decision 17)
 
-Multi-stage build; runtime on a pinned Debian slim base with its `ffmpeg` package; `linux/amd64` and `linux/arm64`. Runs as a non-root user by default, honours `user:`. **The port is configurable** (decision 21): the server listens on `listen` (default `:8080`, also `FIBRE_RECORDER_LISTEN`). With bridge networking, change the host side of the port mapping (`"18080:8080"`); with `network_mode: host` (needed for Bonjour), set `FIBRE_RECORDER_LISTEN`, because the container's port is the host's. Bonjour advertises the port actually listened on. The image's health check runs `fibre-recorder healthcheck`, which reads the same configuration and calls `/healthz` on the configured port, so changing the port never breaks it. Graceful shutdown on SIGTERM, bounded at 30 s: stop admitting work, close capture pipes, give ffmpeg 10 s then SIGTERM and SIGKILL (§6.3), write run manifests, close the database. Running recordings resume on start if their window is still open. The compose file sets `stop_grace_period: 45s` so Docker's default 10 s doesn't cut this short. Volumes: `/config` (config, database, admin token, backups) and `/recordings`.
+Multi-stage build; runtime on a pinned Debian slim base with its `ffmpeg` package; `linux/amd64` and `linux/arm64`. Runs as a non-root user by default, honours `user:`. **The port is configurable** (decision 21): the server listens on `listen` (default `:8080`, also `FIBRE_RECORDER_LISTEN`). With `network_mode: host` (the default in `compose.yaml`), `FIBRE_RECORDER_LISTEN` sets it, because the container's port is the host's; with bridge networking, change the host side of the port mapping (`"0.0.0.0:18080:8080"`). Bonjour advertises the port actually listened on. The image's health check runs `fibre-recorder healthcheck`, which reads the same configuration and calls `/healthz` on the configured port, so changing the port never breaks it. Graceful shutdown on SIGTERM, bounded at 30 s: stop admitting work, close capture pipes, give ffmpeg 10 s then SIGTERM and SIGKILL (§6.3), write run manifests, close the database. Running recordings resume on start if their window is still open. The compose file sets `stop_grace_period: 45s` so Docker's default 10 s doesn't cut this short. Volumes: `/config` (config, database, admin token, backups) and `/recordings`.
 
-Sample `compose.yaml` (ships in the repository):
-
-```yaml
-services:
-  fibre-recorder:
-    image: OWNER/fibre-recorder:0.1.0      # Docker Hub; or ghcr.io/OWNER/fibre-recorder:0.1.0
-    container_name: fibre-recorder
-    restart: unless-stopped
-    init: true
-    stop_grace_period: 45s                  # graceful shutdown needs up to 30 s
-    user: "1026:100"                        # your UID:GID (Synology: run `id` over SSH)
-    ports:
-      - "8080:8080"                         # host:container; to use another port change the left side, e.g. "18080:8080"
-    # network_mode: host                    # for Bonjour discovery on the LAN; remove "ports" then
-    # environment:
-    #   FIBRE_RECORDER_LISTEN: ":18080"     # with network_mode: host, choose the port here
-    volumes:
-      - ./config:/config                    # Synology e.g. /volume1/docker/fibre-recorder
-      - ./recordings:/recordings            # Synology e.g. /volume1/video/Fibre Recorder
-    read_only: true
-    tmpfs:
-      - /tmp
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-```
+`compose.yaml` in the repository is the reference. It uses the host's network (decision 32): Bonjour needs it, and with a bridge the server doesn't always see the client's real address. It also has the user's UID:GID, a read-only root file system, no capabilities, and `stop_grace_period: 45s`.
 
 Backups: back up `/config` with any file-level tool (Hyper Backup, rsync). The live database is not copied by itself; the daily snapshot in `/config/backups` (SQLite online backup) is the consistent copy, and `fibre-recorder backup` makes one on demand. Restore: stop, replace the database with a snapshot, start. Migrations run on start after an automatic snapshot; a failed migration leaves the old database untouched.
 
@@ -296,15 +270,15 @@ Universal binary, Developer ID signed and notarised. Homebrew tap: `brew install
 
 ### 10.3 Linux binary
 
-Tarballs for `amd64` and `arm64`. Needs `ffmpeg` and `ffprobe` on `PATH` (checked at start with a clear error). A sample systemd unit is in the docs.
+Tarballs for `amd64` and `arm64`. Needs `ffmpeg` and `ffprobe` on `PATH` (checked at start with a clear error). ffmpeg 6.1 or later. The systemd unit is in the archive.
 
 ## 11. Releases (decision 16)
 
-GoReleaser driven by GitHub Actions on a protected SemVer tag `vX.Y.Z`. CI gates run first. Outputs:
+GitHub Actions on a protected SemVer tag `vX.Y.Z` on `main`: buildx for the images, GoReleaser for the archives (decision 32). CI gates run first. A prerelease works without the secrets, with its image on GHCR only and an unsigned Mac binary; a stable one needs all of them. Outputs:
 
 - Docker images for both architectures, pushed to **Docker Hub** (`OWNER/fibre-recorder`) and **GHCR** (`ghcr.io/OWNER/fibre-recorder`): tags `X.Y.Z`, `X.Y`, `X`, and `latest` for stable releases only; prereleases get exact tags only. SBOM and provenance attestations.
-- GitHub Release with Linux `amd64`/`arm64` and macOS universal archives, `checksums.txt`, `compose.yaml`, `openapi.yaml`, and generated release notes (image tags and digest, upgrade notes).
-- Homebrew tap formula update.
+- GitHub Release with Linux `amd64`/`arm64` and macOS universal archives, `checksums.txt`, `compose.yaml`, `openapi.yaml`, and generated release notes with the image's digest.
+- Homebrew tap formula update (stable releases only).
 
 Secrets (GitHub only): Docker Hub user and access token, Developer ID certificate and password, App Store Connect API key for notarisation, a tap deploy key. `OWNER` placeholders stay until the public repository exists; the first public release waits for open-sourcing.
 
