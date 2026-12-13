@@ -4,7 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
+
+	"fibre-recorder/internal/config"
 )
 
 // cgnat is 100.64.0.0/10 (RFC 6598): carrier and Tailscale addresses, not public.
@@ -18,8 +21,8 @@ func clientIP(r *http.Request) netip.Addr {
 	return ip
 }
 
-// public reports whether ip is a public address (spec §8.1: refused in LAN mode).
-func public(ip netip.Addr) bool {
+// isPublic reports whether ip is a public address (spec §8.1: refused in LAN mode).
+func isPublic(ip netip.Addr) bool {
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !cgnat.Contains(ip)
 }
 
@@ -34,12 +37,7 @@ func (s *server) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.Config()
 		peer := peerAddr(r)
-		var proxies []netip.Prefix
-		for _, p := range cfg.TrustedProxies {
-			if pfx, err := netip.ParsePrefix(p); err == nil { // validated at load
-				proxies = append(proxies, pfx)
-			}
-		}
+		proxies := s.trustedProxies(cfg)
 		fromProxy := contains(proxies, peer)
 		client := peer
 		if fromProxy {
@@ -47,16 +45,15 @@ func (s *server) gate(next http.Handler) http.Handler {
 		}
 
 		switch {
-		case cfg.Exposure == "internet" && len(proxies) > 0 && !fromProxy:
-			if !(r.URL.Path == "/healthz" && peer.IsLoopback()) {
-				problem(w, http.StatusForbidden, "proxy_required", "this server is reached through its reverse proxy only")
-				return
-			}
-		case cfg.Exposure == "internet" && fromProxy && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"):
-			problem(w, http.StatusForbidden, "https_required", "use https")
+		case cfg.Exposure == "internet" && len(proxies) > 0 && !fromProxy &&
+			!(r.URL.Path == "/healthz" && peer.IsLoopback()):
+			problem(w, http.StatusForbidden, codeProxyRequired, "this server is reached through its reverse proxy only")
 			return
-		case cfg.Exposure == "lan" && public(client):
-			problem(w, http.StatusForbidden, "public_address_refused", `exposure is "lan": requests from public addresses are refused`)
+		case cfg.Exposure == "internet" && fromProxy && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"):
+			problem(w, http.StatusForbidden, codeHTTPSRequired, "use https")
+			return
+		case cfg.Exposure == "lan" && isPublic(client):
+			problem(w, http.StatusForbidden, codePublicAddressRefused, `exposure is "lan": requests from public addresses are refused`)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientKey{}, client)))
@@ -72,12 +69,29 @@ func peerAddr(r *http.Request) netip.Addr {
 }
 
 func contains(prefixes []netip.Prefix, ip netip.Addr) bool {
-	for _, p := range prefixes {
-		if p.Contains(ip) {
-			return true
+	return slices.ContainsFunc(prefixes, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
+
+// proxySet is trusted_proxies parsed, for one version of the settings.
+type proxySet struct {
+	cfg      *config.Config
+	prefixes []netip.Prefix
+}
+
+// trustedProxies parses cfg.TrustedProxies once per settings version (a
+// reload swaps the pointer). Config validation already rejected bad entries.
+func (s *server) trustedProxies(cfg *config.Config) []netip.Prefix {
+	if p := s.proxies.Load(); p != nil && p.cfg == cfg {
+		return p.prefixes
+	}
+	var prefixes []netip.Prefix
+	for _, p := range cfg.TrustedProxies {
+		if pfx, err := netip.ParsePrefix(p); err == nil {
+			prefixes = append(prefixes, pfx)
 		}
 	}
-	return false
+	s.proxies.Store(&proxySet{cfg, prefixes})
+	return prefixes
 }
 
 // forwardedClient walks X-Forwarded-For from the right, skipping trusted

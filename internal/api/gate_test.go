@@ -9,7 +9,7 @@ import (
 )
 
 func TestGate(t *testing.T) {
-	lan := func(c *config.Config) {}
+	var lan func(*config.Config) // the defaults
 	lanBehindProxy := func(c *config.Config) { c.TrustedProxies = []string{"192.168.1.2/32"} }
 	proxyOnly := func(c *config.Config) {
 		c.Exposure = "internet"

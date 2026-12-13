@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"os"
 
 	"fibre-recorder/internal/buildinfo"
 )
@@ -12,13 +11,6 @@ import (
 // switch them on.
 func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.Config()
-	name := cfg.Name
-	if name == "" {
-		name, _ = os.Hostname()
-	}
-	if name == "" {
-		name = "Fibre Recorder"
-	}
 	type capabilities struct {
 		Sources             []string `json:"sources"`
 		Protocols           []string `json:"protocols"`
@@ -39,7 +31,7 @@ func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 		Limits       limits       `json:"limits"`
 	}{
 		ServerID:     s.ServerID,
-		Name:         name,
+		Name:         cfg.DisplayName(),
 		Version:      buildinfo.Version,
 		PublicURL:    cfg.PublicURL,
 		Exposure:     cfg.Exposure,

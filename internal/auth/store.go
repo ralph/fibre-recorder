@@ -23,7 +23,9 @@ const (
 	CodeTTL         = 5 * time.Minute
 	maxCodeFailures = 5
 	MaxDeviceName   = 64
-	lastSeenEvery   = time.Minute // last_seen_at is written at most this often per device
+	// last_seen_at is written at most this often per device, so a client that
+	// polls doesn't keep a NAS's disks awake.
+	lastSeenEvery = time.Hour
 )
 
 var (
@@ -70,6 +72,9 @@ func (s *Store) NewPairingCode(ctx context.Context) (string, time.Time, error) {
 		return "", time.Time{}, err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pairing_codes WHERE expires_at <= ?`, store.Time(now)); err != nil {
+		return "", time.Time{}, err
+	}
 	for range 20 {
 		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 		if err != nil {
@@ -142,19 +147,12 @@ func (s *Store) Pair(ctx context.Context, code, name string) (Device, string, er
 
 // Authenticate finds the device that token belongs to.
 func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) {
-	var d Device
-	var created string
-	var seen sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, created_at, last_seen_at FROM devices WHERE token_hash = ? AND revoked_at IS NULL`,
-		hash(token)).Scan(&d.ID, &d.Name, &created, &seen)
+	d, err := scanDevice(s.db.QueryRowContext(ctx,
+		`SELECT `+deviceColumns+` FROM devices WHERE token_hash = ? AND revoked_at IS NULL`, hash(token)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, ErrBadToken
 	}
 	if err != nil {
-		return Device{}, err
-	}
-	if err := fillTimes(&d, created, seen); err != nil {
 		return Device{}, err
 	}
 	// Only write when the stored time is stale, so most requests don't write.
@@ -171,7 +169,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) 
 // after the device with id after ("" for the start).
 func (s *Store) Devices(ctx context.Context, after string, limit int) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, created_at, last_seen_at FROM devices WHERE revoked_at IS NULL AND id > ? ORDER BY id LIMIT ?`,
+		`SELECT `+deviceColumns+` FROM devices WHERE revoked_at IS NULL AND id > ? ORDER BY id LIMIT ?`,
 		after, limit)
 	if err != nil {
 		return nil, err
@@ -179,13 +177,8 @@ func (s *Store) Devices(ctx context.Context, after string, limit int) ([]Device,
 	defer rows.Close()
 	out := []Device{}
 	for rows.Next() {
-		var d Device
-		var created string
-		var seen sql.NullString
-		if err := rows.Scan(&d.ID, &d.Name, &created, &seen); err != nil {
-			return nil, err
-		}
-		if err := fillTimes(&d, created, seen); err != nil {
+		d, err := scanDevice(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -213,13 +206,22 @@ func (s *Store) Revoke(ctx context.Context, id string) error {
 	return nil
 }
 
-func fillTimes(d *Device, created string, seen sql.NullString) error {
+// deviceColumns are what scanDevice reads.
+const deviceColumns = `id, name, created_at, last_seen_at`
+
+func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
+	var d Device
+	var created string
+	var seen sql.NullString
+	if err := row.Scan(&d.ID, &d.Name, &created, &seen); err != nil {
+		return Device{}, err
+	}
 	var err error
 	if d.CreatedAt, err = store.ParseTime(created); err != nil {
-		return err
+		return Device{}, err
 	}
 	if seen.Valid {
 		d.LastSeenAt, err = store.ParseTime(seen.String)
 	}
-	return err
+	return d, err
 }

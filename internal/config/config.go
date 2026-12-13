@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -63,6 +64,18 @@ func (c Config) AdminTokenPath() string {
 		return c.AdminTokenFile
 	}
 	return filepath.Join(c.Paths.Data, "admin-token")
+}
+
+// DisplayName is the name clients show (in /info and Bonjour): name, else
+// the host name, else "Fibre Recorder".
+func (c Config) DisplayName() string {
+	if c.Name != "" {
+		return c.Name
+	}
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	return "Fibre Recorder"
 }
 
 // BackupDir is where database snapshots go.

@@ -141,3 +141,14 @@ func TestAdminTokenPath(t *testing.T) {
 		t.Errorf("configured: %q", got)
 	}
 }
+
+func TestDisplayName(t *testing.T) {
+	cfg := Defaults("linux", "")
+	if h, _ := os.Hostname(); h != "" && cfg.DisplayName() != h {
+		t.Errorf("empty name: %q, want the host name %q", cfg.DisplayName(), h)
+	}
+	cfg.Name = "Recorder 2"
+	if cfg.DisplayName() != "Recorder 2" {
+		t.Errorf("configured name: %q", cfg.DisplayName())
+	}
+}

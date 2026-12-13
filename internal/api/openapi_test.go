@@ -1,84 +1,80 @@
 package api
 
 import (
+	"maps"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
-const specFile = "../../api/openapi.yaml"
-
-// specOperations reads "METHOD /path" for every operation in the spec. The
-// file's layout is fixed (paths at two spaces, methods at four), so a line
-// scan is enough and the module needs no YAML library.
-func specOperations(t *testing.T) []string {
+// readSpec reads api/openapi.yaml. Its layout is fixed (paths at two spaces,
+// methods at four), so line scans are enough and the module needs no YAML
+// library.
+func readSpec(t *testing.T) []string {
 	t.Helper()
-	b, err := os.ReadFile(specFile)
+	b, err := os.ReadFile("../../api/openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return strings.Split(string(b), "\n")
+}
+
+// specOperations maps "METHOD /path" to whether the operation needs no token
+// (`security: []`).
+func specOperations(t *testing.T) map[string]bool {
 	pathLine := regexp.MustCompile(`^  (/\S*):$`)
 	methodLine := regexp.MustCompile(`^    (get|put|post|patch|delete):`)
-	var ops []string
-	inPaths, path := false, ""
-	for _, line := range strings.Split(string(b), "\n") {
+	ops := map[string]bool{}
+	inPaths, path, op := false, "", ""
+	for _, line := range readSpec(t) {
 		switch {
 		case line == "paths:":
 			inPaths = true
 		case inPaths && line != "" && !strings.HasPrefix(line, " "):
 			inPaths = false
-		case inPaths:
-			if m := pathLine.FindStringSubmatch(line); m != nil {
-				path = m[1]
-			} else if m := methodLine.FindStringSubmatch(line); m != nil {
-				ops = append(ops, strings.ToUpper(m[1])+" "+path)
-			}
+		case !inPaths:
+		case pathLine.MatchString(line):
+			path = pathLine.FindStringSubmatch(line)[1]
+		case methodLine.MatchString(line):
+			op = strings.ToUpper(methodLine.FindStringSubmatch(line)[1]) + " " + path
+			ops[op] = false
+		case line == "      security: []":
+			ops[op] = true
 		}
 	}
-	slices.Sort(ops)
 	return ops
 }
 
 func TestRoutesMatchOpenAPI(t *testing.T) {
-	var routes []string
+	routes := map[string]bool{}
 	for _, r := range (&server{}).routes() {
-		routes = append(routes, r.method+" "+r.path)
+		routes[r.method+" "+r.path] = r.access != token
 	}
-	slices.Sort(routes)
 	spec := specOperations(t)
 	if len(spec) == 0 {
 		t.Fatal("no operations found in the spec")
 	}
-	if !slices.Equal(routes, spec) {
-		t.Errorf("routes and api/openapi.yaml differ\nroutes: %v\nspec:   %v", routes, spec)
+	if !maps.Equal(routes, spec) {
+		t.Errorf("routes and api/openapi.yaml differ (true: no token)\nroutes: %v\nspec:   %v", routes, spec)
 	}
 }
 
-func TestProblemCodesAreInOpenAPI(t *testing.T) {
-	b, err := os.ReadFile(specFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec := string(b)
-	files, _ := filepath.Glob("*.go")
-	used := regexp.MustCompile(`problem\(w, http\.Status\w+, "([a-z_]+)"`)
-	found := 0
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		src, _ := os.ReadFile(f)
-		for _, m := range used.FindAllStringSubmatch(string(src), -1) {
-			found++
-			if !strings.Contains(spec, "            - "+m[1]+"\n") {
-				t.Errorf("%s: problem code %q is missing from the Problem.code enum", f, m[1])
-			}
+func TestProblemCodesMatchOpenAPI(t *testing.T) {
+	enumLine := regexp.MustCompile(`^            - ([a-z_]+)$`) // only Problem.code lists its enum this way
+	var spec, code []string
+	for _, line := range readSpec(t) {
+		if m := enumLine.FindStringSubmatch(line); m != nil {
+			spec = append(spec, m[1])
 		}
 	}
-	if found < 10 {
-		t.Errorf("found only %d problem codes: did the call shape change?", found)
+	for _, c := range problemCodes {
+		code = append(code, string(c))
+	}
+	slices.Sort(spec)
+	slices.Sort(code)
+	if !slices.Equal(spec, code) {
+		t.Errorf("problem codes differ\ncode: %v\nspec: %v", code, spec)
 	}
 }

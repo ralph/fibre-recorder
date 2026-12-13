@@ -11,8 +11,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
+
+	"fibre-recorder/internal/fsutil"
 )
 
 // Token prefixes make leaked tokens easy to recognise (and to scan for).
@@ -52,7 +53,7 @@ func LoadAdminToken(path string, create bool) (tok AdminToken, created bool, err
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) && create {
 		t := newToken(adminPrefix)
-		if err := writeNew(path, t+"\n"); err != nil {
+		if err := fsutil.WriteNew(path, []byte(t+"\n")); err != nil {
 			return AdminToken{}, false, fmt.Errorf("admin token: %w", err)
 		}
 		return AdminToken{hash(t)}, true, nil
@@ -65,25 +66,4 @@ func LoadAdminToken(path string, create bool) (tok AdminToken, created bool, err
 		return AdminToken{}, false, fmt.Errorf("admin token in %s: needs at least %d characters", path, minAdminToken)
 	}
 	return AdminToken{hash(t)}, false, nil
-}
-
-// writeNew writes a new file atomically, refusing to replace one.
-func writeNew(path, text string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".admin-token-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err := f.WriteString(text); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Link(f.Name(), path)
 }

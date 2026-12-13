@@ -238,7 +238,7 @@ func TestOpenCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	if _, err := openCurrent(ctx, path, v2); err == nil || !strings.Contains(err.Error(), "needs 2") {
+	if _, err := openCurrent(ctx, path, v2); err == nil || !strings.Contains(err.Error(), "lacks migration 002_more") {
 		t.Fatalf("older schema: got %v, want a refusal", err)
 	}
 	s, err = openCurrent(ctx, path, v1)

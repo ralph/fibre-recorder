@@ -27,23 +27,38 @@ type Store struct {
 // migrations. Before migrating an existing database it writes a snapshot to
 // backupDir.
 func Open(ctx context.Context, path, backupDir string) (*Store, error) {
+	return open(ctx, path, backupDir, migrationsFS())
+}
+
+// migrationsFS is the embedded migrations folder.
+func migrationsFS() fs.FS {
 	sub, err := fs.Sub(migrations, "migrations")
 	if err != nil {
-		return nil, err
+		panic(err) // a constant, valid name
 	}
-	return open(ctx, path, backupDir, sub)
+	return sub
+}
+
+// existingPath makes path absolute (the driver takes a file: URI, where a
+// relative path would read as a host name) and checks that it exists.
+func existingPath(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return "", fmt.Errorf("no database at %s (start the server once first): %w", path, err)
+	}
+	return path, nil
 }
 
 // OpenExisting opens the database at path as it is, without creating or
 // migrating it: for tools such as `fibre-recorder backup` that must not
 // change the schema.
 func OpenExisting(ctx context.Context, path string) (*Store, error) {
-	path, err := filepath.Abs(path)
+	path, err := existingPath(path)
 	if err != nil {
 		return nil, err
-	}
-	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("no database at %s (start the server once first): %w", path, err)
 	}
 	// Read-only: SQLite never creates, converts or writes the file.
 	return connect(ctx, path, "mode=ro&_pragma=busy_timeout(5000)")
@@ -53,20 +68,13 @@ func OpenExisting(ctx context.Context, path string) (*Store, error) {
 // migrating it, and only if its schema is exactly this binary's: for
 // commands such as `fibre-recorder pair` that run next to the server.
 func OpenCurrent(ctx context.Context, path string) (*Store, error) {
-	sub, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		return nil, err
-	}
-	return openCurrent(ctx, path, sub)
+	return openCurrent(ctx, path, migrationsFS())
 }
 
 func openCurrent(ctx context.Context, path string, fsys fs.FS) (*Store, error) {
-	path, err := filepath.Abs(path)
+	path, err := existingPath(path)
 	if err != nil {
 		return nil, err
-	}
-	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("no database at %s (start the server once first): %w", path, err)
 	}
 	s, err := connect(ctx, path, serverParams)
 	if err != nil {
@@ -80,7 +88,6 @@ func openCurrent(ctx context.Context, path string, fsys fs.FS) (*Store, error) {
 }
 
 func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, error) {
-	// The driver takes a file: URI, where a relative path would read as a host name.
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err

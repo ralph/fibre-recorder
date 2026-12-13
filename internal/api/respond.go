@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,41 +18,45 @@ import (
 // maxBody caps request bodies.
 const maxBody = 64 << 10
 
+// problemCode is a problem's stable, machine-readable reason. Every code is
+// in problemCodes and in the Problem.code enum of api/openapi.yaml.
+type problemCode string
+
+const (
+	codeInvalidRequest       problemCode = "invalid_request"
+	codeBodyTooLarge         problemCode = "body_too_large"
+	codeUnauthorized         problemCode = "unauthorized"
+	codeTokenInvalid         problemCode = "token_invalid"
+	codeTooManyFailures      problemCode = "too_many_failures"
+	codePairingCodeInvalid   problemCode = "pairing_code_invalid"
+	codeNotFound             problemCode = "not_found"
+	codePublicAddressRefused problemCode = "public_address_refused"
+	codeProxyRequired        problemCode = "proxy_required"
+	codeHTTPSRequired        problemCode = "https_required"
+	codeInternal             problemCode = "internal"
+)
+
+var problemCodes = []problemCode{
+	codeInvalidRequest, codeBodyTooLarge, codeUnauthorized, codeTokenInvalid, codeTooManyFailures,
+	codePairingCodeInvalid, codeNotFound, codePublicAddressRefused, codeProxyRequired,
+	codeHTTPSRequired, codeInternal,
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
+	writeTyped(w, status, "application/json", v)
+}
+
+func writeTyped(w http.ResponseWriter, status int, contentType string, v any) {
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
 }
 
-// writeList answers with v and an ETag, or 304 if the client has it.
-func writeList(w http.ResponseWriter, r *http.Request, v any) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		problem(w, http.StatusInternalServerError, "internal", "see the server log")
-		return
-	}
-	sum := sha256.Sum256(body)
-	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "private, no-cache")
-	for _, t := range strings.Split(r.Header.Get("If-None-Match"), ",") {
-		if t = strings.TrimPrefix(strings.TrimSpace(t), "W/"); t == etag || t == "*" {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(append(body, '\n'))
-}
-
-// problem writes an RFC 9457 problem. code is a stable, machine-readable
-// reason; detail is for people and never holds secrets or paths.
-func problem(w http.ResponseWriter, status int, code, detail string) {
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]any{
+// problem writes an RFC 9457 problem. detail is for people and never holds
+// secrets or paths.
+func problem(w http.ResponseWriter, status int, code problemCode, detail string) {
+	writeTyped(w, status, "application/problem+json", map[string]any{
 		"type":   "about:blank",
 		"title":  http.StatusText(status),
 		"status": status,
@@ -59,16 +65,17 @@ func problem(w http.ResponseWriter, status int, code, detail string) {
 	})
 }
 
-// internalError logs err and answers 500 without details.
+// internalError logs err and answers 500 without details. It logs the route
+// pattern, never the path, which can hold a session token (spec §8.3).
 func (s *server) internalError(w http.ResponseWriter, r *http.Request, err error) {
-	s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-	problem(w, http.StatusInternalServerError, "internal", "see the server log")
+	s.Log.Error("request failed", "route", r.Pattern, "err", err)
+	problem(w, http.StatusInternalServerError, codeInternal, "see the server log")
 }
 
 // tooManyFailures answers 429 for a client the limiter refuses.
 func tooManyFailures(w http.ResponseWriter, wait time.Duration) {
 	w.Header().Set("Retry-After", fmt.Sprint(int(math.Ceil(wait.Seconds()))))
-	problem(w, http.StatusTooManyRequests, "too_many_failures", "too many failed attempts from this address; try again later")
+	problem(w, http.StatusTooManyRequests, codeTooManyFailures, "too many failed attempts from this address; try again later")
 }
 
 // decodeJSON reads one JSON object into v, answering 400 itself on error.
@@ -82,11 +89,76 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			problem(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body is too large")
+			problem(w, http.StatusRequestEntityTooLarge, codeBodyTooLarge, "request body is too large")
 		} else {
-			problem(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+			problem(w, http.StatusBadRequest, codeInvalidRequest, "invalid JSON: "+err.Error())
 		}
 		return false
 	}
 	return true
+}
+
+// Page sizes for lists (spec §7: cursor pagination with stable order).
+const (
+	defaultLimit = 50
+	maxLimit     = 200
+)
+
+// parsePage reads ?limit= and ?cursor=, answering 400 itself on error. The
+// cursor is opaque to clients: the base64url of the last row's sort key.
+func parsePage(w http.ResponseWriter, r *http.Request) (after string, limit int, ok bool) {
+	q := r.URL.Query()
+	limit = defaultLimit
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxLimit {
+			problem(w, http.StatusBadRequest, codeInvalidRequest, "limit must be 1 to "+strconv.Itoa(maxLimit))
+			return "", 0, false
+		}
+		limit = n
+	}
+	b, err := base64.RawURLEncoding.DecodeString(q.Get("cursor"))
+	if err != nil {
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "cursor is invalid")
+		return "", 0, false
+	}
+	return string(b), limit, true
+}
+
+// writePage answers with one page of rows. rows holds up to limit+1 entries
+// (fetch one more than asked to learn whether another page follows); key is
+// the sort key a cursor continues after.
+func writePage[T any](w http.ResponseWriter, r *http.Request, rows []T, limit int, key func(T) string) {
+	page := struct {
+		Items      []T    `json:"items"`
+		NextCursor string `json:"next_cursor,omitempty"`
+	}{Items: rows}
+	if len(rows) > limit {
+		page.Items = rows[:limit]
+		page.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(key(rows[limit-1])))
+	}
+	if page.Items == nil {
+		page.Items = []T{}
+	}
+	writeList(w, r, page)
+}
+
+// writeList answers with v and an ETag, or 304 if the client has it.
+func writeList(w http.ResponseWriter, r *http.Request, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // only this package's own types get here
+	}
+	sum := sha256.Sum256(body)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	for _, t := range strings.Split(r.Header.Get("If-None-Match"), ",") {
+		if t = strings.TrimPrefix(strings.TrimSpace(t), "W/"); t == etag || t == "*" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(append(body, '\n'))
 }

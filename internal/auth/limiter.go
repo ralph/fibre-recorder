@@ -18,9 +18,10 @@ const (
 // Limiter counts failed authentication and pairing attempts per client and
 // refuses a client that failed MaxFailures times within FailureWindow.
 type Limiter struct {
-	clk   clock.Clock
-	mu    sync.Mutex
-	fails map[netip.Prefix][]time.Time
+	clk       clock.Clock
+	mu        sync.Mutex
+	fails     map[netip.Prefix][]time.Time
+	lastSweep time.Time
 }
 
 func NewLimiter(clk clock.Clock) *Limiter {
@@ -63,9 +64,14 @@ func (l *Limiter) Fail(ip netip.Addr) {
 	now := l.clk.Now()
 	k := key(ip)
 	if _, ok := l.fails[k]; !ok && len(l.fails) >= maxTracked {
-		for k2, f := range l.fails { // drop what has expired, else one arbitrary entry
-			if f = recent(f, now); len(f) == 0 {
-				delete(l.fails, k2)
+		// Drop what has expired (at most once a minute: a sweep holds the
+		// lock), else one arbitrary entry.
+		if now.Sub(l.lastSweep) >= time.Minute {
+			l.lastSweep = now
+			for k2, f := range l.fails {
+				if len(recent(f, now)) == 0 {
+					delete(l.fails, k2)
+				}
 			}
 		}
 		if len(l.fails) >= maxTracked {

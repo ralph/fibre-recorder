@@ -4,10 +4,11 @@ import (
 	_ "embed"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"text/template"
+
+	"fibre-recorder/internal/fsutil"
 )
 
 //go:embed default.toml.tmpl
@@ -25,36 +26,11 @@ func DefaultFile(d Config) string {
 // WriteDefault writes the commented config file to path unless a file is
 // already there. It reports whether it wrote one.
 func WriteDefault(path string, d Config) (bool, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return false, err
-	}
-	if _, err := os.Stat(path); err == nil {
+	err := fsutil.WriteNew(path, []byte(DefaultFile(d)))
+	if errors.Is(err, fs.ErrExist) {
 		return false, nil
 	}
-	// Write a temporary file and link it into place, so a failed write never
-	// leaves a half file behind and an existing file is never replaced.
-	f, err := os.CreateTemp(filepath.Dir(path), ".fibre-recorder-*.toml")
-	if err != nil {
-		return false, err
-	}
-	defer os.Remove(f.Name())
-	if _, err := f.WriteString(DefaultFile(d)); err != nil {
-		f.Close()
-		return false, err
-	}
-	if err := f.Close(); err != nil {
-		return false, err
-	}
-	if err := os.Chmod(f.Name(), 0o600); err != nil {
-		return false, err
-	}
-	if err := os.Link(f.Name(), path); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
+	return err == nil, err
 }
 
 // DefaultPath is where the config file lives when --config is not given:

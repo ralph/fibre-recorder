@@ -124,36 +124,50 @@ func TestServeRejectsBadTLSBeforeListening(t *testing.T) {
 	}
 }
 
-func TestFirstPairingCodeOnlyInLANMode(t *testing.T) {
-	ctx := context.Background()
-	for _, exposure := range []string{"lan", "internet"} {
-		dir := t.TempDir()
-		st, err := store.Open(ctx, filepath.Join(dir, "fr.db"), dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := config.Defaults("linux", "")
-		cfg.Exposure = exposure
-		var logs bytes.Buffer
-		devices := auth.New(st.DB(), clock.Real{})
-		if err := firstPairingCode(ctx, cfg, devices, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
-			t.Fatal(err)
-		}
-		gotCode := regexp.MustCompile(`code=\d{6}`).MatchString(logs.String())
-		if gotCode != (exposure == "lan") {
-			t.Errorf("%s: logged a code: %v (%s)", exposure, gotCode, logs.String())
-		}
-		if exposure == "lan" {
-			code := regexp.MustCompile(`code=(\d{6})`).FindStringSubmatch(logs.String())[1]
-			if _, _, err := devices.Pair(ctx, code, "first"); err != nil {
-				t.Fatalf("the logged code doesn't pair: %v", err)
-			}
-			logs.Reset()
-			firstPairingCode(ctx, cfg, devices, slog.New(slog.NewTextHandler(&logs, nil)))
-			if logs.Len() != 0 {
-				t.Errorf("a code was logged although a device is paired: %s", logs.String())
-			}
-		}
-		st.Close()
+// firstCode runs firstPairingCode with the given exposure on a fresh
+// database and returns the logged code ("" if none) and the device store.
+func firstCode(t *testing.T, exposure string) (string, *auth.Store) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(context.Background(), filepath.Join(dir, "fr.db"), dir)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { st.Close() })
+	devices := auth.New(st.DB(), clock.Real{})
+	cfg := config.Defaults("linux", "")
+	cfg.Exposure = exposure
+	return logCode(t, cfg, devices), devices
+}
+
+func logCode(t *testing.T, cfg config.Config, devices *auth.Store) string {
+	t.Helper()
+	var logs bytes.Buffer
+	if err := firstPairingCode(context.Background(), cfg, devices, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if m := regexp.MustCompile(`code=(\d{6})`).FindStringSubmatch(logs.String()); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+func TestFirstPairingCode(t *testing.T) {
+	t.Run("internet: none", func(t *testing.T) {
+		if code, _ := firstCode(t, "internet"); code != "" {
+			t.Error("a code was logged in internet mode")
+		}
+	})
+	t.Run("lan: one until a device is paired", func(t *testing.T) {
+		code, devices := firstCode(t, "lan")
+		if code == "" {
+			t.Fatal("no code logged in LAN mode")
+		}
+		if _, _, err := devices.Pair(context.Background(), code, "first"); err != nil {
+			t.Fatalf("the logged code doesn't pair: %v", err)
+		}
+		if logCode(t, config.Defaults("linux", ""), devices) != "" {
+			t.Error("a code was logged although a device is paired")
+		}
+	})
 }

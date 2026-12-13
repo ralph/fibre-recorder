@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -27,9 +28,7 @@ type problemJSON struct {
 	Code   string `json:"code"`
 }
 
-func wantProblem(t *testing.T, rec interface {
-	Result() *http.Response
-}, status int, code string) {
+func wantProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	res := rec.Result()
 	var p problemJSON
@@ -80,8 +79,11 @@ func TestPairingFlow(t *testing.T) {
 	}
 
 	// Revoking signs the device out.
-	if rec := f.do("DELETE", "/api/v1/devices/"+paired.DeviceID, f.admin, ""); rec.Code != http.StatusNoContent {
-		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
+	if rec := f.do("DELETE", "/api/v1/devices/"+paired.DeviceID, paired.Token, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("a device revoking itself: %d %s", rec.Code, rec.Body)
+	}
+	if want := `by="device ` + paired.DeviceID + `"`; !strings.Contains(f.logs.String(), want) {
+		t.Errorf("revocation log lacks %s: %s", want, f.logs.String())
 	}
 	wantProblem(t, f.do("GET", "/api/v1/info", paired.Token, ""), http.StatusUnauthorized, "token_invalid")
 	wantProblem(t, f.do("DELETE", "/api/v1/devices/"+paired.DeviceID, f.admin, ""), http.StatusNotFound, "not_found")
@@ -110,7 +112,7 @@ func TestAuthFailuresAreLimitedAndLogged(t *testing.T) {
 			t.Fatal("401 without WWW-Authenticate")
 		}
 	}
-	if !strings.Contains(f.logs.String(), `level=WARN msg="authentication failed" client=192.168.1.10 path=/api/v1/info`) {
+	if !strings.Contains(f.logs.String(), `level=WARN msg="authentication failed" client=192.168.1.10 route="GET /api/v1/info"`) {
 		t.Errorf("no fail2ban line in %s", f.logs.String())
 	}
 	if strings.Contains(f.logs.String(), "frd_wrong") {
