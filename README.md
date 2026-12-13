@@ -7,3 +7,14 @@ A headless, self-hosted IPTV recorder. It imports M3U playlists and XMLTV guides
 - [Design spec](docs/specs/2026-12-13-fibre-recorder-design.md): what we are building
 - [Decisions](docs/decisions.md): the decision log
 - [Handover](docs/handover.md): the original brief
+
+## Development
+
+Needs Go 1.27. ffmpeg is not needed yet.
+
+```bash
+go test -race ./...
+go run ./cmd/fibre-recorder serve --config .dev/config/fibre-recorder.toml --set paths.data=.dev/config --set paths.recordings=.dev/recordings
+```
+
+The first start writes `.dev/config/fibre-recorder.toml` with every setting and its default. `.dev/` is git-ignored.

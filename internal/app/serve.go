@@ -1,0 +1,156 @@
+// Package app wires the server together.
+package app
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"fibre-recorder/internal/api"
+	"fibre-recorder/internal/backup"
+	"fibre-recorder/internal/buildinfo"
+	"fibre-recorder/internal/clock"
+	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/logging"
+	"fibre-recorder/internal/store"
+)
+
+// Options are the inputs from the command line and the process environment.
+type Options struct {
+	ConfigPath string
+	Sets       []string
+	Environ    []string
+	GOOS, Home string
+	Log        io.Writer
+	// Ready, if set, is called with the listening address once the server accepts connections.
+	Ready func(addr string)
+}
+
+// LoadConfig loads the settings: defaults, the config file (a missing file
+// means none), the environment and --set flags.
+func LoadConfig(o Options) (config.Config, error) {
+	file := o.ConfigPath
+	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
+		file = ""
+	}
+	return config.Load(config.Defaults(o.GOOS, o.Home), file, o.Environ, o.Sets)
+}
+
+// Serve runs the server until ctx ends, then shuts down gracefully. On the
+// first start it writes the commented default config file.
+func Serve(ctx context.Context, o Options) error {
+	// Catch SIGHUP from the start: its default action would end the process
+	// during a long migration.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
+	wrote, err := config.WriteDefault(o.ConfigPath, config.Defaults(o.GOOS, o.Home))
+	if err != nil {
+		return fmt.Errorf("writing default config: %w", err)
+	}
+	cfg, err := LoadConfig(o)
+	if err != nil {
+		return err
+	}
+	log := logging.New(o.Log, slog.LevelInfo)
+	if wrote {
+		log.Info("wrote default config file", "path", o.ConfigPath)
+	}
+
+	st, err := store.Open(ctx, cfg.DatabasePath(), cfg.BackupDir())
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := os.MkdirAll(cfg.Paths.Recordings, 0o755); err != nil {
+		return fmt.Errorf("recordings folder: %w", err)
+	}
+
+	var current atomic.Pointer[config.Config]
+	current.Store(&cfg)
+
+	ctx, cancel := context.WithCancel(ctx)
+	backupDone := make(chan struct{})
+	go func() {
+		defer close(backupDone)
+		backup.Run(ctx, clock.Real{}, st, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)
+	}()
+	// Runs before the deferred st.Close: no snapshot may outlive the database.
+	defer func() { cancel(); <-backupDone }()
+
+	srv := &http.Server{
+		Handler:           api.NewHandler(api.Health{DB: st, MediaRoot: cfg.Paths.Recordings}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	if cfg.TLS.CertFile != "" { // load before listening, so a bad key never looks ready
+		cert, err := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile)
+		if err != nil {
+			return fmt.Errorf("tls: %w", err)
+		}
+		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	}
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	errc := make(chan error, 1)
+	go func() {
+		if srv.TLSConfig != nil {
+			errc <- srv.ServeTLS(ln, "", "")
+		} else {
+			errc <- srv.Serve(ln)
+		}
+	}()
+	log.Info("listening", "addr", ln.Addr().String(), "version", buildinfo.Version, "exposure", cfg.Exposure)
+	if o.Ready != nil {
+		o.Ready(ln.Addr().String())
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			defer stop()
+			log.Info("shutting down")
+			return srv.Shutdown(shutdownCtx)
+		case err := <-errc:
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return err
+		case <-hup:
+			reload(o, &current, log)
+		}
+	}
+}
+
+// reload re-reads the config. Settings that need a restart are reported, and
+// the running server keeps their old values.
+func reload(o Options, current *atomic.Pointer[config.Config], log *slog.Logger) {
+	// Unlike LoadConfig, a missing file is an error here, not "use defaults".
+	next, err := config.Load(config.Defaults(o.GOOS, o.Home), o.ConfigPath, o.Environ, o.Sets)
+	if err != nil {
+		log.Error("config reload failed; keeping the current settings", "err", err)
+		return
+	}
+	old := current.Load()
+	if next.Listen != old.Listen || next.Paths != old.Paths || next.Exposure != old.Exposure || next.TLS != old.TLS {
+		log.Warn("listen, paths, exposure and tls change only after a restart")
+		next.Listen, next.Paths, next.Exposure, next.TLS = old.Listen, old.Paths, old.Exposure, old.TLS
+	}
+	current.Store(&next)
+	log.Info("config reloaded")
+}
