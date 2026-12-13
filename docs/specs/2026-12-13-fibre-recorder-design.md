@@ -104,7 +104,7 @@ scheduled ──start──► recording ──end / stop──► finalizing �
 
 At effective start minus 30 s: resolve the channel's stream URL from the stored playlist. If the request fails, refresh the playlist once and retry. Open the source, then let ffmpeg probe it (bounded, 10 s).
 
-**Track map** (deterministic): the first video stream (if several, the highest resolution); every audio stream. AAC, AC-3 and E-AC-3 are copied; MP2 is converted to AAC (128 kbit/s per stereo pair, event `audio_converted`). Subtitles and data streams are skipped in M1 (event `track_skipped`). Video is always copied; MPEG-2 or any video codec not in {H.264, HEVC} sets `apple_playable = false`. For HLS sources, one variant is pinned for the whole recording (the highest bandwidth with video ≤ 1080p unless configured otherwise).
+**Track map** (deterministic): the first video stream (if several, the highest resolution); every audio stream. AAC, AC-3 and E-AC-3 are copied (copied AAC from TS needs `-bsf:a aac_adtstoasc`, M0); MP2 is converted to AAC (128 kbit/s per stereo pair, event `audio_converted`). Subtitles and data streams are skipped in M1 (event `track_skipped`). Video is always copied; MPEG-2 or any video codec not in {H.264, HEVC} sets `apple_playable = false`. For HLS sources, one variant is pinned for the whole recording (the highest bandwidth with video ≤ 1080p unless configured otherwise).
 
 ### 6.3 Runs
 
@@ -118,9 +118,9 @@ At effective start minus 30 s: resolve the channel's stream URL from the stored 
 
 Idempotent; safe to re-run after a crash.
 
-1. Group consecutive runs with the same format (codecs, resolution, track layout). Each group → one part: ffmpeg concat demuxer, `-c copy`, fragmented MP4 (`frag_keyframe`, about 6 s fragments) with a `sidx` so ordinary players seek well. Usually one part (`recording.mp4`); otherwise `part1.mp4`, `part2.mp4`, …
-2. Validate each part with ffprobe: streams as expected, duration within 2 % of the runs' sum.
-3. Go scans the `moof` boxes and writes `index.m3u8` (VOD, `EXT-X-BYTERANGE`, `EXT-X-MAP` per part, `EXT-X-DISCONTINUITY` between parts, `EXT-X-ENDLIST`).
+1. Group consecutive runs with the same format (codecs, resolution, track layout). Each group → one part: ffmpeg concat demuxer, `-c copy`, `-movflags +frag_keyframe+empty_moov+default_base_moof` (one fragment per keyframe; ffmpeg appends an `mfra` index, which VLC uses to seek). Not `global_sidx`: AVPlayer can't parse that layout (M0). Usually one part (`recording.mp4`); otherwise `part1.mp4`, `part2.mp4`, …
+2. Validate each part with ffprobe: streams as expected, duration within 2 % of the runs' summed media durations (the concat demuxer closes reconnect gaps, so wall-clock time doesn't apply).
+3. Go reads the boxes (`moov`/`mdhd` timescales, each `moof` offset and `tfdt` time), groups keyframe fragments into segments of about 6 s and writes `index.m3u8` (VOD, `EXT-X-BYTERANGE`, `EXT-X-MAP` per part covering `ftyp`+`moov`, `EXT-X-DISCONTINUITY` between parts, `EXT-X-ENDLIST`). ffmpeg's `single_file` HLS output isn't used: VLC can't seek in it (M0).
 4. Write to temporary names, fsync, rename.
 5. Delete `runs/` only after validation **and** once no session from the live phase is open. Until then live sessions keep the segment playlist (with `EXT-X-ENDLIST` appended); new sessions get `index.m3u8`.
 6. Thumbnail (JPEG at about 10 % of the duration) asynchronously; failure only logs an event.
@@ -160,7 +160,7 @@ Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `
 
 ### 7.1 Playback sessions
 
-`url` is a path relative to the address the client used: `/media/s/<token>/index.m3u8`. Every URI inside the playlists is relative, so segment and range requests carry the token without custom headers, which AVPlayer requires. The token is random (128 bit), scoped to one recording, valid 6 h, extended by each request while playback is active, up to 24 h. The same session serves `recording.mp4` (and parts) with Range support, for external players and downloads. Session tokens are never device tokens and are redacted in logs. Expired → 404.
+`url` is a path relative to the address the client used: `/media/s/<token>/index.m3u8`. Every URI inside the playlists is relative, so segment and range requests carry the token without custom headers, which AVPlayer requires. The token is random (128 bit), scoped to one recording, valid 6 h, extended by each request while playback is active, up to 24 h. The same session serves `recording.mp4` (and parts) with Range support, for external players and downloads. AVPlayer sends only closed single ranges and merges adjacent ones (M0), so `http.ServeContent` suffices; live segments are fetched whole. Session tokens are never device tokens and are redacted in logs. Expired → 404.
 
 ### 7.2 Discovery
 
@@ -297,7 +297,7 @@ CI never contacts real channels. All media comes from ffmpeg test patterns gener
 
 | | Content | Done when |
 |---|---|---|
-| **M0 spike** | Byte-range fMP4 index with a discontinuity on a real Apple TV and iPhone; the EVENT-to-index switch during playback; ffmpeg pipe remux of the TS and HLS fixtures. | Go/no-go recorded for decision 4. |
+| **M0 spike** | Byte-range fMP4 index with a discontinuity on a real Apple TV and iPhone; the EVENT-to-index switch during playback; ffmpeg pipe remux of the TS and HLS fixtures. | Go/no-go recorded for decision 4. **Done: GO** ([findings](../research/2026-12-13-m0-spike.md)). |
 | **M1** | Everything in this spec. | Acceptance in §14 passes; a tag produces images on Docker Hub and GHCR, binaries and a GitHub Release. |
 | **M2** | Series rules and time-based repeats; resume positions; WebVTT subtitles from HLS; DASH input; built-in Let's Encrypt; server-sent events; optional video transcoding (off by default). | |
 | **M3** | DVB-I source resolver (service lists, locators refreshed near capture time); Windows build. | |
@@ -322,7 +322,7 @@ CI never contacts real channels. All media comes from ffmpeg test patterns gener
 
 ## 15. Fibre Tuner side (separate spec in the app repository)
 
-Not part of this repository; listed so the API serves it. Pair (Bonjour or address, then code); sync the recorder's LAN address, public address and device token across the user's devices through the app's encrypted CloudKit path; push the user's playlists with `client_ref`; map channels by tvg-id, then name; a record action in the guide and the player; a Recordings list with states and events; playback through sessions. Recording controls appear only once a recorder is paired, so nothing changes for users without one. App Review guideline 5.2.3 is a known risk: the review notes must state that recording happens on the user's own server from sources the user added, and the app only schedules and plays.
+Not part of this repository; listed so the API serves it. Pair (Bonjour or address, then code); sync the recorder's LAN address, public address and device token across the user's devices through the app's encrypted CloudKit path; push the user's playlists with `client_ref`; map channels by tvg-id, then name; a record action in the guide and the player; a Recordings list with states and events; playback through sessions in a recording player mode: a scrubber also for the growing EVENT playlist, and a clean end of playback where today's live player reports a stream error (M0 findings §4). Recording controls appear only once a recorder is paired, so nothing changes for users without one. App Review guideline 5.2.3 is a known risk: the review notes must state that recording happens on the user's own server from sources the user added, and the app only schedules and plays.
 
 ## 16. Open questions
 
