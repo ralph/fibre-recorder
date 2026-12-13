@@ -10,6 +10,8 @@
 
 **Spec:** [`../specs/2026-12-13-fibre-recorder-design.md`](../specs/2026-12-13-fibre-recorder-design.md) §3, §9, §10.1 (backups), §11 (CI). Roadmap: [`2026-12-13-roadmap.md`](2026-12-13-roadmap.md). Every code block in this plan was compiled and its tests run (`go test -race ./...`, `go vet`, staticcheck, govulncheck clean) on 13 December 2026 before the plan was written.
 
+> **Changes after the Codex concept review (2026-12-13), made in the F1 pull request on top of the tasks below:** all pending migrations run in **one** transaction (a failed upgrade leaves the database exactly as it was, so `TestMigrationSnapshotAndRollback` expects `[1]`, not `[1 2]`); a database with a schema version the binary doesn't know is refused with a clear error; `fibre-recorder backup` opens an existing database without migrating it and fails if there is none; new setting `refresh.guide_min` (15m, spec §6.5).
+
 ## Global Constraints
 
 - Nothing private in the repository (decision 0): test URLs use `example.invalid`; no real addresses, names or credentials.
