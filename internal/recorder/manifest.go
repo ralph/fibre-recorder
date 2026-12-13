@@ -233,7 +233,8 @@ func (r *Run) save() error {
 // further apart than usual.
 const minTarget = 8
 
-// livePlaylist is an EVENT playlist over runs (spec §6.3).
+// livePlaylist is an EVENT playlist over runs (spec §6.3). Players start at
+// its beginning: without EXT-X-START, AVPlayer begins with what is on now.
 func livePlaylist(runs []Run, ended bool) []byte {
 	target := minTarget
 	for _, r := range runs {
@@ -242,7 +243,7 @@ func livePlaylist(runs []Run, ended bool) []byte {
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n", target)
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", target)
 	for i, r := range runs {
 		if i > 0 {
 			b.WriteString("#EXT-X-DISCONTINUITY\n")

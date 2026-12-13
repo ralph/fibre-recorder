@@ -48,6 +48,15 @@ type Options struct {
 	// Free is how much space is left where path is: fsutil.Free.
 	Free     func(path string) (int64, error)
 	Finalize Finalizer
+	Viewers  Viewers
+}
+
+// Viewers is a *playback.Sessions.
+type Viewers interface {
+	// Watched reports whether somebody plays the recording's runs.
+	Watched(recording string) bool
+	// End ends the playback of a recording that is deleted.
+	End(recording string)
 }
 
 // Scheduler is the recordings.

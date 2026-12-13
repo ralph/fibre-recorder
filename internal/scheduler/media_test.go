@@ -18,6 +18,7 @@ import (
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/fsutil"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/store"
 	"fibre-recorder/internal/testutil/streams"
@@ -65,7 +66,8 @@ func TestRecordsForReal(t *testing.T) {
 
 	start := func() (*Scheduler, func()) {
 		s := New(Options{DB: st.DB(), Clock: clock.Real{}, Log: log, Config: func() *config.Config { return &cfg }, Library: lib, Fetch: srv.Client(), Runner: tools, Free: fsutil.Free,
-			Finalize: finalize.New(finalize.Options{Tools: tools, Clock: clock.Real{}, Log: log, Free: fsutil.Free, Reserve: func() int64 { return 0 }})})
+			Finalize: finalize.New(finalize.Options{Tools: tools, Clock: clock.Real{}, Log: log, Free: fsutil.Free, Reserve: func() int64 { return 0 }}),
+			Viewers:  playback.New(func() string { return dir }, clock.Real{})})
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { defer close(done); s.Run(ctx) }()

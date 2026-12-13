@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/scheduler"
 	"fibre-recorder/internal/store"
 )
@@ -37,6 +39,8 @@ type fixture struct {
 	logs  bytes.Buffer
 	lib   *library.Library
 	net   fakeNet
+	db    *sql.DB
+	dir   string // of the recordings
 }
 
 // fakeNet serves bodies by URL to the library; a missing URL is a 404.
@@ -67,6 +71,7 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	}
 	raw, _ := os.ReadFile(tokenFile)
 	f := &fixture{admin: strings.TrimSpace(string(raw)), clk: clock.NewFake(t0), cfg: config.Defaults("linux", "")}
+	f.db, f.dir = st.DB(), dir
 	f.cfg.Paths.Recordings = dir
 	f.cfg.Name = "Test Recorder"
 	if change != nil {
@@ -76,12 +81,14 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	log := slog.New(slog.NewTextHandler(&f.logs, nil))
 	f.net = fakeNet{}
 	f.lib = library.New(st.DB(), f.clk, f.net, func() *config.Config { return &f.cfg }, log)
+	sessions := playback.New(func() string { return dir }, f.clk)
 	f.h = NewHandler(Deps{
 		DB:      st,
 		Auth:    f.auth,
 		Library: f.lib,
 		// It isn't running: bookings stay what they are.
-		Recordings: scheduler.New(scheduler.Options{DB: st.DB(), Clock: f.clk, Log: log, Config: func() *config.Config { return &f.cfg }, Library: f.lib}),
+		Recordings: scheduler.New(scheduler.Options{DB: st.DB(), Clock: f.clk, Log: log, Config: func() *config.Config { return &f.cfg }, Library: f.lib, Viewers: sessions}),
+		Playback:   sessions,
 		Clock:      f.clk,
 		Admin:      admin,
 		Limiter:    auth.NewLimiter(f.clk),

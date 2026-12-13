@@ -78,6 +78,7 @@ func (s *server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.internalError(w, r, err)
 	default:
+		s.Playback.EndDevice(id)
 		s.Log.Info("device revoked", "device", id, "by", caller(r).String())
 		w.WriteHeader(http.StatusNoContent)
 	}

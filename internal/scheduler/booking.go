@@ -492,6 +492,7 @@ func (s *Scheduler) Delete(ctx context.Context, id string) error {
 			j.cancel()
 			<-j.done
 		}
+		s.Viewers.End(id) // an open file can keep a network folder from being deleted
 		if r.Dir != "" {
 			if err := s.removeFolder(r); err != nil {
 				return err

@@ -19,6 +19,7 @@ const (
 	// missingFolder is how long a recording's folder may be missing after a
 	// start before the recording is lost: a network disk may take a while.
 	missingFolder = time.Hour
+	watchedEvery  = time.Minute
 )
 
 // job is the work on one recording, from its start until there's nothing
@@ -310,6 +311,15 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 		}
 		failed = true
 		s.Log.Warn("a recording's thumbnail can't be made", "recording", r.ID, "err", err)
+	}
+	// Whoever began to watch before the files were there still does. That can
+	// take until their session ends.
+	for s.Viewers.Watched(r.ID) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.Clock.After(watchedEvery):
+		}
 	}
 	if err := finalize.RemoveRuns(dir); err != nil {
 		failed = true

@@ -164,7 +164,7 @@ func TestInfo(t *testing.T) {
 	rec := f.do("GET", "/api/v1/info", f.admin, "")
 	body := rec.Body.String()
 	for _, want := range []string{`"server_id":"test-server-id"`, `"name":"Test Recorder"`, `"public_url":"https://tv.example.invalid"`,
-		`"exposure":"lan"`, `"sources":["m3u"]`, `"protocols":["ts","hls"]`, `"record_now":true`, `"watch_while_recording":false`, `"max_concurrent":2`, `"max_duration_seconds":43200`} {
+		`"exposure":"lan"`, `"sources":["m3u"]`, `"protocols":["ts","hls"]`, `"record_now":true`, `"watch_while_recording":true`, `"max_concurrent":2`, `"max_duration_seconds":43200`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("info lacks %s: %s", want, body)
 		}

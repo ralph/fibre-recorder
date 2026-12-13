@@ -11,6 +11,7 @@ import (
 
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/store"
 )
@@ -628,6 +629,56 @@ func TestNextShowing(t *testing.T) {
 		b.goTo("01:14")
 		if got := b.expect(r, "recording", "scheduled started changed"); !got.End.Equal(b.at("01:40")) {
 			b.Errorf("%+v", got)
+		}
+	})
+}
+
+// The runs stay while somebody watches them, and hold nothing else up.
+func TestWatchedRuns(t *testing.T) {
+	onBench(t, func(b *bench) {
+		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
+		b.goTo("00:30")
+		dir := b.must(r).Dir
+		if err := os.WriteFile(filepath.Join(b.cfg.Paths.Recordings, dir, "runs", "live.m3u8"), []byte("#EXTINF:6,\n"), 0o644); err != nil {
+			b.Fatal(err)
+		}
+		session, err := b.viewers.Create(playback.Recording{ID: r.ID, Dir: dir}, "")
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("02:00")
+		b.expect(r, "completed", "scheduled started finished")
+		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg" {
+			b.Errorf("files: %s", f)
+		}
+		if _, err := b.viewers.File(session.Token, "001/seg-00000.m4s"); err != nil {
+			b.Error(err)
+		}
+		b.goTo("07:58")
+		if f := b.files(r); !strings.Contains(f, "runs") {
+			b.Errorf("files: %s", f)
+		}
+		b.goTo("08:02") // six hours after it was last used
+		if f := b.files(r); strings.Contains(f, "runs") || b.must(r).Open {
+			b.Errorf("files: %s", f)
+		}
+
+		// It can be deleted all the same.
+		r = b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
+		b.goTo("08:30")
+		dir = b.must(r).Dir
+		if err := os.WriteFile(filepath.Join(b.cfg.Paths.Recordings, dir, "runs", "live.m3u8"), []byte("#EXTINF:6,\n"), 0o644); err != nil {
+			b.Fatal(err)
+		}
+		if session, err = b.viewers.Create(playback.Recording{ID: r.ID, Dir: dir}, ""); err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("10:00")
+		if err := b.s.Delete(b.Context(), r.ID); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := b.viewers.File(session.Token, "index.m3u8"); err == nil || b.viewers.Watched(r.ID) {
+			b.Error("it's watched after it was deleted")
 		}
 	})
 }

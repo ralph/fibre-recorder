@@ -35,7 +35,7 @@ func TestComplete(t *testing.T) {
 		if now := time.Since(b.start); now > 32*sec {
 			t.Errorf("ended after %v", now)
 		}
-		want := "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n" +
+		want := "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n" +
 			"#EXT-X-MAP:URI=\"001/init.mp4\"\n#EXT-X-PROGRAM-DATE-TIME:" + b.start.UTC().Format("2006-01-02T15:04:05.000Z") + "\n"
 		for i := range 5 {
 			want += fmt.Sprintf("#EXTINF:6.000000,\n001/seg-%05d.m4s\n", i)

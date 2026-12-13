@@ -10,7 +10,7 @@ import (
 )
 
 // Caller is who made a request: the admin token, or a paired device.
-// Playback sessions (F9) remember it, so revoking a device ends them.
+// Playback sessions remember it, so revoking a device ends them.
 type Caller struct {
 	Admin    bool
 	DeviceID string
