@@ -22,8 +22,6 @@ jobs:
     permissions:
       contents: write # the GitHub release
       packages: write # ghcr.io
-    env:
-      IMAGE: ghcr.io/${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +44,7 @@ jobs:
             echo "::notice::a prerelease without$missing"
           fi
           {
+            echo "IMAGE=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr "[:upper:]" "[:lower:]")"
             echo "STABLE=$stable"
             echo "VERSION=${GITHUB_REF_NAME#v}"
             echo "DOCKERHUB=$([ -n "$DOCKERHUB_TOKEN" ] && echo true || echo false)"
@@ -111,6 +110,7 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }} # the commit may also have a prerelease's
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
           MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
           MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}

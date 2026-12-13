@@ -9,6 +9,8 @@ git push origin v0.1.0
 
 A **prerelease** (`v0.1.0-rc.1`) needs none of the secrets below. Without them its image is only on GHCR and the Mac binary isn't signed. It never becomes `latest`, and the Homebrew formula stays as it is. While the repository is private, so are the release and the image: use `docker login ghcr.io` with a token that has `read:packages`.
 
+Versions only go up: every stable release becomes `latest` and the Homebrew formula, also a fix for an older version.
+
 A run that failed can be repeated ("Re-run failed jobs"). It replaces what it has already uploaded.
 
 ## Once, before the first release

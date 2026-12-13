@@ -85,10 +85,10 @@ func Serve(ctx context.Context, o Options) error {
 	}
 
 	// Two servers would record the same into the same files.
-	if err := folder("data", cfg.Paths.Data, 0o700); err != nil {
+	if err := folder("data", cfg.Paths.Data, 0o700, log); err != nil {
 		return err
 	}
-	if err := folder("recordings", cfg.Paths.Recordings, 0o755); err != nil {
+	if err := folder("recordings", cfg.Paths.Recordings, 0o755, log); err != nil {
 		return err
 	}
 	unlock, err := fsutil.Lock(filepath.Join(cfg.Paths.Data, "server.lock"))
@@ -242,18 +242,22 @@ func Serve(ctx context.Context, o Options) error {
 }
 
 // folder makes a folder if needed and tries to write there. Otherwise only
-// the first recording would show that it's the wrong user's.
-func folder(name, path string, mode fs.FileMode) error {
-	err := os.MkdirAll(path, mode)
+// the first recording would show that it's the wrong user's. Other trouble,
+// like a full disk, doesn't stop the server: recordings can still be deleted.
+func folder(name, path string, mode fs.FileMode, log *slog.Logger) error {
+	if err := os.MkdirAll(path, mode); err != nil {
+		return fmt.Errorf("%s folder: %w", name, hint(err))
+	}
+	f, err := os.CreateTemp(path, ".write-test.*.tmp")
 	if err == nil {
-		var f *os.File
-		if f, err = os.CreateTemp(path, ".write-test.*.tmp"); err == nil {
-			f.Close()
-			err = os.Remove(f.Name())
-		}
+		f.Close()
+		err = os.Remove(f.Name())
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("%s folder: %w", name, hint(err))
 	}
 	if err != nil {
-		return fmt.Errorf("%s folder: %w", name, hint(err))
+		log.Warn("nothing can be written to the "+name+" folder", "err", err)
 	}
 	return nil
 }

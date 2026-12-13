@@ -3,7 +3,7 @@
 # Guide: https://github.com/OWNER/fibre-recorder/blob/main/docs/guide/docker.md
 services:
   fibre-recorder:
-    image: ghcr.io/OWNER/fibre-recorder:latest   # also on Docker Hub: OWNER/fibre-recorder
+    image: ghcr.io/OWNER/fibre-recorder:latest   # or a version, like :1.2.3
     container_name: fibre-recorder
     restart: unless-stopped
     init: true

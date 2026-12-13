@@ -1,6 +1,7 @@
 package app
 
 import (
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -55,7 +56,8 @@ func TestFolder(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a", "b")
-	if err := folder("data", path, 0o700); err != nil {
+	log := slog.New(slog.DiscardHandler)
+	if err := folder("data", path, 0o700, log); err != nil {
 		t.Fatal(err)
 	}
 	if left, err := os.ReadDir(path); err != nil || len(left) > 0 {
@@ -65,7 +67,7 @@ func TestFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{path, filepath.Join(path, "new")} {
-		if err := folder("data", p, 0o700); err == nil || !strings.Contains(err.Error(), "user:") || !strings.Contains(err.Error(), p) {
+		if err := folder("data", p, 0o700, log); err == nil || !strings.Contains(err.Error(), "user:") || !strings.Contains(err.Error(), p) {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
