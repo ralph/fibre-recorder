@@ -22,7 +22,7 @@ func TestMediaCodecs(t *testing.T) {
 		t.Run(c.want, func(t *testing.T) {
 			t.Parallel()
 			ts := Media{Video: c.video, Audio: c.audio, Length: 2 * time.Second}.TS(t)
-			got := strings.Join(strings.Fields(FFprobe(t, ts, "-show_entries", "stream=codec_name", "-of", "csv=p=0")), " ")
+			got := strings.Join(strings.Fields(FFprobe(t, ts, "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1")), " ")
 			// ffprobe lists the streams once per programme and once overall.
 			if !strings.HasPrefix(got, c.want) || len(ts)%mediatime.PacketSize != 0 {
 				t.Errorf("%q, %d bytes", got, len(ts))

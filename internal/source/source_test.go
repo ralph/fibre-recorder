@@ -851,10 +851,10 @@ func TestHandedOverChunksAreReleased(t *testing.T) {
 		if h.since.data != nil {
 			t.Error("the run's first video segment is kept")
 		}
-		for _, c := range h.ready[:cap(h.ready)] {
-			if c.Track == Main && c.Data != nil {
-				t.Error("a video segment is kept")
-			}
+		ready := []Chunk{{Data: []byte("segment")}}
+		h.ready = ready
+		if c, err := h.next(t.Context()); c.Data == nil || err != nil || ready[0].Data != nil {
+			t.Errorf("a segment is kept, or not handed over: %v, %v", c, err)
 		}
 	})
 }
