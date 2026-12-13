@@ -59,15 +59,22 @@ var (
 	sixTo4 = netip.MustParsePrefix("2002::/16")
 )
 
-func classify(ip netip.Addr) (class, string) {
-	ip = ip.Unmap()
+// effective is the address that decides: unmapped, without a zone (a prefix
+// never contains a zoned address), and for NAT64 and 6to4 the IPv4 inside.
+func effective(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap().WithZone("")
 	b := ip.As16()
 	switch {
 	case ip.Is6() && nat64.Contains(ip):
-		return classify(netip.AddrFrom4([4]byte(b[12:16])))
+		return netip.AddrFrom4([4]byte(b[12:16]))
 	case ip.Is6() && sixTo4.Contains(ip):
-		return classify(netip.AddrFrom4([4]byte(b[2:6])))
+		return netip.AddrFrom4([4]byte(b[2:6]))
 	}
+	return ip
+}
+
+func classify(ip netip.Addr) (class, string) {
+	ip = effective(ip)
 	if netaddr.IsPrivate(ip) { // overlaps none of the blocked ranges
 		return private, ""
 	}
@@ -76,7 +83,7 @@ func classify(ip netip.Addr) (class, string) {
 			return r.class, r.why
 		}
 	}
-	panic("unreachable: the rules end with 0.0.0.0/0 and ::/0")
+	return blocked, "not an IP address" // the rules cover every valid address
 }
 
 // BlockedError is a refused destination. It names the address and the
@@ -93,14 +100,14 @@ func (e *BlockedError) Error() string {
 // check decides whether ip may be connected to. own holds the recorder's
 // own addresses, unmapped.
 func check(ip netip.Addr, allowPrivate bool, own []netip.Addr) error {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	c, why := classify(ip)
 	switch {
 	case c == blocked:
 		return &BlockedError{ip, why}
 	case c == private && !allowPrivate:
 		return &BlockedError{ip, "private address, and sources.allow_private is off"}
-	case slices.Contains(own, ip):
+	case slices.Contains(own, ip) || slices.Contains(own, effective(ip)):
 		return &BlockedError{ip, "one of the recorder's own addresses"}
 	}
 	return nil

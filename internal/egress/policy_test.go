@@ -19,7 +19,7 @@ func TestClassify(t *testing.T) {
 		"224.0.0.251": blocked, "ff02::fb": blocked, "255.255.255.255": blocked, "240.0.0.1": blocked,
 		"198.18.0.1": blocked, "192.0.0.170": blocked, "2001::1": blocked, "fec0::1": blocked, "100::1": blocked,
 		"::127.0.0.1": blocked, "64:ff9b::7f00:1": blocked, "64:ff9b::a9fe:a9fe": blocked, "2002:7f00:1::1": blocked,
-		"64:ff9b::c0a8:10a": private,
+		"64:ff9b::c0a8:10a": private, "fe80::1%eth0": blocked, "fd12::5%eth0": private,
 	}
 	for in, want := range cases {
 		if got, _ := classify(netip.MustParseAddr(in)); got != want {
@@ -44,6 +44,8 @@ func TestCheck(t *testing.T) {
 		{"::ffff:192.168.1.20", true, false}, // own, mapped
 		{"2001:db8::20", true, false},        // own, public
 		{"127.0.0.1", true, false},
+		{"64:ff9b::c0a8:114", true, false}, // own, through NAT64
+		{"2002:c0a8:114::1", true, false},  // own, through 6to4
 	}
 	for _, c := range cases {
 		err := check(netip.MustParseAddr(c.ip), c.allowPrivate, own)
@@ -51,5 +53,11 @@ func TestCheck(t *testing.T) {
 		if (err == nil) != c.ok || (err != nil && !errors.As(err, &be)) {
 			t.Errorf("check(%s, allowPrivate=%v) = %v, want ok=%v", c.ip, c.allowPrivate, err, c.ok)
 		}
+	}
+}
+
+func TestClassifyNeverPanics(t *testing.T) {
+	if c, _ := classify(netip.Addr{}); c != blocked {
+		t.Errorf("zero address: %d, want blocked", c)
 	}
 }

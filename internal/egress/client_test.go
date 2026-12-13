@@ -163,7 +163,7 @@ func TestBlockedDestinations(t *testing.T) {
 		_, err := read(t, c, "http://"+name+".example.invalid/", 100)
 		wantBlocked(t, err, name)
 	}
-	for _, u := range []string{"http://127.0.0.1:8080/", "http://[::1]/", "http://169.254.169.254/latest/meta-data/"} {
+	for _, u := range []string{"http://127.0.0.1:8080/", "http://[::1]/", "http://169.254.169.254/latest/meta-data/", "http://[fe80::1%25eth0]:8001/list.m3u"} {
 		_, err := read(t, c, u, 100)
 		wantBlocked(t, err, u)
 	}

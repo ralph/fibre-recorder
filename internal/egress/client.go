@@ -126,7 +126,7 @@ func (c *Client) dial(ctx context.Context, network, addr string) (net.Conn, erro
 	var allowed []netip.AddrPort
 	var refused error
 	for _, ip := range ips {
-		ip = ip.Unmap()
+		ip = ip.Unmap().WithZone("") // a zoned address would only be link-local: blocked anyway
 		if err := check(ip, allowPrivate, own); err != nil {
 			refused = cmp.Or(refused, err)
 			continue
