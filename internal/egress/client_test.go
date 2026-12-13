@@ -183,6 +183,104 @@ func TestAllowPrivateIsLive(t *testing.T) {
 	if _, err := read(t, c, "http://tvheadend.example.invalid/", 100); err != nil {
 		t.Errorf("private with allow_private on: %v", err)
 	}
+	// The connection from the last fetch is idle in the pool now: switching
+	// the setting off must not reuse it.
+	w.private.Store(false)
+	_, err = read(t, c, "http://tvheadend.example.invalid/", 100)
+	wantBlocked(t, err, "private after switching allow_private off")
+}
+
+func TestRedirectDropsCredentials(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]http.Header{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/start", func(rw http.ResponseWriter, r *http.Request) {
+		http.Redirect(rw, r, r.URL.Query().Get("to"), http.StatusFound)
+	})
+	mux.HandleFunc("/end", func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.Host] = r.Header.Clone()
+		mu.Unlock()
+	})
+	w := newWorld(t, mux)
+	w.name("iptv.example.invalid", "203.0.113.10")
+	w.name("cdn.iptv.example.invalid", "203.0.113.20")
+	c := w.client()
+	// A subdomain: Go would keep Authorization there by itself.
+	for _, to := range []string{"/end", "http://cdn.iptv.example.invalid/end"} {
+		resp, err := c.Fetch(t.Context(), Request{
+			URL:    "http://iptv.example.invalid/start?token=s3cr3t&to=" + to,
+			Limit:  100,
+			Header: http.Header{"Authorization": {"Bearer s3cr3t"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	for host, h := range seen {
+		if h.Get("Referer") != "" {
+			t.Errorf("%s got Referer %q", host, h.Get("Referer"))
+		}
+	}
+	if seen["iptv.example.invalid"].Get("Authorization") == "" {
+		t.Error("same host lost Authorization")
+	}
+	if a := seen["cdn.iptv.example.invalid"].Get("Authorization"); a != "" {
+		t.Errorf("other host got Authorization %q", a)
+	}
+}
+
+func TestSlowSetupIsBounded(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	stall := func(status int) http.HandlerFunc {
+		return func(rw http.ResponseWriter, r *http.Request) {
+			if status == http.StatusFound {
+				rw.Header().Set("Location", "/elsewhere")
+			}
+			rw.WriteHeader(status)
+			rw.(http.Flusher).Flush()
+			select { // headers sent, body held open
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/unavailable", stall(http.StatusServiceUnavailable))
+	mux.Handle("/redirect", stall(http.StatusFound))
+	w := newWorld(t, mux)
+	w.name("iptv.example.invalid", "203.0.113.10")
+	c := w.client()
+	c.setupTimeout = 500 * time.Millisecond
+	for _, path := range []string{"/unavailable", "/redirect"} {
+		// The stream's own context has no deadline in real use; this one only
+		// keeps a broken build from hanging the test.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		start := time.Now()
+		resp, err := c.Fetch(ctx, Request{URL: "http://iptv.example.invalid" + path, Limit: NoLimit})
+		cancel()
+		if err == nil {
+			resp.Body.Close()
+			t.Errorf("%s: no error", path)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("%s took %v", path, d)
+		}
+	}
+}
+
+func TestUnexpectedEncodingRefused(t *testing.T) {
+	w := newWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Encoding", "gzip") // not asked for: the request has a Range
+		io.WriteString(rw, "not really gzip")
+	}))
+	w.name("iptv.example.invalid", "203.0.113.10")
+	_, err := w.client().Fetch(t.Context(), Request{URL: "http://iptv.example.invalid/seg.ts", Limit: 100, Header: http.Header{"Range": {"bytes=0-9"}}})
+	if err == nil || !strings.Contains(err.Error(), "unexpected content encoding") {
+		t.Errorf("%v, want an encoding error", err)
+	}
 }
 
 func TestOwnAddressBlocked(t *testing.T) {
@@ -342,11 +440,15 @@ func TestStatusError(t *testing.T) {
 func TestErrorsNeverQuoteTheURL(t *testing.T) {
 	const secret = "s3cr3tpw"
 	w := newWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/redirect" {
+		switch r.URL.Path {
+		case "/redirect":
 			http.Redirect(rw, r, "http://169.254.169.254/?password="+secret, http.StatusFound)
-			return
+		case "/bad-redirect":
+			rw.Header().Set("Location", "http://cdn.example.invalid/%zz?token="+secret)
+			rw.WriteHeader(http.StatusFound)
+		default:
+			http.Error(rw, "no", http.StatusForbidden)
 		}
-		http.Error(rw, "no", http.StatusForbidden)
 	}))
 	w.name("iptv.example.invalid", "203.0.113.10")
 	w.name("lan.example.invalid", "192.168.1.10")
@@ -355,6 +457,7 @@ func TestErrorsNeverQuoteTheURL(t *testing.T) {
 	for _, u := range []string{
 		"http://u:" + secret + "@iptv.example.invalid/get.php?username=u&password=" + secret, // 403
 		"http://iptv.example.invalid/redirect?token=" + secret,                               // blocked redirect
+		"http://iptv.example.invalid/bad-redirect",                                           // malformed Location
 		"http://lan.example.invalid/" + secret + "/list.m3u",                                 // private refused
 		"http://nowhere.example.invalid/" + secret,                                           // DNS failure
 		"http://iptv.example.invalid/%zz" + secret,                                           // unparsable

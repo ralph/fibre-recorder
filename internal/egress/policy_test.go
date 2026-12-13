@@ -19,7 +19,7 @@ func TestClassify(t *testing.T) {
 		"224.0.0.251": blocked, "ff02::fb": blocked, "255.255.255.255": blocked, "240.0.0.1": blocked,
 		"198.18.0.1": blocked, "192.0.0.170": blocked, "2001::1": blocked, "fec0::1": blocked, "100::1": blocked,
 		"::127.0.0.1": blocked, "64:ff9b::7f00:1": blocked, "64:ff9b::a9fe:a9fe": blocked, "2002:7f00:1::1": blocked,
-		"64:ff9b::c0a8:10a": private, "fe80::1%eth0": blocked, "fd12::5%eth0": private,
+		"64:ff9b::c0a8:10a": private, "fe80::1%eth0": blocked, "fd00:ec2::254": blocked, "100.100.100.200": blocked, "fd12::5%eth0": private,
 	}
 	for in, want := range cases {
 		if got, _ := classify(netip.MustParseAddr(in)); got != want {

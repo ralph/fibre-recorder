@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"fibre-recorder/internal/logging"
@@ -35,6 +36,7 @@ const (
 	headerTimeout   = 20 * time.Second
 	idleConnTimeout = 90 * time.Second
 	maxRedirects    = 5
+	setupTimeout    = 30 * time.Second // from Fetch to the final response's headers, redirects included
 )
 
 // Options configure a Client. Lookup, Dial and OwnAddrs are test seams.
@@ -55,8 +57,9 @@ type Options struct {
 // Client fetches playlists, guides, segments and streams. Make one per
 // process: it holds the connection pool.
 type Client struct {
-	opts Options
-	http *http.Client
+	opts         Options
+	http         *http.Client
+	setupTimeout time.Duration // setupTimeout; tests shorten it
 }
 
 // New returns a Client.
@@ -78,21 +81,36 @@ func New(o Options) *Client {
 	if o.OwnAddrs == nil {
 		o.OwnAddrs = interfaceAddrs
 	}
-	c := &Client{opts: o}
-	c.http = &http.Client{
-		// The transport speaks http and https only, also for redirects.
-		Transport: &http.Transport{
-			Proxy:                 nil, // a proxy would connect for us, past the policy
-			DialContext:           c.dial,
+	c := &Client{opts: o, setupTimeout: setupTimeout}
+	newTransport := func(allowPrivate bool) *http.Transport {
+		// Speaks http and https only, also for redirects.
+		return &http.Transport{
+			Proxy: nil, // a proxy would connect for us, past the policy
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return c.dial(ctx, network, addr, allowPrivate)
+			},
 			TLSHandshakeTimeout:   tlsTimeout,
 			ResponseHeaderTimeout: headerTimeout,
 			IdleConnTimeout:       idleConnTimeout,
 			MaxIdleConnsPerHost:   4,
 			ForceAttemptHTTP2:     true,
+		}
+	}
+	c.http = &http.Client{
+		Transport: &pools{
+			allowPrivate: o.AllowPrivate,
+			private:      newTransport(true),
+			public:       newTransport(false),
 		},
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > maxRedirects {
 				return fmt.Errorf("more than %d redirects", maxRedirects)
+			}
+			// The previous URL may carry a token: the next host doesn't get it.
+			req.Header.Del("Referer")
+			if prev := via[len(via)-1].URL; req.URL.Scheme != prev.Scheme || req.URL.Host != prev.Host {
+				req.Header.Del("Authorization")
+				req.Header.Del("Cookie")
 			}
 			return nil
 		},
@@ -100,10 +118,29 @@ func New(o Options) *Client {
 	return c
 }
 
+// pools keeps connections made with private addresses allowed apart from
+// public-only ones and picks per request, redirect hops included: switching
+// sources.allow_private off never reuses a connection to a LAN address.
+type pools struct {
+	allowPrivate    func() bool
+	private, public *http.Transport
+}
+
+func (p *pools) RoundTrip(req *http.Request) (*http.Response, error) {
+	if p.allowPrivate() {
+		return p.private.RoundTrip(req)
+	}
+	return p.public.RoundTrip(req)
+}
+
 // dial resolves addr's host and connects to an address the policy allows.
 // It runs for every new connection, redirects included, so a name that
 // resolves differently later (DNS rebinding) is checked again.
-func (c *Client) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+func (c *Client) dial(ctx context.Context, network, addr string, allowPrivate bool) (net.Conn, error) {
+	// The transport may keep dialing after the request gave up: bound the
+	// lookup and the whole race too.
+	ctx, cancel := context.WithTimeout(ctx, c.setupTimeout)
+	defer cancel()
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -122,7 +159,6 @@ func (c *Client) dial(ctx context.Context, network, addr string) (net.Conn, erro
 	if err != nil {
 		return nil, fmt.Errorf("list own addresses: %w", err)
 	}
-	allowPrivate := c.opts.AllowPrivate()
 	var allowed []netip.AddrPort
 	var refused error
 	for _, ip := range ips {
@@ -282,6 +318,17 @@ func (c *Client) Fetch(ctx context.Context, req Request) (*Response, error) {
 		panic("egress: Request.Limit is zero; use a Max* size, or NoLimit for a stream")
 	}
 	redacted := logging.RedactURL(req.URL)
+	// Until the final response's headers arrive (lookups, dials, redirects
+	// and the bodies Go drains from them), setupTimeout applies even to a
+	// stream, whose own context has no deadline. Closing the body ends ctx.
+	ctx, cancel := context.WithCancel(ctx)
+	setup := time.AfterFunc(c.setupTimeout, cancel)
+	ok := false
+	defer func() {
+		if !ok {
+			cancel()
+		}
+	}()
 	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
 	if err != nil {
 		return nil, wrap(redacted, err)
@@ -295,10 +342,19 @@ func (c *Client) Fetch(ctx context.Context, req Request) (*Response, error) {
 	if err != nil {
 		return nil, wrap(redacted, err)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // lets the connection be reused
+	if !setup.Stop() {
 		resp.Body.Close()
+		return nil, wrap(redacted, context.DeadlineExceeded)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		resp.Body.Close() // not drained: a server could hold it open
 		return nil, wrap(redacted, &StatusError{resp.StatusCode})
+	}
+	// The transport decodes gzip it asked for. Anything else still encoded
+	// (e.g. gzip sent to a Range request) would dodge the size cap's meaning.
+	if enc := resp.Header.Get("Content-Encoding"); !resp.Uncompressed && enc != "" && enc != "identity" {
+		resp.Body.Close()
+		return nil, wrap(redacted, fmt.Errorf("unexpected content encoding %q", enc))
 	}
 	var body io.Reader = resp.Body
 	if req.Limit != NoLimit {
@@ -308,8 +364,9 @@ func (c *Client) Fetch(ctx context.Context, req Request) (*Response, error) {
 		}
 		body = LimitReader(body, req.Limit)
 	}
+	ok = true
 	return &Response{
-		Body:   &redactingBody{body, resp.Body, redacted},
+		Body:   &redactingBody{body, closer{resp.Body, cancel}, redacted},
 		URL:    resp.Request.URL,
 		Status: resp.StatusCode,
 		Header: resp.Header,
@@ -323,7 +380,23 @@ func wrap(redacted string, err error) error {
 	for errors.As(err, &ue) {
 		err = ue.Err
 	}
+	// Go quotes a malformed Location header whole, and it may carry a token.
+	if strings.Contains(err.Error(), "failed to parse Location header") {
+		err = errors.New("the server sent a malformed redirect")
+	}
 	return &Error{redacted, err}
+}
+
+// closer closes the body, then ends the fetch's context.
+type closer struct {
+	body   io.Closer
+	cancel context.CancelFunc
+}
+
+func (c closer) Close() error {
+	err := c.body.Close()
+	c.cancel()
+	return err
 }
 
 type redactingBody struct {

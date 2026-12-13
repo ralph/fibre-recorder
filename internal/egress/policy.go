@@ -73,8 +73,18 @@ func effective(ip netip.Addr) netip.Addr {
 	return ip
 }
 
+// metadata are cloud metadata endpoints inside ranges that are otherwise
+// private (the link-local ones, 169.254.169.254 and fe80::, are blocked anyway).
+var metadata = []netip.Addr{
+	netip.MustParseAddr("fd00:ec2::254"),   // AWS, IPv6
+	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
+}
+
 func classify(ip netip.Addr) (class, string) {
 	ip = effective(ip)
+	if slices.Contains(metadata, ip) {
+		return blocked, "cloud metadata"
+	}
 	if netaddr.IsPrivate(ip) { // overlaps none of the blocked ranges
 		return private, ""
 	}
