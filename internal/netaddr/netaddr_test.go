@@ -17,3 +17,14 @@ func TestIsPrivate(t *testing.T) {
 		}
 	}
 }
+
+func TestIsPublic(t *testing.T) {
+	for in, want := range map[string]bool{
+		"203.0.113.10": true, "2001:db8::1": true,
+		"192.168.1.10": false, "100.64.0.1": false, "fd12::5": false, "127.0.0.1": false, "::1": false, "169.254.1.2": false, "fe80::1": false,
+	} {
+		if got := IsPublic(netip.MustParseAddr(in)); got != want {
+			t.Errorf("IsPublic(%s) = %v, want %v", in, got, want)
+		}
+	}
+}

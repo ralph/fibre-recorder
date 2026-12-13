@@ -146,8 +146,13 @@ func TestAdminTokenPath(t *testing.T) {
 
 func TestDisplayName(t *testing.T) {
 	cfg := Defaults("linux", "")
-	if h, _ := os.Hostname(); h != "" && cfg.DisplayName() != h {
-		t.Errorf("empty name: %q, want the host name %q", cfg.DisplayName(), h)
+	if h, _ := os.Hostname(); cfg.DisplayName() != hostLabel(h) {
+		t.Errorf("no name: %q on the host %q", cfg.DisplayName(), h)
+	}
+	for h, want := range map[string]string{"nas": "nas", "Mac-mini.local": "Mac-mini", "nas.lan.example": "nas", "": "Fibre Recorder", ".": "Fibre Recorder"} {
+		if got := hostLabel(h); got != want {
+			t.Errorf("host %q: %q, want %q", h, got, want)
+		}
 	}
 	cfg.Name = "Recorder 2"
 	if cfg.DisplayName() != "Recorder 2" {

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"fibre-recorder/internal/weburl"
@@ -69,12 +70,19 @@ func (c Config) AdminTokenPath() string {
 }
 
 // DisplayName is the name clients show (in /info and Bonjour): name, else
-// the host name, else "Fibre Recorder".
+// the host name without its domain, else "Fibre Recorder".
 func (c Config) DisplayName() string {
 	if c.Name != "" {
 		return c.Name
 	}
-	if h, err := os.Hostname(); err == nil && h != "" {
+	h, _ := os.Hostname()
+	return hostLabel(h)
+}
+
+// hostLabel is a host name without its domain: macOS adds .local, some
+// networks their own.
+func hostLabel(h string) string {
+	if h, _, _ = strings.Cut(h, "."); h != "" {
 		return h
 	}
 	return "Fibre Recorder"

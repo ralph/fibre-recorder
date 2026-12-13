@@ -24,6 +24,7 @@ import (
 	"fibre-recorder/internal/buildinfo"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/discovery"
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/ffmpeg"
 	"fibre-recorder/internal/finalize"
@@ -200,6 +201,19 @@ func Serve(ctx context.Context, o Options) error {
 			errc <- srv.Serve(ln)
 		}
 	}()
+	// On the internet the server is reached by its public name only, for which
+	// its certificate or its proxy is made (decision 31).
+	if cfg.Exposure == "lan" {
+		s := discovery.Service{
+			ID:     serverID,
+			Name:   func() string { return current.Load().DisplayName() },
+			Listen: ln.Addr().(*net.TCPAddr).AddrPort(),
+			TLS:    cfg.TLS.CertFile != "",
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); discovery.Run(ctx, s, clock.Real{}, log) }()
+		defer func() { cancel(); <-done }()
+	}
 	log.Info("listening", "addr", ln.Addr().String(), "version", buildinfo.Version, "exposure", cfg.Exposure)
 	if o.Ready != nil {
 		o.Ready(ln.Addr().String())
