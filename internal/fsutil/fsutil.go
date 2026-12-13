@@ -31,6 +31,23 @@ func ReplaceDurably(path string, data []byte, mode os.FileMode) error {
 	return write(path, data, mode, true, os.Rename)
 }
 
+// MoveDurably moves a finished file to another place in the same file system
+// once it's on the disk.
+func MoveDurably(from, to string, mode os.FileMode) error {
+	f, err := os.OpenFile(from, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(f.Chmod(mode), f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	syncFolder(filepath.Dir(to))
+	return nil
+}
+
 // write writes a temporary file and has place move it to path.
 func write(path string, data []byte, mode os.FileMode, sync bool, place func(from, to string) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
@@ -50,12 +67,16 @@ func write(path string, data []byte, mode os.FileMode, sync bool, place func(fro
 		return err
 	}
 	if sync {
-		// The new name has to get to the disk, too. Not every file system
-		// can do that for a folder, and the file is there either way.
-		if d, err := os.Open(filepath.Dir(path)); err == nil {
-			d.Sync()
-			d.Close()
-		}
+		syncFolder(filepath.Dir(path))
 	}
 	return nil
+}
+
+// syncFolder brings new names to the disk. Not every file system can do that
+// for a folder, and the files are there either way.
+func syncFolder(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
 }

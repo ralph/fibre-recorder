@@ -6,6 +6,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,42 +14,6 @@ import (
 	"fibre-recorder/internal/mp4"
 	"fibre-recorder/internal/testutil/streams"
 )
-
-// recordTo records media to a new run in dir and returns its files
-// as a folder next to it sees them.
-func recordTo(t *testing.T, tools *Tools, dir, name string, m streams.Media) (out Run, tracks []Track) {
-	t.Helper()
-	run := filepath.Join(dir, name)
-	if err := os.Mkdir(run, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	ts := m.TS(t)
-	found, err := tools.Probe(TS, ts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tracks, _, err = Tracks([][]Stream{found}, nil); err != nil {
-		t.Fatal(err)
-	}
-	p, err := tools.Start(run, []Format{TS}, tracks)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.Write(0, ts); err != nil {
-		t.Fatal(err)
-	}
-	p.Finish()
-	<-p.Done()
-	segments, err := p.Segments()
-	if err != nil || p.Err() != nil {
-		t.Fatal(err, p.Err())
-	}
-	out.Init = "../" + name + "/" + InitFile
-	for _, s := range segments {
-		out.Segments = append(out.Segments, Segment{"../" + name + "/" + s.Name, s.Duration})
-	}
-	return out, tracks
-}
 
 func TestJoin(t *testing.T) {
 	tools := tools(t)
@@ -63,24 +28,21 @@ func TestJoin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir := filepath.Join(t.TempDir(), "Das Erste - 'Wer weiß?' 100%d")
-			if err := os.MkdirAll(filepath.Join(dir, "work"), 0o755); err != nil {
-				t.Fatal(err)
+			for _, d := range []string{"work", "001", "002"} {
+				if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
 			m.Length = 13 * time.Second
-			a, tracks := recordTo(t, tools, dir, "001", m)
+			a, tracks := recordTo(t, tools, filepath.Join(dir, "001"), []Format{TS}, m.TS(t))
 			m.Length = 7 * time.Second
-			b, _ := recordTo(t, tools, dir, "002", m)
+			b, _ := recordTo(t, tools, filepath.Join(dir, "002"), []Format{TS}, m.TS(t))
+			runs := []Run{{"../001", a}, {"../002", b}}
 			out := filepath.Join(dir, "work", "out.mp4")
 			video := tracks[0].Type == "video"
-			if err := tools.Join(t.Context(), filepath.Join(dir, "work"), []Run{a, b}, video, "out.mp4"); err != nil {
+			if err := tools.Join(t.Context(), filepath.Join(dir, "work"), runs, video, "out.mp4"); err != nil {
 				t.Fatal(err)
 			}
-			got, err := tools.ProbeFile(t.Context(), out)
-			if err != nil || len(got) != len(tracks) {
-				t.Fatalf("%d tracks, %v", len(got), err)
-			}
-			// Each fragment can be
-			// decoded after the init section.
 			data, err := os.ReadFile(out)
 			if err != nil {
 				t.Fatal(err)
@@ -89,10 +51,16 @@ func TestJoin(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The init section is enough to know the tracks, and to decode
+			// any fragment.
+			got := probe(t, tools, MP4, data[:l.Init])
+			if !slices.EqualFunc(got, tracks, func(s Stream, t Track) bool { return s.Type == t.Type && s.Codec == t.Output().Codec }) {
+				t.Errorf("tracks %+v", got)
+			}
 			samples := int64(0)
-			for _, r := range []Run{a, b} {
+			for _, r := range runs {
 				for _, s := range r.Segments {
-					b, err := os.ReadFile(filepath.Join(dir, "work", s.Name))
+					b, err := os.ReadFile(filepath.Join(dir, "work", r.Dir, s.Name))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -142,15 +110,15 @@ func TestJoin(t *testing.T) {
 func TestJoinFails(t *testing.T) {
 	tools := tools(t)
 	dir := t.TempDir()
-	if err := tools.Join(t.Context(), dir, []Run{{"none/init.mp4", []Segment{{"none/seg.m4s", time.Second}}}}, true, "out.mp4"); err == nil || !strings.HasPrefix(err.Error(), "ffmpeg: exit status") {
+	if err := tools.Join(t.Context(), dir, []Run{{"none", []Segment{{"seg.m4s", time.Second}}}}, true, "out.mp4"); err == nil || !strings.HasPrefix(err.Error(), "ffmpeg: exit status") {
 		t.Errorf("missing files: %v", err)
 	}
-	if err := tools.Join(t.Context(), dir, []Run{{"init.mp4", []Segment{{"50%.m4s", time.Second}}}}, true, "out.mp4"); err == nil {
+	if err := tools.Join(t.Context(), dir, []Run{{"..", []Segment{{"50%.m4s", time.Second}}}}, true, "out.mp4"); err == nil {
 		t.Error("a name that needs escaping was accepted")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := tools.ProbeFile(ctx, "x"); err == nil || !strings.Contains(err.Error(), "canceled") {
+	if err := tools.Thumbnail(ctx, "x", 0, "y"); err == nil || !strings.Contains(err.Error(), "canceled") {
 		t.Errorf("cancelled: %v", err)
 	}
 }

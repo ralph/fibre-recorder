@@ -213,14 +213,11 @@ func (r *run) describe(runner Runner) ([]Track, error) {
 	}
 	out := make([]Track, len(r.tracks))
 	for i, from := range r.tracks {
-		s := from.Stream
+		s := from.Output()
 		if err == nil {
 			s = streams[i]
 		} else {
 			s.Config = "unknown in run " + runName(r.Number)
-			if from.Convert {
-				s.Codec = "aac"
-			}
 		}
 		out[i] = Track{
 			Format: Format{

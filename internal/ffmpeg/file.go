@@ -30,10 +30,11 @@ func (t *Tools) run(ctx context.Context, path, dir string, stdin io.Reader, args
 	return out, nil
 }
 
-// Run is the media of a run. The names of its files are relative to the
-// folder Join works in.
+// Run is the media of a run.
 type Run struct {
-	Init     string
+	// Dir is the folder of the init section and the segments, relative to
+	// the one Join works in.
+	Dir      string
 	Segments []Segment
 }
 
@@ -71,13 +72,13 @@ func playlist(r Run) ([]byte, error) {
 	target := 1
 	for _, s := range r.Segments {
 		target = max(target, int(s.Duration.Seconds()+1))
-		if strings.ContainsAny(s.Name+r.Init, "\r\n\"#?%:") {
-			return nil, fmt.Errorf("the file names %q and %q don't work in a playlist", r.Init, s.Name)
+		if strings.ContainsAny(r.Dir+s.Name, "\r\n\"#?%:") {
+			return nil, fmt.Errorf("%q in %q doesn't work in a playlist", s.Name, r.Dir)
 		}
 	}
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"%s\"\n", target, r.Init)
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"%s/%s\"\n", target, r.Dir, InitFile)
 	for _, s := range r.Segments {
-		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s\n", s.Duration.Seconds(), s.Name)
+		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s/%s\n", s.Duration.Seconds(), r.Dir, s.Name)
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return []byte(b.String()), nil
@@ -99,24 +100,15 @@ func joinArgs(list string, video bool, out string) []string {
 	return append(a, "-movflags", flags, "-f", "mp4", out)
 }
 
-// ProbeFile describes the streams of a local file.
-func (t *Tools) ProbeFile(ctx context.Context, path string) ([]Stream, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	out, err := t.run(ctx, t.ffprobe, "", nil, "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file",
-		"-show_data_hash", "sha256", "-show_streams", "-of", "json", "-i", "file:"+path)
-	if err != nil {
-		return nil, err
-	}
-	return parseProbe(out)
-}
-
-// Thumbnail writes the picture at a time of a local video as a JPEG file,
-// 640 pixels wide.
+// Thumbnail writes a picture of a file made by Join as a JPEG file, 640
+// pixels wide: the keyframe at or before a time.
 func (t *Tools) Thumbnail(ctx context.Context, video string, at time.Duration, out string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	_, err := t.run(ctx, t.ffmpeg, "", nil, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-protocol_whitelist", "file",
+		// With its index at the end, ffmpeg doesn't have to look for each
+		// fragment first, which are thousands.
+		"-use_mfra_for", "pts", "-noaccurate_seek",
 		"-ss", strconv.FormatFloat(at.Seconds(), 'f', 3, 64), "-i", "file:"+video, "-map", "0:v:0", "-frames:v", "1",
 		// Old SD channels don't have square pixels.
 		"-vf", "yadif=deint=interlaced,scale=640:'2*trunc(320/dar)',setsar=1", "-q:v", "4", "-f", "image2", "-update", "1", "file:"+out)

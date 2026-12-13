@@ -73,6 +73,9 @@ type Segment struct {
 	Bytes    int64   `json:"bytes"`
 }
 
+// Length is how long the segment is.
+func (s Segment) Length() time.Duration { return seconds(s.Duration) }
+
 // SameFormat reports whether two runs can be joined into one file: the same
 // tracks, set up the same way (spec §6.4).
 func SameFormat(a, b []Track) bool {
@@ -86,6 +89,14 @@ func (m *Manifest) Duration() time.Duration {
 		s += seg.Duration
 	}
 	return seconds(s)
+}
+
+// Bytes is how much space the run's segments take.
+func (m *Manifest) Bytes() (n int64) {
+	for _, s := range m.Segments {
+		n += s.Bytes
+	}
+	return n
 }
 
 func (m *Manifest) end() time.Time { return m.StartedAt.Add(m.Duration()) }

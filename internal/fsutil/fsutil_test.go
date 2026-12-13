@@ -58,3 +58,23 @@ func TestFree(t *testing.T) {
 		t.Error("no error for a missing folder")
 	}
 }
+
+func TestMoveDurably(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "from"), filepath.Join(dir, "to")
+	if err := os.WriteFile(from, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := MoveDurably(from, to, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(to); string(b) != "one" {
+		t.Errorf("content %q", b)
+	}
+	if fi, _ := os.Stat(to); fi.Mode().Perm() != 0o644 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+	if err := MoveDurably(from, to, 0o644); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("moved it twice: %v", err)
+	}
+}

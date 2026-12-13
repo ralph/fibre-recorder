@@ -24,100 +24,93 @@ type Fragment struct {
 	Start, Duration time.Duration // of the video, or the first track without one
 }
 
-// maxHeader is more than any moov or moof has: an hour of samples.
-const maxHeader = 64 << 20
+// Duration is how long the file is.
+func (l Layout) Duration() time.Duration {
+	last := l.Fragments[len(l.Fragments)-1]
+	return last.Start + last.Duration - l.Fragments[0].Start
+}
 
-// Read finds the fragments of a file. It reads only the headers, so it's
-// quick for large files, too.
+// Read finds the fragments of a file, of which there is at least one. It
+// reads only the headers.
 func Read(r io.ReaderAt, size int64) (Layout, error) {
 	var l Layout
-	var track Track
-	var length time.Duration // of the last fragment
-	var moof []byte          // the one whose mdat comes next
-	pending := int64(-1)     // where the next fragment starts, if it has begun
-	for at := int64(0); at < size; {
-		kind, head, n, err := boxAt(r, at, size)
-		if err != nil {
-			return Layout{}, err
-		}
-		switch kind {
+	var lead track
+	var moof []byte      // the one whose mdat comes next
+	pending := int64(-1) // where the next fragment starts, if it has begun
+	err := walk(r, size, func(b box) (err error) {
+		switch b.kind {
 		case "moov":
-			b, err := body(r, kind, at+head, n-head)
+			moov, err := b.body()
 			if err != nil {
-				return Layout{}, err
+				return err
 			}
-			if track, err = leading(b); err != nil {
-				return Layout{}, err
-			}
-			l.Init = at + n
+			l.Init = b.end()
+			lead, err = leading(moov)
+			return err
 		case "moof":
 			if l.Init == 0 {
-				return Layout{}, errors.New("a fragment comes before the moov box")
-			}
-			if moof, err = body(r, kind, at+head, n-head); err != nil {
-				return Layout{}, err
+				return errors.New("a fragment comes before the moov box")
 			}
 			if pending < 0 {
-				pending = at
+				pending = b.at
 			}
+			moof, err = b.body()
 			l.Samples += samples(moof)
+			return err
 		case "mdat":
 			if moof == nil {
-				return Layout{}, errors.New("the file isn't fragmented")
+				return errors.New("the file isn't fragmented")
 			}
-			start, d, ok, err := track.times(moof)
+			start, length, ok, err := lead.times(moof)
 			moof = nil
 			if err != nil {
-				return Layout{}, err
+				return err
 			}
-			end := at + n
-			last := len(l.Fragments) - 1
+			var last *Fragment
+			if n := len(l.Fragments); n > 0 {
+				last = &l.Fragments[n-1]
+			}
 			switch {
 			case ok:
-				if last >= 0 {
-					f := &l.Fragments[last]
-					if f.Duration = start - f.Start; f.Duration <= 0 {
-						return Layout{}, fmt.Errorf("the fragment at %d goes back in time", pending)
+				if last != nil {
+					if last.Duration = start - last.Start; last.Duration <= 0 {
+						return fmt.Errorf("the fragment at %d goes back in time", pending)
 					}
 				}
-				l.Fragments = append(l.Fragments, Fragment{Offset: pending, Size: end - pending, Start: start})
-				length, pending = d, -1
-			case last >= 0: // the rest of the sound
-				l.Fragments[last].Size = end - l.Fragments[last].Offset
+				l.Fragments = append(l.Fragments, Fragment{pending, b.end() - pending, start, length})
+				pending = -1
+			case last != nil: // the rest of the sound
+				last.Size = b.end() - last.Offset
 				pending = -1
 			}
 		}
-		at += n
+		return nil
+	})
+	if err != nil {
+		return Layout{}, err
 	}
 	if len(l.Fragments) == 0 {
 		return Layout{}, errors.New("there are no fragments in the file")
 	}
-	l.Fragments[len(l.Fragments)-1].Duration = length
 	return l, nil
 }
 
 // Samples counts the samples of all tracks in a segment or file.
 func Samples(r io.ReaderAt, size int64) (n int64, err error) {
-	for at := int64(0); at < size; {
-		kind, head, length, err := boxAt(r, at, size)
-		if err != nil {
-			return 0, err
+	err = walk(r, size, func(b box) error {
+		if b.kind != "moof" {
+			return nil
 		}
-		if kind == "moof" {
-			b, err := body(r, kind, at+head, length-head)
-			if err != nil {
-				return 0, err
-			}
-			n += samples(b)
-		}
-		at += length
-	}
-	return n, nil
+		moof, err := b.body()
+		n += samples(moof)
+		return err
+	})
+	return n, err
 }
 
 func samples(moof []byte) (n int64) {
-	for traf := range Children(moof, "traf") {
-		for trun := range Children(traf, "trun") {
+	for traf := range children(moof, "traf") {
+		for trun := range children(traf, "trun") {
 			if len(trun) >= 8 {
 				n += int64(binary.BigEndian.Uint32(trun[4:]))
 			}
@@ -126,56 +119,60 @@ func samples(moof []byte) (n int64) {
 	return n
 }
 
-// body reads a header box.
-func body(r io.ReaderAt, kind string, at, size int64) ([]byte, error) {
-	if size > maxHeader {
-		return nil, fmt.Errorf("the %s box at %d is too big", kind, at)
-	}
-	b := make([]byte, size)
-	_, err := r.ReadAt(b, at)
-	if err == io.EOF { // it ends where the file does
-		err = nil
-	}
-	return b, err
+// box is a box at the top level of a file.
+type box struct {
+	r              io.ReaderAt
+	kind           string
+	at, head, size int64
 }
 
-// boxAt reads the header of the box at an offset.
-func boxAt(r io.ReaderAt, at, end int64) (kind string, head, size int64, err error) {
-	var h [16]byte
-	if end-at < 8 {
-		return "", 0, 0, fmt.Errorf("there is half a box at %d", at)
+func (b box) end() int64 { return b.at + b.size }
+
+// maxBody is more than any moov or moof has: an hour of samples.
+const maxBody = 64 << 20
+
+// body reads the box, which has to be one with headers.
+func (b box) body() ([]byte, error) {
+	if b.size-b.head > maxBody {
+		return nil, fmt.Errorf("the %s box at %d is too big", b.kind, b.at)
 	}
-	if _, err := r.ReadAt(h[:8], at); err != nil {
-		return "", 0, 0, err
+	out := make([]byte, b.size-b.head)
+	if _, err := io.ReadFull(io.NewSectionReader(b.r, b.at+b.head, int64(len(out))), out); err != nil {
+		return nil, err
 	}
-	head, size = 8, int64(binary.BigEndian.Uint32(h[:]))
-	switch size {
-	case 0: // to the end
-		size = end - at
-	case 1:
-		if end-at < 16 {
-			return "", 0, 0, fmt.Errorf("there is half a box at %d", at)
+	return out, nil
+}
+
+// walk visits the boxes of a file, which must all be whole.
+func walk(r io.ReaderAt, size int64, visit func(box) error) error {
+	for at := int64(0); at < size; {
+		var h [16]byte
+		n, err := r.ReadAt(h[:min(16, size-at)], at)
+		if err != nil && err != io.EOF {
+			return err
 		}
-		if _, err := r.ReadAt(h[8:], at+8); err != nil {
-			return "", 0, 0, err
+		kind, head, length, ok := header(h[:n], size-at)
+		if !ok {
+			return fmt.Errorf("the box at %d is broken or cut short", at)
 		}
-		head, size = 16, int64(binary.BigEndian.Uint64(h[8:]))
+		b := box{r, kind, at, head, length}
+		if err := visit(b); err != nil {
+			return err
+		}
+		at = b.end()
 	}
-	if size < head || size > end-at {
-		return "", 0, 0, fmt.Errorf("the box at %d has a wrong size", at)
-	}
-	return string(h[4:8]), head, size, nil
+	return nil
 }
 
 // leading is the track whose times count: the first video, else the first
 // one.
-func leading(moov []byte) (best Track, err error) {
-	for _, t := range Tracks(moov) {
-		if best.ID == 0 || t.Video && !best.Video || t.Video == best.Video && t.ID < best.ID {
+func leading(moov []byte) (best track, err error) {
+	for _, t := range tracks(moov) {
+		if best.id == 0 || t.video && !best.video || t.video == best.video && t.id < best.id {
 			best = t
 		}
 	}
-	if best.ID == 0 {
+	if best.id == 0 {
 		return best, errors.New("there are no tracks in the file")
 	}
 	return best, nil
@@ -183,18 +180,18 @@ func leading(moov []byte) (best Track, err error) {
 
 // times reads when the track starts in the body of a moof box, and how long
 // it goes on. ok is false if the track isn't in there.
-func (t Track) times(moof []byte) (start, length time.Duration, ok bool, err error) {
-	for traf := range Children(moof, "traf") {
-		id, base, ok := BaseTime(traf)
+func (t track) times(moof []byte) (start, length time.Duration, ok bool, err error) {
+	for traf := range children(moof, "traf") {
+		id, base, ok := baseTime(traf)
 		if !ok {
 			return 0, 0, false, errors.New("a fragment doesn't say when it starts")
 		}
-		if id != t.ID {
+		if id != t.id {
 			continue
 		}
 		units, ok1 := t.length(traf)
-		start, ok2 := t.Time(base)
-		length, ok3 := t.Time(units)
+		start, ok2 := t.time(base)
+		length, ok3 := t.time(units)
 		if !ok1 || !ok2 || !ok3 {
 			return 0, 0, false, errors.New("a fragment's times make no sense")
 		}

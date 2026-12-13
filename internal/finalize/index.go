@@ -49,8 +49,3 @@ func segments(fragments []mp4.Fragment) (out []mp4.Fragment) {
 	}
 	return out
 }
-
-func duration(l mp4.Layout) time.Duration {
-	last := l.Fragments[len(l.Fragments)-1]
-	return last.Start + last.Duration - l.Fragments[0].Start
-}

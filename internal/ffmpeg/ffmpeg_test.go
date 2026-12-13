@@ -39,6 +39,25 @@ func probe(t *testing.T, tools *Tools, f Format, data []byte) []Stream {
 // record runs data through a process and returns the result in one piece.
 func record(t *testing.T, tools *Tools, formats []Format, data ...[]byte) ([]byte, []Segment, []Track) {
 	t.Helper()
+	dir := t.TempDir()
+	segments, tracks := recordTo(t, tools, dir, formats, data...)
+	out, err := os.ReadFile(filepath.Join(dir, InitFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range segments {
+		b, err := os.ReadFile(filepath.Join(dir, s.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, b...)
+	}
+	return out, segments, tracks
+}
+
+// recordTo runs data through a process that writes to dir.
+func recordTo(t *testing.T, tools *Tools, dir string, formats []Format, data ...[]byte) ([]Segment, []Track) {
+	t.Helper()
 	var inputs [][]Stream
 	for i := range data {
 		inputs = append(inputs, probe(t, tools, formats[i], data[i]))
@@ -47,7 +66,6 @@ func record(t *testing.T, tools *Tools, formats []Format, data ...[]byte) ([]byt
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
 	p, err := tools.Start(dir, formats, tracks)
 	if err != nil {
 		t.Fatal(err)
@@ -69,18 +87,7 @@ func record(t *testing.T, tools *Tools, formats []Format, data ...[]byte) ([]byt
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := os.ReadFile(filepath.Join(dir, InitFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range segments {
-		b, err := os.ReadFile(filepath.Join(dir, s.Name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, b...)
-	}
-	return out, segments, tracks
+	return segments, tracks
 }
 
 func total(s []Segment) (d time.Duration) {

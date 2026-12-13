@@ -13,6 +13,17 @@ type Track struct {
 	Convert bool // to AAC; otherwise it's copied
 }
 
+// Output is what's known about the stream that ffmpeg makes of the track
+// before it has.
+func (t Track) Output() Stream {
+	s := t.Stream
+	s.TimeBase, s.Config = "", ""
+	if t.Convert {
+		s.Codec, s.Profile, s.Level = "aac", "", 0
+	}
+	return s
+}
+
 // Skipped is a stream that a run leaves out.
 type Skipped struct {
 	Input int

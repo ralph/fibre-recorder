@@ -37,7 +37,8 @@ func First(init, data []byte) (Stamp, bool) {
 	if len(data) > 0 && data[0] == mpegts.SyncByte {
 		return firstTS(data)
 	}
-	return firstMP4(init, data)
+	at, ok := mp4.Start(init, data)
+	return Stamp{t: at}, ok
 }
 
 func firstTS(data []byte) (first Stamp, found bool) {
@@ -61,28 +62,6 @@ func firstTS(data []byte) (first Stamp, found bool) {
 		}
 		if !found {
 			first, found = s, true
-		}
-	}
-	return first, found
-}
-
-func firstMP4(init, data []byte) (first Stamp, found bool) {
-	tracks := mp4.Tracks(mp4.Find(init, "moov"))
-	for traf := range mp4.Children(mp4.Find(data, "moof"), "traf") {
-		id, base, ok := mp4.BaseTime(traf)
-		tr, known := tracks[id]
-		if !ok || !known {
-			continue
-		}
-		at, ok := tr.Time(base)
-		if !ok {
-			continue
-		}
-		if tr.Video {
-			return Stamp{t: at}, true
-		}
-		if !found {
-			first, found = Stamp{t: at}, true
 		}
 	}
 	return first, found

@@ -3,7 +3,8 @@ package mp4
 import (
 	"bytes"
 	"encoding/binary"
-	"io"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -19,15 +20,13 @@ var moov = Box("moov", Trak(1, 48_000, "soun"), Trak(2, 90_000, "vide"))
 
 func read(b []byte) (Layout, error) { return Read(bytes.NewReader(b), int64(len(b))) }
 
-func join(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
-
 func TestRead(t *testing.T) {
 	ftyp, mdat := Box("ftyp", U32(1)), Box("mdat", make([]byte, 100))
-	init := join(ftyp, moov)
+	init := slices.Concat(ftyp, moov)
 	sound := Box("moof", traf(1, 0, 10, 1024))
 	a := Box("moof", traf(2, 0, 25, 3600), traf(1, 0, 47, 1024))
 	b := Box("moof", traf(2, 90_000, 20, 3600))
-	l, err := read(join(init, sound, mdat, a, mdat, b, mdat, sound, mdat, Box("mfra")))
+	l, err := read(slices.Concat(init, sound, mdat, a, mdat, b, mdat, sound, mdat, Box("mfra")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,14 +40,14 @@ func TestRead(t *testing.T) {
 		"nothing":       nil,
 		"no fragments":  init,
 		"not a movie":   []byte("<html></html>"),
-		"no moov":       join(ftyp, a, mdat),
-		"no tracks":     join(ftyp, Box("moov"), a, mdat),
-		"a plain MP4":   join(init, mdat),
-		"cut short":     join(init, a, mdat[:50]),
-		"half a header": join(init, a, mdat, []byte{0, 0}),
-		"no progress":   join(init, a, mdat, a, mdat),
-		"no time":       join(init, Box("moof", Box("traf", Box("tfhd", U32(0, 2)))), mdat),
-		"bad trun":      join(init, Box("moof", Box("traf", Box("tfhd", U32(0, 2)), Box("tfdt", U32(0, 0)), Box("trun", U32(0x300, 1000)))), mdat),
+		"no moov":       slices.Concat(ftyp, a, mdat),
+		"no tracks":     slices.Concat(ftyp, Box("moov"), a, mdat),
+		"a plain MP4":   slices.Concat(init, mdat),
+		"cut short":     slices.Concat(init, a, mdat[:50]),
+		"half a header": slices.Concat(init, a, mdat, []byte{0, 0}),
+		"no progress":   slices.Concat(init, a, mdat, a, mdat),
+		"no time":       slices.Concat(init, Box("moof", Box("traf", Box("tfhd", U32(0, 2)))), mdat),
+		"bad trun":      slices.Concat(init, Box("moof", Box("traf", Box("tfhd", U32(0, 2)), Box("tfdt", U32(0, 0)), Box("trun", U32(0x300, 1000)))), mdat),
 	} {
 		if l, err := read(data); err == nil {
 			t.Errorf("%s: %+v", name, l)
@@ -65,7 +64,7 @@ func TestSampleDurations(t *testing.T) {
 		"trun": Box("traf", Box("tfhd", U32(0, 2)), tfdt, Box("trun", U32(0xf05, 2, 7, 7, 9000, 1, 1, 1, 27_000, 1, 1, 1))),
 	} {
 		m := Box("moov", Trak(2, 90_000, "vide"), Box("mvex", Box("trex", U32(0, 2, 1, 3600, 0, 0))))
-		l, err := read(join(m, Box("moof", c), Box("mdat")))
+		l, err := read(slices.Concat(m, Box("moof", c), Box("mdat")))
 		if err != nil || l.Fragments[0].Duration != 400*time.Millisecond {
 			t.Errorf("%s: %+v, %v", name, l, err)
 		}
@@ -81,14 +80,14 @@ func (h huge) ReadAt(b []byte, at int64) (int, error) {
 	} else if at >= n+5<<30 {
 		return bytes.NewReader(h.after).ReadAt(b, at-n-5<<30)
 	}
-	return 0, io.ErrUnexpectedEOF // why would anyone read that?
+	return 0, errors.New("why would anyone read that?")
 }
 
 func TestLargeFile(t *testing.T) {
 	a := Box("moof", traf(2, 0, 25, 3600))
-	b := join(Box("moof", traf(2, 90_000, 25, 3600)), Box("mdat"))
+	b := slices.Concat(Box("moof", traf(2, 90_000, 25, 3600)), Box("mdat"))
 	mdat := binary.BigEndian.AppendUint64(append(U32(1), "mdat"...), 5<<30+16)
-	h := huge{join(moov, a, mdat), b}
+	h := huge{slices.Concat(moov, a, mdat), b}
 	l, err := Read(h, int64(len(h.before)+len(h.after))+5<<30)
 	if err != nil || len(l.Fragments) != 2 || l.Fragments[1].Offset != int64(len(h.before))+5<<30 || l.Fragments[1].Size != int64(len(b)) {
 		t.Errorf("%+v, %v", l, err)
@@ -96,7 +95,7 @@ func TestLargeFile(t *testing.T) {
 }
 
 func TestSamples(t *testing.T) {
-	b := join(Box("styp"), Box("sidx"), Box("moof", traf(2, 0, 25, 3600), traf(1, 0, 47, 1024)), Box("mdat"), Box("moof", traf(1, 0, 3, 1024)), Box("mdat"))
+	b := slices.Concat(Box("styp"), Box("sidx"), Box("moof", traf(2, 0, 25, 3600), traf(1, 0, 47, 1024)), Box("mdat"), Box("moof", traf(1, 0, 3, 1024)), Box("mdat"))
 	if n, err := Samples(bytes.NewReader(b), int64(len(b))); n != 75 || err != nil {
 		t.Errorf("%d, %v", n, err)
 	}
@@ -106,7 +105,7 @@ func TestSamples(t *testing.T) {
 }
 
 func FuzzRead(f *testing.F) {
-	f.Add(join(moov, Box("moof", traf(2, 0, 2, 3600)), Box("mdat"), Box("moof", traf(2, 7200, 2, 3600)), Box("mdat")))
+	f.Add(slices.Concat(moov, Box("moof", traf(2, 0, 2, 3600)), Box("mdat"), Box("moof", traf(2, 7200, 2, 3600)), Box("mdat")))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		l, err := read(b)
 		if err != nil {

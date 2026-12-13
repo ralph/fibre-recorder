@@ -85,6 +85,19 @@ func job(dir string) Job {
 	return Job{Dir: dir, Info: Info{ID: "id", Title: "Was?", Channel: "Kanal 1", Outcome: recorder.Completed}}
 }
 
+// finalize does it all.
+func finalize(t *testing.T, f *Finalizer, dir string) Info {
+	t.Helper()
+	info, err := f.Run(t.Context(), job(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Thumbnail(t.Context(), dir); err != nil {
+		t.Error(err)
+	}
+	return info
+}
+
 func files(t *testing.T, dir string) string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -142,10 +155,7 @@ func TestOnePart(t *testing.T) {
 	t.Parallel()
 	tools := tools(t)
 	dir := record(t, streams.Media{Length: 14 * time.Second, Audio: "eac3"}, streams.Media{Length: 8 * time.Second, Audio: "eac3"})
-	info, err := finalizer(t, tools).Run(t.Context(), job(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
+	info := finalize(t, finalizer(t, tools), dir)
 	if got := files(t, dir); got != "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg" {
 		t.Errorf("files: %s", got)
 	}
@@ -161,7 +171,8 @@ func TestOnePart(t *testing.T) {
 		t.Errorf("%d frames in the file", n)
 	}
 	var saved Info
-	if b, err = os.ReadFile(filepath.Join(dir, InfoFile)); err != nil || json.Unmarshal(b, &saved) != nil || saved.Title != "Was?" || saved.Version != 1 || saved.Parts[0].Bytes != info.Bytes() {
+	b, err := os.ReadFile(filepath.Join(dir, InfoFile))
+	if err != nil || json.Unmarshal(b, &saved) != nil || saved.Title != "Was?" || saved.Version != 1 || saved.Parts[0].Bytes != info.Bytes() {
 		t.Errorf("%v: %s", err, b)
 	}
 
@@ -183,10 +194,7 @@ func TestSeveralParts(t *testing.T) {
 	tools := tools(t)
 	small, large := streams.Media{Length: 8 * time.Second}, streams.Media{Length: 8 * time.Second, Size: "640x360", Audio: "mp2"}
 	dir := record(t, small, small, large, small)
-	info, err := finalizer(t, tools).Run(t.Context(), job(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
+	info := finalize(t, finalizer(t, tools), dir)
 	if got := files(t, dir); got != "index.m3u8 part1.mp4 part2.mp4 part3.mp4 recording.json runs thumbnail.jpg" {
 		t.Errorf("files: %s", got)
 	}
@@ -202,9 +210,7 @@ func TestRadio(t *testing.T) {
 	t.Parallel()
 	tools := tools(t)
 	dir := record(t, streams.Media{Length: 20 * time.Second, Video: "none"})
-	if _, err := finalizer(t, tools).Run(t.Context(), job(dir)); err != nil {
-		t.Fatal(err)
-	}
+	finalize(t, finalizer(t, tools), dir)
 	if got := files(t, dir); got != "index.m3u8 recording.json recording.mp4 runs" {
 		t.Errorf("files: %s", got)
 	}
@@ -259,7 +265,7 @@ func (f *fakeTools) Join(ctx context.Context, dir string, _ []ffmpeg.Run, _ bool
 	return fail
 }
 
-func (f *fakeTools) ProbeFile(context.Context, string) ([]ffmpeg.Stream, error) {
+func (f *fakeTools) Probe(ffmpeg.Format, ...[]byte) ([]ffmpeg.Stream, error) {
 	return []ffmpeg.Stream{
 		{Type: "video", Codec: "h264"},
 		{Type: "audio", Codec: "aac"},
@@ -281,9 +287,7 @@ func bench(t *testing.T, test func(t *testing.T, dir string, f *Finalizer, tools
 	if err := os.CopyFS(done, os.DirFS(captured)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := finalizer(t, tools(t)).Run(t.Context(), job(done)); err != nil {
-		t.Fatal(err)
-	}
+	finalize(t, finalizer(t, tools(t)), done)
 	synctest.Test(t, func(t *testing.T) {
 		tools := &fakeTools{from: done}
 		test(t, captured, finalizer(t, tools), tools)
@@ -293,8 +297,9 @@ func bench(t *testing.T, test func(t *testing.T, dir string, f *Finalizer, tools
 func TestRetries(t *testing.T) {
 	t.Parallel()
 	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
-		broken := errors.New("broken")
-		tools.joinErrs = []error{broken, broken, errors.New("also broken"), broken, broken, broken, broken, broken}
+		for i := range 10 {
+			tools.joinErrs = append(tools.joinErrs, fmt.Errorf("broken at %d", i))
+		}
 		j := job(dir)
 		var told []string
 		j.Pending = func(err error) { told = append(told, err.Error()) }
@@ -302,17 +307,17 @@ func TestRetries(t *testing.T) {
 		if _, err := f.Run(t.Context(), j); err != nil {
 			t.Fatal(err)
 		}
-		var at []time.Duration
+		var at []int
 		for _, j := range tools.joins {
-			at = append(at, j.Sub(start)/time.Minute)
+			at = append(at, int(j.Sub(start)/time.Minute))
 		}
-		if got := fmt.Sprint(at); got != "[0s 10ns 30ns 70ns 150ns 310ns 630ns 990ns 1.35µs]" {
-			t.Errorf("tried after %s minutes", got)
+		if want := []int{0, 10, 30, 70, 150, 310, 630, 1270, 2550, 3990, 5430}; !slices.Equal(at, want) {
+			t.Errorf("tried after %v minutes", at)
 		}
-		if got := strings.Join(told, ", "); got != "recording.mp4: broken, recording.mp4: also broken, recording.mp4: broken" {
+		if got := strings.Join(told, ", "); got != "recording.mp4: broken at 0" {
 			t.Errorf("told: %s", got)
 		}
-		if got := files(t, dir); got != "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg" {
+		if got := files(t, dir); got != "index.m3u8 recording.json recording.mp4 runs" {
 			t.Errorf("files: %s", got)
 		}
 	})
@@ -322,29 +327,28 @@ func TestNoSpace(t *testing.T) {
 	t.Parallel()
 	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
 		runs, _ := recorder.LoadRuns(dir)
-		size := int64(0)
-		for _, s := range runs[0].Segments {
-			size += s.Bytes
-		}
 		f.Reserve = 1000
-		start, checks := time.Now(), int64(0)
+		start, checks := time.Now(), 0
 		f.Free = func(path string) (int64, error) {
-			checks++
-			return size + 1000 - 4 + checks, nil // enough the fourth time
+			free := runs[0].Bytes() + 1000
+			if checks++; slices.Contains([]int{1, 2, 5, 6}, checks) {
+				free -= int64(checks)
+			}
+			return free, nil
 		}
-		told := 0
+		// After 0 and 10 min there's no space, after 20 and 30 it fails, after
+		// 50 and 60 there's no space again.
+		tools.joinErrs = []error{errors.New("broken"), errors.New("broken")}
+		var told []bool
 		j := job(dir)
 		j.Pending = func(err error) {
-			told++
-			if !errors.Is(err, ErrNoSpace) {
-				t.Error(err)
-			}
+			told = append(told, errors.Is(err, ErrNoSpace))
 			if got := files(t, dir); got != "runs" {
 				t.Errorf("files: %s", got)
 			}
 		}
-		if _, err := f.Run(t.Context(), j); err != nil || told != 1 || time.Since(start) != 30*time.Minute {
-			t.Errorf("%v, told %d times, took %v", err, told, time.Since(start))
+		if _, err := f.Run(t.Context(), j); err != nil || !slices.Equal(told, []bool{true, false, true}) || time.Since(start) != 70*time.Minute {
+			t.Errorf("%v, told %v, took %v", err, told, time.Since(start))
 		}
 	})
 }
@@ -386,9 +390,9 @@ func TestRecovers(t *testing.T) {
 		const all = "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg"
 		check := func(when string, joins int) {
 			t.Helper()
-			info, err := f.Run(t.Context(), job(dir))
-			if err != nil || info.Bytes() < 1000 || len(tools.joins) != joins {
-				t.Errorf("%s: %v, %+v, %d joins", when, err, info, len(tools.joins))
+			info := finalize(t, f, dir)
+			if info.Bytes() < 1000 || len(tools.joins) != joins {
+				t.Errorf("%s: %+v, %d joins", when, info, len(tools.joins))
 			}
 			if got := files(t, dir); got != all {
 				t.Errorf("%s: files: %s", when, got)
@@ -403,20 +407,48 @@ func TestRecovers(t *testing.T) {
 		leave("part1.mp4", "part2.mp4")
 		check("before the index", 2)
 		os.Remove(filepath.Join(dir, ThumbnailFile))
-		leave(".finalize/thumbnail.jpg")
+		leave(".thumbnail.jpg")
 		check("before the thumbnail", 2)
 	})
 }
 
-func TestNoThumbnailIsNoFailure(t *testing.T) {
+func TestThumbnail(t *testing.T) {
 	t.Parallel()
 	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
-		tools.thumbErr = errors.New("broken")
+		if err := f.Thumbnail(t.Context(), dir); err == nil {
+			t.Error("a thumbnail of a recording that isn't finalized")
+		}
 		if _, err := f.Run(t.Context(), job(dir)); err != nil {
+			t.Error(err)
+		}
+		tools.thumbErr = errors.New("broken")
+		if err := f.Thumbnail(t.Context(), dir); !errors.Is(err, tools.thumbErr) {
 			t.Error(err)
 		}
 		if got := files(t, dir); got != "index.m3u8 recording.json recording.mp4 runs" {
 			t.Errorf("files: %s", got)
+		}
+	})
+}
+
+// What's on the disk isn't what the manifest says.
+func TestDamagedRun(t *testing.T) {
+	t.Parallel()
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		runs, err := recorder.LoadRuns(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := runs[0].Segments[len(runs[0].Segments)-1]
+		if err := os.Truncate(filepath.Join(runs[0].Dir, last.Name), last.Bytes-1); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		var told error
+		j := job(dir)
+		j.Pending = func(err error) { told = err; cancel() }
+		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), last.Name+" in run 1: it has") || len(tools.joins) > 0 {
+			t.Errorf("%v, told %v, %d joins", err, told, len(tools.joins))
 		}
 	})
 }
@@ -441,6 +473,11 @@ func TestOneAtATime(t *testing.T) {
 		wg.Wait()
 		if took := time.Since(start); took != 2*time.Minute {
 			t.Errorf("took %v", took)
+		}
+		// What's finalized doesn't wait for the others.
+		f.turn <- struct{}{}
+		if _, err := f.Run(t.Context(), job(dir)); err != nil {
+			t.Error(err)
 		}
 	})
 }
