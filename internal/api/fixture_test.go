@@ -19,6 +19,7 @@ import (
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/scheduler"
 	"fibre-recorder/internal/store"
 )
 
@@ -76,15 +77,17 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	f.net = fakeNet{}
 	f.lib = library.New(st.DB(), f.clk, f.net, func() *config.Config { return &f.cfg }, log)
 	f.h = NewHandler(Deps{
-		DB:       st,
-		Auth:     f.auth,
-		Library:  f.lib,
-		Clock:    f.clk,
-		Admin:    admin,
-		Limiter:  auth.NewLimiter(f.clk),
-		Config:   func() *config.Config { return &f.cfg },
-		ServerID: "test-server-id",
-		Log:      log,
+		DB:      st,
+		Auth:    f.auth,
+		Library: f.lib,
+		// It isn't running: bookings stay what they are.
+		Recordings: scheduler.New(scheduler.Options{DB: st.DB(), Clock: f.clk, Log: log, Config: func() *config.Config { return &f.cfg }, Library: f.lib}),
+		Clock:      f.clk,
+		Admin:      admin,
+		Limiter:    auth.NewLimiter(f.clk),
+		Config:     func() *config.Config { return &f.cfg },
+		ServerID:   "test-server-id",
+		Log:        log,
 	})
 	return f
 }

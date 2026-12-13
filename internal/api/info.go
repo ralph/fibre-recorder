@@ -35,7 +35,7 @@ func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 		Version:      buildinfo.Version,
 		PublicURL:    cfg.PublicURL,
 		Exposure:     cfg.Exposure,
-		Capabilities: capabilities{Sources: []string{}, Protocols: []string{}},
+		Capabilities: capabilities{Sources: []string{"m3u"}, Protocols: []string{"ts", "hls"}, RecordNow: true},
 		Limits: limits{
 			MaxConcurrent:      cfg.Recording.MaxConcurrent,
 			MaxDurationSeconds: int64(cfg.Recording.MaxDuration.Seconds()),

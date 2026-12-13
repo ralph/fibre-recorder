@@ -75,7 +75,7 @@ type Options struct {
 	// Free is how much space is left where path is: fsutil.Free.
 	Free func(path string) (int64, error)
 	// Reserve is the free space that has to remain.
-	Reserve int64
+	Reserve func() int64
 }
 
 // New returns a Finalizer.
@@ -242,7 +242,7 @@ func removeRest(dir, work string) error {
 }
 
 func (f *Finalizer) space(dir string, runs []recorder.Run) error {
-	need := f.Reserve
+	need := f.Reserve()
 	for _, r := range runs {
 		need += r.Bytes()
 	}

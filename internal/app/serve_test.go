@@ -19,9 +19,11 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/store"
+	"fibre-recorder/internal/testutil/streams"
 )
 
 func TestServeStartsAndStops(t *testing.T) {
+	streams.NeedFFmpeg(t)
 	dir := t.TempDir()
 	data := filepath.Join(dir, "config")
 	addrc := make(chan string, 1)
@@ -63,6 +65,18 @@ func TestServeStartsAndStops(t *testing.T) {
 	}
 	waitForSnapshot(t, filepath.Join(data, "backups"))
 
+	// Two of them would record into the same files.
+	err := Serve(t.Context(), Options{
+		ConfigPath: filepath.Join(data, "fibre-recorder.toml"),
+		Sets:       []string{"listen=127.0.0.1:0", "paths.data=" + data, "paths.recordings=" + filepath.Join(dir, "recordings")},
+		GOOS:       "linux",
+		Log:        io.Discard,
+		Ready:      func(string) { t.Error("there are two servers"); cancel() },
+	})
+	if err == nil || !strings.Contains(err.Error(), "another server") {
+		t.Errorf("a second server: %v", err)
+	}
+
 	cancel()
 	select {
 	case err := <-errc:
@@ -84,6 +98,23 @@ func TestServeRejectsBadConfig(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("want error for internet exposure without TLS")
+	}
+}
+
+func TestServeNeedsFFmpeg(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	err := Serve(context.Background(), Options{
+		ConfigPath: filepath.Join(dir, "fibre-recorder.toml"),
+		Sets:       []string{"listen=127.0.0.1:0", "paths.data=" + dir, "paths.recordings=" + filepath.Join(dir, "rec")},
+		GOOS:       "linux",
+		Log:        io.Discard,
+	})
+	if err == nil || !strings.Contains(err.Error(), "recording needs ffmpeg") {
+		t.Errorf("err %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, config.DatabaseFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("it has made a database")
 	}
 }
 

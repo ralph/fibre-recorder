@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -34,13 +35,17 @@ const (
 	codePublicAddressRefused problemCode = "public_address_refused"
 	codeProxyRequired        problemCode = "proxy_required"
 	codeHTTPSRequired        problemCode = "https_required"
+	codeConflict             problemCode = "conflict"
+	codeInvalidState         problemCode = "invalid_state"
+	codeKeyReused            problemCode = "idempotency_key_reused"
+	codePlaylistInUse        problemCode = "playlist_in_use"
 	codeInternal             problemCode = "internal"
 )
 
 var problemCodes = []problemCode{
 	codeInvalidRequest, codeBodyTooLarge, codeUnauthorized, codeTokenInvalid, codeTooManyFailures,
 	codePairingCodeInvalid, codeNotFound, codeLimitReached, codePublicAddressRefused, codeProxyRequired,
-	codeHTTPSRequired, codeInternal,
+	codeHTTPSRequired, codeConflict, codeInvalidState, codeKeyReused, codePlaylistInUse, codeInternal,
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -57,13 +62,20 @@ func writeTyped(w http.ResponseWriter, status int, contentType string, v any) {
 // problem writes an RFC 9457 problem. detail is for people and never holds
 // secrets or paths.
 func problem(w http.ResponseWriter, status int, code problemCode, detail string) {
-	writeTyped(w, status, "application/problem+json", map[string]any{
+	problemWith(w, status, code, detail, nil)
+}
+
+// problemWith adds members of its own to a problem.
+func problemWith(w http.ResponseWriter, status int, code problemCode, detail string, more map[string]any) {
+	p := map[string]any{
 		"type":   "about:blank",
 		"title":  http.StatusText(status),
 		"status": status,
 		"detail": detail,
 		"code":   code,
-	})
+	}
+	maps.Copy(p, more)
+	writeTyped(w, status, "application/problem+json", p)
 }
 
 // internalError logs err and answers 500 without details. It logs the route

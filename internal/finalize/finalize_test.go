@@ -79,7 +79,7 @@ func record(t *testing.T, media ...streams.Media) (dir string) {
 }
 
 func finalizer(t *testing.T, tools Tools) *Finalizer {
-	return New(Options{Tools: tools, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(t.Output(), nil)), Free: fsutil.Free})
+	return New(Options{Tools: tools, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(t.Output(), nil)), Free: fsutil.Free, Reserve: func() int64 { return 0 }})
 }
 
 func job(dir string) Job {
@@ -332,7 +332,7 @@ func TestNoSpace(t *testing.T) {
 	t.Parallel()
 	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
 		runs, _ := recorder.LoadRuns(dir)
-		f.Reserve = 1000
+		f.Reserve = func() int64 { return 1000 }
 		start, checks := time.Now(), 0
 		f.Free = func(path string) (int64, error) {
 			free := runs[0].Bytes() + 1000

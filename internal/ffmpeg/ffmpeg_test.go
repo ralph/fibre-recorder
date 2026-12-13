@@ -87,6 +87,17 @@ func recordTo(t *testing.T, tools *Tools, dir string, formats []Format, data ...
 	if err != nil {
 		t.Fatal(err)
 	}
+	// What it knows it keeps, even if the disk goes away.
+	list := filepath.Join(dir, listFile)
+	if err := os.Rename(list, list+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := p.Segments(); err == nil || len(again) != len(segments) {
+		t.Errorf("without the list: %d segments, %v", len(again), err)
+	}
+	if err := os.Rename(list+"-away", list); err != nil {
+		t.Fatal(err)
+	}
 	return segments, tracks
 }
 

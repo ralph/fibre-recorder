@@ -26,7 +26,7 @@ type Channel struct {
 
 const channelColumns = `id, playlist_id, position, name, coalesce(number, ''), coalesce(group_title, ''), coalesce(logo, ''), coalesce(tvg_id, ''), coalesce(gone_at, '')`
 
-func scanChannel(row scanner) (Channel, error) {
+func scanChannel(row store.Scanner) (Channel, error) {
 	var c Channel
 	var gone string
 	if err := row.Scan(&c.ID, &c.PlaylistID, &c.Position, &c.Name, &c.Number, &c.Group, &c.Logo, &c.TvgID, &gone); err != nil {
@@ -56,7 +56,7 @@ func (l *Library) Channels(ctx context.Context, playlistID, after string, limit 
 		args = append(args, playlistID)
 	}
 	rows, err := l.db.QueryContext(ctx, q+` ORDER BY id LIMIT ?`, append(args, limit)...)
-	return collect(rows, err, scanChannel)
+	return store.Collect(rows, err, scanChannel)
 }
 
 // Programme is a guide entry. (ChannelID, Start, Title) identifies it.
@@ -69,6 +69,41 @@ type Programme struct {
 	Episode     string
 	Category    string
 	Image       string
+}
+
+const programmeColumns = `channel_id, start, end, title, coalesce(subtitle, ''), coalesce(description, ''), coalesce(episode, ''),
+	coalesce(category, ''), coalesce(image, '')`
+
+func scanProgramme(row store.Scanner) (Programme, error) {
+	var p Programme
+	var start, end string
+	if err := row.Scan(&p.ChannelID, &start, &end, &p.Title, &p.Subtitle, &p.Description, &p.Episode, &p.Category, &p.Image); err != nil {
+		return Programme{}, err
+	}
+	var err1, err2 error
+	p.Start, err1 = store.ParseTime(start)
+	p.End, err2 = store.ParseTime(end)
+	return p, cmp.Or(err1, err2)
+}
+
+// Showings returns the programmes with this title on a channel that start in
+// [from, to], in that order.
+func (l *Library) Showings(ctx context.Context, channelID, title string, from, to time.Time) ([]Programme, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT `+programmeColumns+` FROM programmes
+		WHERE channel_id = ? AND start >= ? AND start <= ? AND title = ? ORDER BY start`, channelID, store.Time(from), store.Time(to), title)
+	return store.Collect(rows, err, scanProgramme)
+}
+
+// OnAir returns what is on a channel at a time, according to the guide. Of
+// several the one that started last counts.
+func (l *Library) OnAir(ctx context.Context, channelID string, at time.Time) (Programme, error) {
+	p, err := scanProgramme(l.db.QueryRowContext(ctx, `SELECT `+programmeColumns+` FROM programmes
+		WHERE channel_id = ? AND start <= ? AND start > ? AND end > ? ORDER BY start DESC, title LIMIT 1`,
+		channelID, store.Time(at), store.Time(at.Add(-maxProgramme)), store.Time(at)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Programme{}, ErrNotFound
+	}
+	return p, err
 }
 
 // GuideCursor is where a guide page continues: after this programme.
@@ -102,8 +137,7 @@ func CursorAfter(channelID string, start time.Time, title string) GuideCursor {
 // than maxProgramme, which bounds start from below too, so the scan stays
 // on an index.
 func (l *Library) Guide(ctx context.Context, channels []string, from, to time.Time, after GuideCursor, limit int) ([]Programme, error) {
-	q := `SELECT channel_id, start, end, title, coalesce(subtitle, ''), coalesce(description, ''), coalesce(episode, ''),
-		coalesce(category, ''), coalesce(image, '') FROM programmes
+	q := `SELECT ` + programmeColumns + ` FROM programmes
 		WHERE start < ? AND start > ? AND end > ? AND (channel_id, start, title) > (?, ?, ?)`
 	args := []any{store.Time(to), store.Time(from.Add(-maxProgramme)), store.Time(from), after.ChannelID, after.Start, after.Title}
 	if len(channels) > 0 {
@@ -113,15 +147,5 @@ func (l *Library) Guide(ctx context.Context, channels []string, from, to time.Ti
 		}
 	}
 	rows, err := l.db.QueryContext(ctx, q+` ORDER BY channel_id, start, title LIMIT ?`, append(args, limit)...)
-	return collect(rows, err, func(row scanner) (Programme, error) {
-		var p Programme
-		var start, end string
-		if err := row.Scan(&p.ChannelID, &start, &end, &p.Title, &p.Subtitle, &p.Description, &p.Episode, &p.Category, &p.Image); err != nil {
-			return Programme{}, err
-		}
-		var err1, err2 error
-		p.Start, err1 = store.ParseTime(start)
-		p.End, err2 = store.ParseTime(end)
-		return p, cmp.Or(err1, err2)
-	})
+	return store.Collect(rows, err, scanProgramme)
 }

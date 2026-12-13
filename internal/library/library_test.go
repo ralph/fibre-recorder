@@ -511,6 +511,44 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
+// Recordings that are scheduled or running keep their playlist; others
+// outlive it.
+func TestDeleteWithRecordings(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, list1)
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	channel := ""
+	for _, c := range f.channels(t, p.ID) {
+		channel = c.ID
+	}
+	for i, r := range []struct {
+		status string
+		open   bool
+	}{{"scheduled", true}, {"recording", true}, {"finalizing", true}, {"completed", false}} {
+		if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
+			asked_at, effective_start, effective_end, status, open, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', '', ?, ?, '', '')`,
+			string(rune('a'+i)), channel, r.status, r.open); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var used *InUseError
+	if err := f.lib.Delete(ctx, p.ID); !errors.As(err, &used) || strings.Join(used.Recordings, " ") != "a b" {
+		t.Errorf("%v", err)
+	}
+	if _, err := f.lib.db.Exec(`DELETE FROM recordings WHERE id IN ('a', 'b')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.lib.Delete(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := f.lib.db.QueryRow(`SELECT count(*) FROM recordings WHERE channel_id IS NULL`).Scan(&n); err != nil || n != 2 {
+		t.Errorf("%d recordings left, %v", n, err)
+	}
+}
+
 func TestDeleteCascades(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

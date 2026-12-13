@@ -33,6 +33,15 @@ const (
 	// A stream with its own clock lags behind ours. Its end is waited for
 	// this long, and a clock further off than that isn't believed.
 	maxLag = 2 * time.Minute
+	// folderRetry is how soon a folder that can't be used is tried again.
+	folderRetry = 5 * time.Second
+	// mountWait is how long a folder that was there before a restart may be
+	// missing: a network disk may come later than the server, and what is
+	// written before that would be hidden by it. After that, it's gone.
+	mountWait = 5 * time.Minute
+	// repairWait is how long the folder of a recording that only has to be
+	// repaired may stay unusable: there may be media in it.
+	repairWait = time.Hour
 	// minGap is the shortest gap worth an event.
 	minGap = time.Second
 )
@@ -62,6 +71,11 @@ type loop struct {
 	judged  bool // we know whether it has
 	reached bool // and it has passed the end
 
+	ended struct { // how it ended, once that's decided
+		yes, stopped bool
+		at           time.Time // the end it had then
+	}
+
 	started  bool
 	told     map[string]bool // events that are sent once
 	lastErr  error           // the last thing that went wrong,
@@ -77,13 +91,31 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 	if job.Source != nil {
 		defer job.Source.Close()
 	}
-	err := os.MkdirAll(filepath.Join(job.Dir, runsDir), dirMode)
 	var before []Run
-	if err == nil {
-		before, err = Reconcile(job.Dir)
-	}
-	if err != nil {
-		return Result{Outcome: Failed, Reasons: []Reason{Internal}, Err: err}
+	for began := r.Clock.Now(); ; {
+		var err error
+		if job.Resumed && r.Clock.Now().Sub(began) < mountWait {
+			_, err = os.Stat(job.Dir)
+		}
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(job.Dir, runsDir), dirMode)
+		}
+		if err == nil {
+			before, err = Reconcile(job.Dir)
+		}
+		if err == nil {
+			break
+		}
+		if l.complete() && (job.Source != nil || r.Clock.Now().Sub(began) >= repairWait) {
+			return Result{Outcome: Failed, Reasons: []Reason{Internal}, End: l.ended.at, Err: err}
+		}
+		// The disk may be back in time.
+		r.Log.Error("the recording's folder can't be used yet", "dir", job.Dir, "err", err)
+		select {
+		case <-ctx.Done():
+			return Result{Interrupted: true, Err: err}
+		case <-r.Clock.After(folderRetry):
+		}
 	}
 	for _, b := range before {
 		l.runs = append(l.runs, &run{Run: b, finished: true})
@@ -141,14 +173,21 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 // over reports whether capture ends now.
 func (l *loop) over() bool { return l.ctx.Err() != nil || l.complete() }
 
-// complete reports whether there's nothing left to capture.
+// complete reports whether there's nothing left to capture. Once that's so it
+// stays so, whatever SetEnd and Stop say then.
 func (l *loop) complete() bool {
-	end, stopped := l.c.target()
-	now := l.Clock.Now()
-	if l.dated {
-		end = end.Add(maxLag)
+	if l.ended.yes {
+		return true
 	}
-	return stopped || l.fatal || l.diskFull || l.reached || !now.Before(end)
+	end, stopped := l.c.target()
+	last := end
+	if l.dated {
+		last = end.Add(maxLag)
+	}
+	if stopped || l.fatal || l.diskFull || l.reached || !l.Clock.Now().Before(last) {
+		l.ended.yes, l.ended.stopped, l.ended.at = true, stopped, end
+	}
+	return l.ended.yes
 }
 
 // A feed reads one connection of the source.
@@ -552,7 +591,6 @@ func (l *loop) checkDisk() {
 
 // finish ends the capture: ffmpeg has about 15 s to write what it has.
 func (l *loop) finish() Result {
-	_, stopped := l.c.target()
 	interrupted := !l.complete()
 	l.disconnect()
 	l.endStream()
@@ -567,15 +605,16 @@ func (l *loop) finish() Result {
 		l.update()
 	}
 	l.publish(!interrupted)
-	res := Result{Status: l.c.Status(), Interrupted: interrupted, Err: l.lastErr}
+	res := Result{Status: l.c.Status(), Interrupted: interrupted, End: l.ended.at, Err: l.lastErr}
 	if !interrupted {
-		l.judge(&res, stopped)
+		l.judge(&res)
 	}
 	return res
 }
 
 // judge decides what became of the recording, from the media there is.
-func (l *loop) judge(res *Result, stopped bool) {
+func (l *loop) judge(res *Result) {
+	end, stopped := l.ended.at, l.ended.stopped
 	if len(l.runs) == 0 {
 		res.Outcome = Failed
 		reason := cmp.Or(l.reason, SourceUnavailable)
@@ -587,7 +626,6 @@ func (l *loop) judge(res *Result, stopped bool) {
 		res.Reasons = []Reason{reason}
 		return
 	}
-	end, _ := l.c.target()
 	late := max(0, l.runs[0].StartedAt.Sub(l.job.Start))
 	gaps := time.Duration(0)
 	for _, r := range l.runs {

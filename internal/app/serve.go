@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -24,8 +25,12 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/egress"
+	"fibre-recorder/internal/ffmpeg"
+	"fibre-recorder/internal/finalize"
+	"fibre-recorder/internal/fsutil"
 	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/logging"
+	"fibre-recorder/internal/scheduler"
 	"fibre-recorder/internal/store"
 )
 
@@ -70,6 +75,25 @@ func Serve(ctx context.Context, o Options) error {
 	log := logging.New(o.Log, slog.LevelInfo)
 	if wrote {
 		log.Info("wrote default config file", "path", o.ConfigPath)
+	}
+
+	tools, err := ffmpeg.Find(clock.Real{})
+	if err != nil {
+		return fmt.Errorf("recording needs ffmpeg and ffprobe: %w", err)
+	}
+
+	// Two servers would record the same into the same files.
+	if err := os.MkdirAll(cfg.Paths.Data, 0o700); err != nil {
+		return fmt.Errorf("data folder: %w", err)
+	}
+	unlock, err := fsutil.Lock(filepath.Join(cfg.Paths.Data, "server.lock"))
+	switch {
+	case errors.Is(err, fsutil.ErrLocked):
+		return fmt.Errorf("another server is running with the data folder %s", cfg.Paths.Data)
+	case err != nil:
+		log.Warn("the data folder can't be locked: make sure that only one server uses it", "err", err)
+	default:
+		defer unlock()
 	}
 
 	st, err := store.Open(ctx, cfg.DatabasePath(), cfg.BackupDir())
@@ -119,17 +143,36 @@ func Serve(ctx context.Context, o Options) error {
 	go func() { defer close(libDone); lib.Run(ctx) }()
 	defer func() { cancel(); <-libDone }()
 
+	rec := scheduler.New(scheduler.Options{
+		DB:      st.DB(),
+		Clock:   clock.Real{},
+		Log:     log,
+		Config:  current.Load,
+		Library: lib,
+		Fetch:   fetcher,
+		Runner:  tools,
+		Free:    fsutil.Free,
+		Finalize: finalize.New(finalize.Options{
+			Tools: tools, Clock: clock.Real{}, Log: log, Free: fsutil.Free,
+			Reserve: func() int64 { return int64(current.Load().Recording.DiskReserve) },
+		}),
+	})
+	recDone := make(chan struct{})
+	go func() { defer close(recDone); rec.Run(ctx) }()
+	defer func() { cancel(); <-recDone }()
+
 	srv := &http.Server{
 		Handler: api.NewHandler(api.Deps{
-			DB:       st,
-			Auth:     devices,
-			Library:  lib,
-			Admin:    admin,
-			Limiter:  auth.NewLimiter(clock.Real{}),
-			Clock:    clock.Real{},
-			Config:   current.Load,
-			ServerID: serverID,
-			Log:      log,
+			DB:         st,
+			Auth:       devices,
+			Library:    lib,
+			Recordings: rec,
+			Admin:      admin,
+			Limiter:    auth.NewLimiter(clock.Real{}),
+			Clock:      clock.Real{},
+			Config:     current.Load,
+			ServerID:   serverID,
+			Log:        log,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

@@ -43,6 +43,9 @@ type Job struct {
 	// at once, so call Start up to half a minute early: what arrives
 	// before Start is kept.
 	Start, End time.Time
+	// Resumed means that there is media in Dir already: it's waited for a
+	// while if it's missing.
+	Resumed bool
 	// Source is closed at the end. It may be nil once End has passed.
 	Source source.Source
 	// Event hears what happens, in order, and mustn't block. Optional.
@@ -108,7 +111,8 @@ type Result struct {
 	Outcome     Outcome
 	Reasons     []Reason
 	Missing     time.Duration
-	Err         error // the last thing that went wrong, if anything did
+	End         time.Time // the one it had; SetEnd may have come too late
+	Err         error     // the last thing that went wrong, if anything did
 }
 
 // Capture is a running capture.
@@ -133,7 +137,7 @@ func (r *Recorder) Start(ctx context.Context, job Job) *Capture {
 	return c
 }
 
-// SetEnd moves the end.
+// SetEnd moves the end. It may come too late: see Result.End.
 func (c *Capture) SetEnd(end time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
