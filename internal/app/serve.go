@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -25,9 +25,6 @@ import (
 	"fibre-recorder/internal/store"
 )
 
-// DatabaseFile is the database's name inside the data folder.
-const DatabaseFile = "fibre-recorder.db"
-
 // Options are the inputs from the command line and the process environment.
 type Options struct {
 	ConfigPath string
@@ -39,23 +36,24 @@ type Options struct {
 	Ready func(addr string)
 }
 
-// LoadConfig writes the default file if none exists, then loads the settings.
-func LoadConfig(o Options) (config.Config, bool, error) {
-	defaults := config.Defaults(o.GOOS, o.Home)
-	wrote, err := config.WriteDefault(o.ConfigPath, defaults)
-	if err != nil {
-		return config.Config{}, false, fmt.Errorf("writing default config: %w", err)
+// LoadConfig loads the settings: defaults, the config file (a missing file
+// means none), the environment and --set flags.
+func LoadConfig(o Options) (config.Config, error) {
+	file := o.ConfigPath
+	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
+		file = ""
 	}
-	cfg, err := config.Load(defaults, o.ConfigPath, o.Environ, o.Sets)
-	return cfg, wrote, err
+	return config.Load(config.Defaults(o.GOOS, o.Home), file, o.Environ, o.Sets)
 }
 
-// BackupDir is where snapshots go.
-func BackupDir(cfg config.Config) string { return filepath.Join(cfg.Paths.Data, "backups") }
-
-// Serve runs the server until ctx ends, then shuts down gracefully.
+// Serve runs the server until ctx ends, then shuts down gracefully. On the
+// first start it writes the commented default config file.
 func Serve(ctx context.Context, o Options) error {
-	cfg, wrote, err := LoadConfig(o)
+	wrote, err := config.WriteDefault(o.ConfigPath, config.Defaults(o.GOOS, o.Home))
+	if err != nil {
+		return fmt.Errorf("writing default config: %w", err)
+	}
+	cfg, err := LoadConfig(o)
 	if err != nil {
 		return err
 	}
@@ -64,7 +62,7 @@ func Serve(ctx context.Context, o Options) error {
 		log.Info("wrote default config file", "path", o.ConfigPath)
 	}
 
-	st, err := store.Open(ctx, filepath.Join(cfg.Paths.Data, DatabaseFile), BackupDir(cfg))
+	st, err := store.Open(ctx, cfg.DatabasePath(), cfg.BackupDir())
 	if err != nil {
 		return err
 	}
@@ -78,7 +76,7 @@ func Serve(ctx context.Context, o Options) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go backup.Run(ctx, clock.Real{}, st, BackupDir(cfg), cfg.Backup.Keep, log)
+	go backup.Run(ctx, clock.Real{}, st, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)
 
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -125,7 +123,7 @@ func Serve(ctx context.Context, o Options) error {
 // reload re-reads the config. Settings that need a restart are reported, and
 // the running server keeps their old values.
 func reload(o Options, current *atomic.Pointer[config.Config], log *slog.Logger) {
-	next, _, err := LoadConfig(o)
+	next, err := LoadConfig(o)
 	if err != nil {
 		log.Error("config reload failed; keeping the current settings", "err", err)
 		return

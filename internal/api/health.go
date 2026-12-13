@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
+	"syscall"
 	"time"
 )
+
+// wOK is access(2)'s W_OK.
+const wOK = 0x2
 
 // Pinger is anything that can say it's reachable (the store).
 type Pinger interface {
@@ -40,11 +43,10 @@ func (h Health) ready(w http.ResponseWriter, r *http.Request) {
 	if err := h.DB.Ping(ctx); err != nil {
 		checks["database"], status = "unavailable", http.StatusServiceUnavailable
 	}
-	if f, err := os.CreateTemp(h.MediaRoot, ".ready-*"); err != nil {
+	// access(2) asks the kernel without writing, so frequent health probes
+	// don't keep a NAS's disks awake. (Windows support is M3.)
+	if err := syscall.Access(h.MediaRoot, wOK); err != nil {
 		checks["recordings"], status = "not writable", http.StatusServiceUnavailable
-	} else {
-		f.Close()
-		os.Remove(f.Name())
 	}
 	body := map[string]any{"status": "ok", "checks": checks}
 	if status != http.StatusOK {

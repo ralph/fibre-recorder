@@ -9,9 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
 
 	"fibre-recorder/internal/app"
@@ -40,11 +38,6 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr))
 }
 
-type setList []string
-
-func (s *setList) String() string     { return strings.Join(*s, ",") }
-func (s *setList) Set(v string) error { *s = append(*s, v); return nil }
-
 func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
@@ -66,8 +59,8 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file")
-	var sets setList
-	fs.Var(&sets, "set", "KEY=VALUE override (repeatable)")
+	var sets []string
+	fs.Func("set", "KEY=VALUE override (repeatable)", func(v string) error { sets = append(sets, v); return nil })
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -94,16 +87,16 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 }
 
 func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
-	cfg, _, err := app.LoadConfig(o)
+	cfg, err := app.LoadConfig(o)
 	if err != nil {
 		return err
 	}
-	st, err := store.OpenExisting(ctx, filepath.Join(cfg.Paths.Data, app.DatabaseFile))
+	st, err := store.OpenExisting(ctx, cfg.DatabasePath())
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	path, err := backup.Once(ctx, clock.Real{}, st, app.BackupDir(cfg), cfg.Backup.Keep)
+	path, err := backup.Once(ctx, clock.Real{}, st, cfg.BackupDir(), cfg.Backup.Keep)
 	if err != nil {
 		return err
 	}

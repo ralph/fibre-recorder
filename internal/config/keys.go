@@ -4,7 +4,7 @@ import (
 	"encoding"
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -98,21 +98,22 @@ func Load(defaults Config, file string, environ, sets []string) (Config, error) 
 			for i, k := range und {
 				keys[i] = k.String()
 			}
-			sort.Strings(keys)
+			slices.Sort(keys)
 			return Config{}, fmt.Errorf("config file %s: unknown settings: %s", file, strings.Join(keys, ", "))
 		}
 	}
-	env := map[string]string{}
-	for _, kv := range environ {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			env[k] = v
-		}
-	}
 	all := fields(&cfg)
+	byEnv := make(map[string]field, len(all))
+	byKey := make(map[string]field, len(all))
 	for _, f := range all {
-		if raw, ok := env[EnvName(f.key)]; ok {
+		byEnv[EnvName(f.key)] = f
+		byKey[f.key] = f
+	}
+	for _, kv := range environ {
+		name, raw, _ := strings.Cut(kv, "=")
+		if f, ok := byEnv[name]; ok {
 			if err := setValue(f.v, raw); err != nil {
-				return Config{}, fmt.Errorf("%s: %w", EnvName(f.key), err)
+				return Config{}, fmt.Errorf("%s: %w", name, err)
 			}
 		}
 	}
@@ -122,18 +123,12 @@ func Load(defaults Config, file string, environ, sets []string) (Config, error) 
 		if !ok {
 			return Config{}, fmt.Errorf("--set %q: use key=value", s)
 		}
-		found := false
-		for _, f := range all {
-			if f.key == key {
-				if err := setValue(f.v, raw); err != nil {
-					return Config{}, fmt.Errorf("--set %s: %w", key, err)
-				}
-				found = true
-				break
-			}
-		}
-		if !found {
+		f, known := byKey[key]
+		if !known {
 			return Config{}, fmt.Errorf("--set %s: unknown setting", key)
+		}
+		if err := setValue(f.v, raw); err != nil {
+			return Config{}, fmt.Errorf("--set %s: %w", key, err)
 		}
 	}
 	if err := cfg.Validate(); err != nil {

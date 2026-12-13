@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,18 +62,19 @@ func snapshots(dir string) ([]string, error) {
 			names = append(names, e.Name())
 		}
 	}
-	sort.Strings(names) // the time stamp sorts chronologically
+	slices.Sort(names) // the time stamp sorts chronologically
 	return names, nil
 }
 
-// Newest returns the time of the newest daily snapshot, if any.
-func Newest(dir string) (time.Time, bool, error) {
+// Newest returns the time of the newest daily snapshot, or the zero time if
+// there is none.
+func Newest(dir string) (time.Time, error) {
 	names, err := snapshots(dir)
 	if err != nil || len(names) == 0 {
-		return time.Time{}, false, err
+		return time.Time{}, err
 	}
 	t, _ := parse(names[len(names)-1])
-	return t, true, nil
+	return t, nil
 }
 
 // Rotate deletes the oldest daily snapshots so that keep remain.
@@ -92,8 +93,8 @@ func Rotate(dir string, keep int) error {
 }
 
 // NextDue is how long to wait before the next daily snapshot.
-func NextDue(newest time.Time, have bool, now time.Time) time.Duration {
-	if !have {
+func NextDue(newest, now time.Time) time.Duration {
+	if newest.IsZero() {
 		return 0
 	}
 	return max(newest.Add(Interval).Sub(now), 0)
@@ -114,31 +115,32 @@ func Once(ctx context.Context, clk clock.Clock, s Snapshotter, dir string, keep 
 }
 
 // Run takes a snapshot whenever the newest one is a day old, until ctx ends.
-// keep = 0 turns daily snapshots off.
-func Run(ctx context.Context, clk clock.Clock, s Snapshotter, dir string, keep int, log *slog.Logger) {
-	if keep == 0 {
-		return
+// keep is read before each snapshot, so a config reload takes effect; while
+// it returns 0, daily snapshots are off.
+func Run(ctx context.Context, clk clock.Clock, s Snapshotter, dir string, keep func() int, log *slog.Logger) {
+	newest, err := Newest(dir)
+	if err != nil {
+		log.Error("backup: reading snapshots", "err", err)
 	}
+	wait := NextDue(newest, clk.Now())
 	for {
-		newest, have, err := Newest(dir)
-		if err != nil {
-			log.Error("backup: reading snapshots", "err", err)
-		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-clk.After(NextDue(newest, have, clk.Now())):
+		case <-clk.After(wait):
 		}
-		path, err := Once(ctx, clk, s, dir, keep)
+		k := keep()
+		if k == 0 {
+			wait = Interval
+			continue
+		}
+		path, err := Once(ctx, clk, s, dir, k)
 		if err != nil {
 			log.Error("backup: snapshot failed", "err", err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-clk.After(retryAfter):
-			}
+			wait = retryAfter
 			continue
 		}
 		log.Info("backup: snapshot written", "file", filepath.Base(path))
+		wait = Interval
 	}
 }

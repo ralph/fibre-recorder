@@ -49,6 +49,15 @@ type Sources struct {
 	AllowPrivate bool `toml:"allow_private"`
 }
 
+// DatabaseFile is the database's name inside the data folder.
+const DatabaseFile = "fibre-recorder.db"
+
+// DatabasePath is the database file.
+func (c Config) DatabasePath() string { return filepath.Join(c.Paths.Data, DatabaseFile) }
+
+// BackupDir is where database snapshots go.
+func (c Config) BackupDir() string { return filepath.Join(c.Paths.Data, "backups") }
+
 type Refresh struct {
 	Playlists Duration `toml:"playlists"`
 	Guide     Duration `toml:"guide"`

@@ -58,14 +58,11 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	_, statErr := os.Stat(path)
-	existed := statErr == nil
-
 	s, err := connect(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.migrate(ctx, fsys, existed, backupDir); err != nil {
+	if err := s.migrate(ctx, fsys, backupDir); err != nil {
 		s.Close()
 		return nil, err
 	}

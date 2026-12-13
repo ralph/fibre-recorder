@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,13 +53,13 @@ func TestRotateKeepsNewestAndIgnoresOtherFiles(t *testing.T) {
 }
 
 func TestNextDue(t *testing.T) {
-	if d := NextDue(time.Time{}, false, t0); d != 0 {
+	if d := NextDue(time.Time{}, t0); d != 0 {
 		t.Errorf("no snapshot yet: %v, want 0", d)
 	}
-	if d := NextDue(t0, true, t0.Add(20*time.Hour)); d != 4*time.Hour {
+	if d := NextDue(t0, t0.Add(20*time.Hour)); d != 4*time.Hour {
 		t.Errorf("got %v, want 4h", d)
 	}
-	if d := NextDue(t0, true, t0.Add(30*time.Hour)); d != 0 {
+	if d := NextDue(t0, t0.Add(30*time.Hour)); d != 0 {
 		t.Errorf("overdue: got %v, want 0", d)
 	}
 }
@@ -70,7 +71,7 @@ func TestRunSnapshotsDaily(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		Run(ctx, clk, snap, dir, 7, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		Run(ctx, clk, snap, dir, func() int { return 7 }, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		close(done)
 	}()
 
@@ -79,10 +80,8 @@ func TestRunSnapshotsDaily(t *testing.T) {
 	}
 	waitForWaiter(t, clk)
 	clk.Advance(Interval - time.Second)
-	select {
-	case got := <-snap.made:
-		t.Fatalf("snapshot %q before a day passed", got)
-	case <-time.After(50 * time.Millisecond):
+	if n := clk.Waiters(); n != 1 || len(snap.made) != 0 {
+		t.Fatalf("before a day passed: %d waiters, %d snapshots; want 1 and 0", n, len(snap.made))
 	}
 	clk.Advance(time.Second)
 	if got := <-snap.made; got != Name(t0.Add(Interval)) {
@@ -92,12 +91,27 @@ func TestRunSnapshotsDaily(t *testing.T) {
 	<-done
 }
 
-func TestRunOffWhenKeepIsZero(t *testing.T) {
+func TestRunFollowsKeep(t *testing.T) {
+	clk := clock.NewFake(t0)
 	snap := fileSnapshotter{made: make(chan string, 1)}
-	Run(context.Background(), clock.NewFake(t0), snap, t.TempDir(), 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var keep atomic.Int64 // 0: snapshots off, as after a reload with backup.keep = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		Run(ctx, clk, snap, t.TempDir(), func() int { return int(keep.Load()) }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		close(done)
+	}()
+	waitForWaiter(t, clk) // the first check found keep = 0 and waits a day
 	if len(snap.made) != 0 {
-		t.Error("snapshot taken with keep = 0")
+		t.Fatal("snapshot taken with keep = 0")
 	}
+	keep.Store(3)
+	clk.Advance(Interval)
+	if got := <-snap.made; got != Name(t0.Add(Interval)) {
+		t.Fatalf("after keep was turned on: snapshot %q", got)
+	}
+	cancel()
+	<-done
 }
 
 func waitForWaiter(t *testing.T, clk *clock.Fake) {

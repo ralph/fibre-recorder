@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,9 +25,10 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 	}
 	var out []migration
 	for _, e := range entries {
-		num, rest, ok := strings.Cut(strings.TrimSuffix(e.Name(), ".sql"), "_")
+		base, isSQL := strings.CutSuffix(e.Name(), ".sql")
+		num, rest, ok := strings.Cut(base, "_")
 		v, err := strconv.Atoi(num)
-		if !ok || err != nil || !strings.HasSuffix(e.Name(), ".sql") {
+		if !ok || err != nil || !isSQL {
 			return nil, fmt.Errorf("migration %q: name must be NNN_name.sql", e.Name())
 		}
 		body, err := fs.ReadFile(fsys, e.Name())
@@ -36,7 +37,7 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 		}
 		out = append(out, migration{v, rest, string(body)})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })
+	slices.SortFunc(out, func(a, b migration) int { return a.version - b.version })
 	for i := 1; i < len(out); i++ {
 		if out[i].version == out[i-1].version {
 			return nil, fmt.Errorf("two migrations with version %d", out[i].version)
@@ -45,7 +46,7 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 	return out, nil
 }
 
-func (s *Store) migrate(ctx context.Context, fsys fs.FS, existed bool, backupDir string) error {
+func (s *Store) migrate(ctx context.Context, fsys fs.FS, backupDir string) error {
 	all, err := loadMigrations(fsys)
 	if err != nil {
 		return err
@@ -91,7 +92,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, existed bool, backupDir
 	if len(pending) == 0 {
 		return nil
 	}
-	if existed && len(applied) > 0 {
+	if len(applied) > 0 { // an existing database: keep a copy before changing it
 		name := fmt.Sprintf("pre-migration-%03d-%s.db", pending[0].version, time.Now().UTC().Format("20060102T150405Z"))
 		if err := s.Snapshot(ctx, filepath.Join(backupDir, name)); err != nil {
 			return fmt.Errorf("snapshot before migration: %w", err)
