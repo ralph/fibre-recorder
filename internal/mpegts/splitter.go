@@ -14,6 +14,9 @@ type Part struct {
 	// read on its own. The first part that can be is Changed too: what
 	// comes before it is the rest of a picture group whose start we missed.
 	Changed bool
+	// Programme lists the PIDs of the programme's streams, of any kind. It's
+	// only set if Changed is.
+	Programme []int
 }
 
 // Splitter looks for the places in a stream where the format changes: other
@@ -33,6 +36,7 @@ type Splitter struct {
 	tables   [2][]byte // packets of the last PAT and PMT
 	entries  []entry
 	pids     []int
+	partPIDs []int // pids when the current part started
 	streams  map[int]*stream
 	started  bool // a part has
 	settled  bool
@@ -66,7 +70,11 @@ func (s *Splitter) Push(data []byte) []Part {
 	clear := make([]byte, 0, len(s.held)+len(data))
 	emit := func() {
 		if len(clear) > 0 {
-			out = append(out, Part{clear, s.changed})
+			part := Part{Data: clear, Changed: s.changed}
+			if s.changed {
+				part.Programme = s.partPIDs
+			}
+			out = append(out, part)
 			clear, s.changed = nil, false
 		}
 	}
@@ -113,6 +121,7 @@ func (s *Splitter) newPart() {
 		st.shown = st.kind.video() && st.shown // the keyframe belongs to the new part
 		st.fresh = false
 	}
+	s.partPIDs = s.pids
 	s.changed, s.started, s.pending, s.settled = true, true, false, false
 }
 
@@ -141,9 +150,6 @@ func (s *Splitter) VideoReady() bool {
 func (s *Splitter) hasVideo() bool {
 	return slices.ContainsFunc(s.entries, func(e entry) bool { return e.kind.video() })
 }
-
-// Programme lists the PIDs of the programme's streams, of any kind.
-func (s *Splitter) Programme() []int { return s.pids }
 
 // Settle means that a run starts with the streams that have shown up by now:
 // another one that does is a change.

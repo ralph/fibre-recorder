@@ -122,12 +122,15 @@ func TestLateTrack(t *testing.T) {
 func TestStartsAtKeyframe(t *testing.T) {
 	ts := streams.Media{Length: 3 * time.Second}.TS(t)
 	var s Splitter
-	parts := split(&s, ts[200*PacketSize:], 7)
-	if len(parts) != 1 || frames(t, parts[0]) != 50 || !slices.Equal(s.Programme(), []int{0x100, 0x101}) {
-		t.Errorf("%d parts, programme %v", len(parts), s.Programme())
+	if parts := split(&s, ts[200*PacketSize:], 7); len(parts) != 1 || frames(t, parts[0]) != 50 {
+		t.Errorf("%d parts", len(parts))
 	}
 	s = Splitter{}
-	if parts = split(&s, streams.Media{Video: "none", Length: time.Second}.TS(t), 7); len(parts) != 1 || !s.Ready() || s.VideoReady() {
+	if parts := s.Push(ts); len(parts) != 2 || parts[0].Changed || !parts[1].Changed || !slices.Equal(parts[1].Programme, []int{0x100, 0x101}) {
+		t.Errorf("parts %v", parts)
+	}
+	s = Splitter{}
+	if parts := split(&s, streams.Media{Video: "none", Length: time.Second}.TS(t), 7); len(parts) != 1 || !s.Ready() || s.VideoReady() {
 		t.Errorf("radio: %d parts", len(parts))
 	}
 }

@@ -2,6 +2,7 @@
 package fsutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 )
@@ -28,4 +29,20 @@ func WriteNew(path string, data []byte) error {
 		return err
 	}
 	return os.Link(f.Name(), path)
+}
+
+// Replace writes data to path, whole or not at all: it replaces the file
+// there only once the new one is on the disk.
+func Replace(path string, data []byte, mode os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	err = errors.Join(err, f.Chmod(mode), f.Sync(), f.Close())
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }

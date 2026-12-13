@@ -27,3 +27,34 @@ func TestWriteNew(t *testing.T) {
 		t.Errorf("temporary files left: %v", left)
 	}
 }
+
+func TestReplace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "file")
+	for _, want := range []string{"one", "two"} {
+		if err := Replace(path, []byte(want), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(path); string(b) != want {
+			t.Errorf("content %q", b)
+		}
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o644 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+	if files, _ := os.ReadDir(dir); len(files) != 1 {
+		t.Errorf("files left: %v", files)
+	}
+	if err := Replace(filepath.Join(dir, "none", "file"), nil, 0o644); err == nil {
+		t.Error("no error without a folder")
+	}
+}
+
+func TestFree(t *testing.T) {
+	if n, err := Free(t.TempDir()); err != nil || n <= 0 {
+		t.Errorf("%d, %v", n, err)
+	}
+	if _, err := Free(filepath.Join(t.TempDir(), "none")); err == nil {
+		t.Error("no error for a missing folder")
+	}
+}

@@ -1,0 +1,395 @@
+package recorder
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"fibre-recorder/internal/source"
+)
+
+const sec = time.Second
+
+// bubble runs f on fake time.
+func bubble(t *testing.T, f func(t *testing.T, dir string)) {
+	t.Helper()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) { f(t, dir) })
+}
+
+func TestComplete(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 31*sec, times(6, media(6*sec)))
+		res := b.run()
+		b.expect(res, Completed, "", "started")
+		if res.Duration != 30*sec || res.Bytes != 10 || !res.ApplePlayable || res.Missing != sec {
+			t.Errorf("result %+v", res)
+		}
+		if now := time.Since(b.start); now > 32*sec {
+			t.Errorf("ended after %v", now)
+		}
+		want := "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n" +
+			"#EXT-X-MAP:URI=\"001/init.mp4\"\n#EXT-X-PROGRAM-DATE-TIME:" + b.start.UTC().Format("2006-01-02T15:04:05.000Z") + "\n"
+		for i := range 5 {
+			want += fmt.Sprintf("#EXTINF:6.000000,\n001/seg-%05d.m4s\n", i)
+		}
+		if got := b.playlist(); got != want+"#EXT-X-ENDLIST\n" {
+			t.Errorf("playlist:\n%s", got)
+		}
+		runs, err := LoadRuns(dir)
+		if err != nil || len(runs) != 1 || runs[0].Duration() != 30*sec || !runs[0].StartedAt.Equal(b.start) || runs[0].Tracks[0].Codec != "h264" {
+			t.Errorf("runs %+v, %v", runs, err)
+		}
+		if b.src.closed == 0 {
+			t.Error("the source is still open")
+		}
+	})
+}
+
+func TestGap(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 90*sec, steps(
+			times(3, media(6*sec)), // until 18 s
+			failure(15*sec),        // 33 s
+			failure(2*sec),         // tried at 34 s
+			reopened(media(6*sec)), // tried at 38 s, there at 44 s: 20 s are missing
+			times(20, media(6*sec))))
+		res := b.run()
+		b.expect(res, Partial, "gaps", "started", "reconnected [after:connection refused]", "gap [seconds:20]")
+		if res.Missing.Round(sec) < 20*sec || res.Missing > 27*sec {
+			t.Errorf("missing %v", res.Missing)
+		}
+		if !strings.Contains(b.playlist(), "001/seg-00002.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"002/init.mp4\"\n") {
+			t.Errorf("playlist:\n%s", b.playlist())
+		}
+	})
+}
+
+// The source knows how much is missing better than the clock.
+func TestKnownGap(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		hole := boundary(media(6 * sec))
+		hole.Gap = 4 * sec
+		b := newBench(t, dir, 40*sec, steps(times(3, media(6*sec)), hole, times(3, media(6*sec))))
+		b.expect(b.run(), Completed, "", "started", "gap [seconds:4]")
+	})
+}
+
+func TestUnavailable(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 100*sec, []step{failure(0)})
+		b.src.repeat = true
+		var refreshed []time.Duration
+		b.job.Refresh = func(context.Context) error {
+			refreshed = append(refreshed, time.Since(b.start))
+			return errors.New("no")
+		}
+		b.expect(b.run(), Failed, "source_unavailable")
+		var at []int
+		for _, c := range b.src.calls {
+			at = append(at, int(c.Sub(b.start)/sec))
+		}
+		if got := fmt.Sprint(at); got != "[0 1 3 7 15 31 61 91]" {
+			t.Errorf("tried at %s", got)
+		}
+		if len(refreshed) != 1 || refreshed[0] != sec {
+			t.Errorf("refreshed at %v", refreshed)
+		}
+	})
+}
+
+// The wait starts over once a run has media again.
+func TestBackoffStartsOver(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 60*sec, steps(failure(0), failure(0), failure(0), // at 0, 1, 3
+			boundary(media(6*sec)), media(6*sec), failure(0), // at 7; fails at 19
+			reopened(media(6*sec)), times(9, media(6*sec)))) // at 20
+		b.run()
+		if at := b.src.calls[6].Sub(b.start); at != 20*sec {
+			t.Errorf("tried again at %v", at)
+		}
+		if b.events[0] != "started" {
+			t.Errorf("events %v", b.events)
+		}
+	})
+}
+
+func TestUnsupported(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, time.Hour, []step{{err: fmt.Errorf("%w: encrypted", source.ErrUnsupported)}})
+		b.expect(b.run(), Failed, "unsupported_format")
+		if time.Since(b.start) > sec {
+			t.Error("kept trying")
+		}
+	})
+	bubble(t, func(t *testing.T, dir string) { // nothing ffmpeg understands
+		b := newBench(t, dir, 60*sec, []step{boundary(format("", 6*sec))})
+		b.src.repeat = true
+		b.expect(b.run(), Failed, "unsupported_format")
+	})
+	bubble(t, func(t *testing.T, dir string) { // ffmpeg doesn't run
+		b := newBench(t, dir, 60*sec, []step{boundary(media(6 * sec))})
+		b.src.repeat = true
+		b.runner.startErr = errors.New("exec format error")
+		b.expect(b.run(), Failed, "internal")
+	})
+}
+
+// A live edge lags behind the clock, so the stream's own one decides.
+func TestDatedEnd(t *testing.T) {
+	const lag = 20 * sec
+	for name, c := range map[string]struct {
+		stops time.Duration // no more media after that
+		ends  time.Duration
+		want  Outcome
+	}{
+		"waits for the date": {time.Hour, 60*sec + lag, Completed},
+		"not for ever":       {30 * sec, 60*sec + maxLag, Partial},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T, dir string) {
+				b := newBench(t, dir, 60*sec, nil)
+				for at := time.Duration(0); at < min(c.stops, 200*sec); at += 5 * sec {
+					s := dated(media(5*sec), b.start.Add(at+5*sec-lag))
+					b.src.steps = append(b.src.steps, s)
+				}
+				res := b.run()
+				if res.Outcome != c.want {
+					t.Errorf("%s, missing %v", res.Outcome, res.Missing)
+				}
+				if got := time.Since(b.start); got < c.ends-6*sec || got > c.ends+6*sec {
+					t.Errorf("ended after %v, want %v", got, c.ends)
+				}
+			})
+		})
+	}
+}
+
+func TestClockThatIsOff(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 60*sec, nil)
+		for i := range 20 {
+			b.src.steps = append(b.src.steps, dated(media(6*sec), b.start.Add(time.Duration(i)*6*sec-time.Hour)))
+		}
+		b.expect(b.run(), Completed, "", "started")
+		if got := time.Since(b.start); got > 61*sec {
+			t.Errorf("ended after %v", got)
+		}
+	})
+}
+
+func TestLateStart(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 60*sec, steps(media(6*sec), times(9, media(6*sec))))
+		b.job.Start = b.start.Add(-time.Minute)
+		b.expect(b.run(), Partial, "late_start", "started")
+	})
+}
+
+func TestDiskFull(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, time.Hour, []step{media(6 * sec)})
+		b.src.repeat = true
+		b.rec.Free = func(string) (int64, error) {
+			if time.Since(b.start) > 25*sec {
+				return 5, nil
+			}
+			return 100, nil
+		}
+		b.expect(b.run(), Partial, "disk_full", "started")
+		if got := time.Since(b.start); got > 31*sec {
+			t.Errorf("noticed after %v", got)
+		}
+		if !strings.HasSuffix(b.playlist(), "#EXT-X-ENDLIST\n") {
+			t.Error("the playlist has no end")
+		}
+	})
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, time.Hour, nil)
+		b.free = 5
+		b.expect(b.run(), Failed, "disk_full")
+		if len(b.src.calls) > 0 {
+			t.Error("connected with a full disk")
+		}
+	})
+}
+
+func TestStopAndSetEnd(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 60*sec, []step{media(6 * sec)})
+		b.src.repeat = true
+		c := b.rec.Start(t.Context(), b.job)
+		time.Sleep(50 * sec)
+		if s := c.Status(); s.Duration != 48*sec {
+			t.Errorf("status %+v", s)
+		}
+		c.SetEnd(b.start.Add(120 * sec))
+		time.Sleep(50 * sec)
+		select {
+		case <-c.Done():
+			t.Fatal("ended at the old end")
+		default:
+		}
+		c.Stop()
+		<-c.Done()
+		b.expect(c.Result(), Partial, "stopped_by_user", "started")
+		if got := time.Since(b.start); got > 101*sec {
+			t.Errorf("stopped after %v", got)
+		}
+	})
+}
+
+func TestRestart(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 120*sec, []step{media(6 * sec)})
+		b.src.repeat = true
+		ctx, cancel := context.WithCancel(t.Context())
+		c := b.rec.Start(ctx, b.job)
+		time.Sleep(31 * sec)
+		cancel()
+		<-c.Done()
+		if res := c.Result(); !res.Interrupted || res.Outcome != "" || res.Duration != 30*sec {
+			t.Errorf("result %+v", res)
+		}
+		if strings.Contains(b.playlist(), "ENDLIST") {
+			t.Error("the playlist says it's over")
+		}
+		// What a crash leaves behind.
+		for _, f := range []string{"001/seg-00005.m4s", "001/ffmpeg.m3u8.tmp", "003/init.mp4"} {
+			path := filepath.Join(dir, runsDir, f)
+			os.MkdirAll(filepath.Dir(path), 0o755)
+			if err := os.WriteFile(path, []byte("half"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(20 * sec)
+		again := newBench(t, dir, 0, []step{media(6 * sec)})
+		again.src.repeat = true
+		again.job.Start, again.job.End = b.job.Start, b.job.End
+		res := again.run()
+		again.expect(res, Partial, "gaps", "reconnected [after:the recorder was restarted]", "gap [seconds:21]")
+		if want := 30*sec + 66*sec; res.Duration != want {
+			t.Errorf("duration %v, want %v", res.Duration, want)
+		}
+		list := again.playlist()
+		if !strings.Contains(list, "001/seg-00004.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"002/init.mp4\"") || strings.Contains(list, "001/seg-00005") || !strings.HasSuffix(list, "ENDLIST\n") {
+			t.Errorf("playlist:\n%s", list)
+		}
+		for _, f := range []string{"001/seg-00005.m4s", "001/ffmpeg.m3u8.tmp", "003"} {
+			if _, err := os.Stat(filepath.Join(dir, runsDir, f)); err == nil {
+				t.Errorf("%s is still there", f)
+			}
+		}
+	})
+}
+
+func TestFormatChange(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 48*sec, steps(times(3, media(6*sec)),
+			boundary(format("mpeg2video 720", 6*sec)), format("mpeg2video 720", 6*sec),
+			boundary(media(6*sec)), boundary(media(6*sec)), times(9, media(6*sec))))
+		res := b.run()
+		b.expect(res, Completed, "", "started", "part_started", "part_started")
+		if res.ApplePlayable {
+			t.Error("MPEG-2 doesn't play on Apple's devices")
+		}
+		if n := strings.Count(b.playlist(), "#EXT-X-DISCONTINUITY\n"); n != 3 {
+			t.Errorf("%d discontinuities", n)
+		}
+	})
+}
+
+// The playlist only grows at its end, also while an old run still finishes.
+func TestRunsOverlap(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 60*sec, steps(times(2, media(6*sec)), boundary(media(2*sec)), times(40, media(2*sec))))
+		b.runner.slow = 9 * sec
+		c := b.rec.Start(t.Context(), b.job)
+		last := ""
+		for range 115 {
+			time.Sleep(sec / 2)
+			got, _ := os.ReadFile(filepath.Join(dir, LiveFile))
+			if !strings.HasPrefix(string(got), last) {
+				t.Fatalf("after %v:\n%s\nwas:\n%s", time.Since(b.start), got, last)
+			}
+			last = string(got)
+		}
+		<-c.Done()
+		b.expect(c.Result(), Completed, "", "started")
+	})
+}
+
+func TestFFmpegCrashes(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 120*sec, steps(times(4, media(6*sec)), boundary(media(6*sec)), times(40, media(6*sec))))
+		c := b.rec.Start(t.Context(), b.job)
+		time.Sleep(25 * sec)
+		synctest.Wait()
+		b.runner.started[0].crash(errors.New("signal: killed"))
+		<-c.Done()
+		b.expect(c.Result(), Completed, "", "started", "reconnected [after:the recorder has a problem: signal: killed]", "gap [seconds:2]")
+		if len(b.runner.started) != 2 {
+			t.Errorf("%d processes", len(b.runner.started))
+		}
+	})
+}
+
+// A run that came to nothing doesn't hide what it lost.
+func TestEmptyRun(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		nothing := boundary(format("h264 1280", 0))
+		nothing.wait, nothing.Data = 20*sec, []byte(" ")
+		b := newBench(t, dir, 90*sec, steps(times(2, media(6*sec)), nothing, boundary(media(6*sec)), times(20, media(6*sec))))
+		b.expect(b.run(), Partial, "gaps", "started", "gap [seconds:20]")
+		if _, err := os.Stat(filepath.Join(dir, "runs/002")); err == nil {
+			t.Error("the empty run is still there")
+		}
+	})
+}
+
+func TestSameFormat(t *testing.T) {
+	a := []Track{{Type: "video", Codec: "h264", Width: 1280, Config: "x", Language: "deu", Profile: "Main"}, {Type: "audio", Codec: "aac"}}
+	b := []Track{{Type: "video", Codec: "h264", Width: 1280, Config: "x"}, {Type: "audio", Codec: "aac"}}
+	if !SameFormat(a, b) || SameFormat(a, b[:1]) {
+		t.Error("tracks that differ in name only fit together")
+	}
+	b[0].Config = "y"
+	if SameFormat(a, b) {
+		t.Error("another decoder configuration doesn't fit")
+	}
+}
+
+// After a power cut the manifest can know more than the disk has.
+func TestLoadRunsTrustsTheDisk(t *testing.T) {
+	dir := t.TempDir()
+	for n := 1; n <= 2; n++ {
+		path := runDir(dir, n)
+		os.MkdirAll(path, 0o755)
+		r := Run{Number: n}
+		for i := range 3 {
+			name := fmt.Sprintf("seg-%05d.m4s", i)
+			r.Segments = append(r.Segments, Segment{name, 6, 4})
+			os.WriteFile(filepath.Join(path, name), []byte("data"), 0o644)
+		}
+		os.WriteFile(filepath.Join(path, "init.mp4"), []byte("init"), 0o644)
+		if err := r.save(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(runDir(dir, 1), "seg-00001.m4s"), nil, 0o644)
+	os.Remove(filepath.Join(runDir(dir, 2), "init.mp4"))
+	runs, err := LoadRuns(dir)
+	if err != nil || len(runs) != 1 || len(runs[0].Segments) != 1 {
+		t.Fatalf("runs %+v, %v", runs, err)
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, "runs", "*", "*"))
+	if len(left) != 3 {
+		t.Errorf("files %v", left)
+	}
+}

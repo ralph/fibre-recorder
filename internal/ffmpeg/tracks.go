@@ -80,11 +80,9 @@ func belongs(s Stream, programme []int) bool {
 	return programme == nil || slices.Contains(programme, s.ID)
 }
 
-// ApplePlayable reports whether Apple's players can play the video.
-func ApplePlayable(tracks []Track) bool {
-	return !slices.ContainsFunc(tracks, func(t Track) bool {
-		return t.Type == "video" && t.Codec != "h264" && t.Codec != "hevc"
-	})
+// ApplePlays reports whether Apple's players can play a track we recorded.
+func ApplePlays(kind, codec string) bool {
+	return kind != "video" || codec == "h264" || codec == "hevc"
 }
 
 // File names in a run's folder.

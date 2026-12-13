@@ -116,7 +116,7 @@ func TestRecord(t *testing.T) {
 			if g := strings.Join(got, ", "); g != c.want {
 				t.Errorf("recorded %q, want %q", g, c.want)
 			}
-			if ApplePlayable(tracks) != c.plays {
+			if ApplePlays(tracks[0].Type, tracks[0].Codec) != c.plays {
 				t.Errorf("playable: %v", !c.plays)
 			}
 		})
