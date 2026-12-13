@@ -9,19 +9,22 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/scheduler"
 )
 
 // Deps is what the handlers need.
 type Deps struct {
-	DB       Pinger
-	Auth     *auth.Store
-	Library  *library.Library
-	Admin    auth.AdminToken
-	Limiter  *auth.Limiter
-	Config   func() *config.Config // the live settings (SIGHUP replaces them)
-	ServerID string
-	Log      *slog.Logger
-	Clock    clock.Clock
+	DB      Pinger
+	Auth    *auth.Store
+	Library *library.Library
+	// Recordings books and keeps the recordings.
+	Recordings *scheduler.Scheduler
+	Admin      auth.AdminToken
+	Limiter    *auth.Limiter
+	Config     func() *config.Config // the live settings (SIGHUP replaces them)
+	ServerID   string
+	Log        *slog.Logger
+	Clock      clock.Clock
 }
 
 type server struct {
@@ -65,6 +68,12 @@ func (s *server) routes() []route {
 		{"GET", "/api/v1/channels", token, s.listChannels},
 		{"GET", "/api/v1/channels/{id}", token, s.getChannel},
 		{"GET", "/api/v1/guide", token, s.guide},
+		{"POST", "/api/v1/recordings", token, s.addRecording},
+		{"GET", "/api/v1/recordings", token, s.listRecordings},
+		{"GET", "/api/v1/recordings/{id}", token, s.getRecording},
+		{"PATCH", "/api/v1/recordings/{id}", token, s.updateRecording},
+		{"DELETE", "/api/v1/recordings/{id}", token, s.deleteRecording},
+		{"POST", "/api/v1/recordings/{id}/cancel", token, s.cancelRecording},
 	}
 }
 

@@ -148,7 +148,13 @@ func (s *server) updatePlaylist(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deletePlaylist(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.Library.Delete(r.Context(), id); err != nil {
+	err := s.Library.Delete(r.Context(), id)
+	var used *library.InUseError
+	if errors.As(err, &used) {
+		problemWith(w, http.StatusConflict, codePlaylistInUse, "cancel the recordings on this playlist's channels first", map[string]any{"recordings": used.Recordings})
+		return
+	}
+	if err != nil {
 		s.libraryError(w, r, err, "playlist")
 		return
 	}

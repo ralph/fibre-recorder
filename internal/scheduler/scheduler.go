@@ -1,0 +1,307 @@
+// Package scheduler keeps the recordings: it books them, starts and ends them
+// in time, has them finalized, and goes on after a restart (spec §5, §6).
+//
+// The database is the only truth. Bookings change it and wake up Run, which
+// compares it with what is going on and does what is due. A restart is
+// nothing special: nothing is going on yet.
+package scheduler
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"fibre-recorder/internal/clock"
+	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/finalize"
+	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/recorder"
+	"fibre-recorder/internal/source"
+)
+
+// lookEvery is how often Run looks at everything, if nothing is due before:
+// the guide may have changed, or the clock. It only reads then, so that the
+// disks can sleep.
+const lookEvery = 30 * time.Second
+
+// Options configures New. All are required.
+type Options struct {
+	DB      *sql.DB
+	Clock   clock.Clock
+	Log     *slog.Logger
+	Config  func() *config.Config
+	Library *library.Library
+	Fetch   source.Fetcher // for the streams
+	Runner  recorder.Runner
+	// Free is how much space is left where path is: fsutil.Free.
+	Free     func(path string) (int64, error)
+	Finalize *finalize.Finalizer
+}
+
+// Scheduler is the recordings.
+type Scheduler struct {
+	Options
+	wake chan struct{}
+
+	mu   sync.Mutex
+	jobs map[string]*job // by recording
+
+	// For tests.
+	capture  func(ctx context.Context, j recorder.Job) capture
+	finalize finalizer
+}
+
+// capture is a *recorder.Capture.
+type capture interface {
+	SetEnd(time.Time)
+	Stop()
+	Status() recorder.Status
+	Done() <-chan struct{}
+	Result() recorder.Result
+}
+
+// finalizer is a *finalize.Finalizer.
+type finalizer interface {
+	Run(ctx context.Context, j finalize.Job) (finalize.Info, error)
+	Thumbnail(ctx context.Context, dir string) error
+}
+
+// New returns a Scheduler. Run does the work.
+func New(o Options) *Scheduler {
+	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, finalize: o.Finalize}
+	s.capture = func(ctx context.Context, j recorder.Job) capture {
+		r := o.Config().Recording
+		rec := &recorder.Recorder{Runner: o.Runner, Clock: o.Clock, Log: o.Log, Free: o.Free,
+			Reserve: int64(r.DiskReserve), Tolerance: r.GapTolerance.Duration}
+		return rec.Start(ctx, j)
+	}
+	return s
+}
+
+// Run records until ctx ends. It returns once everything has stopped, at
+// most about 15 s later; what was interrupted goes on the next time.
+func (s *Scheduler) Run(ctx context.Context) {
+	for ctx.Err() == nil {
+		next, err := s.pass(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.Log.Error("the recordings can't be looked after", "err", err)
+			}
+			next = s.Clock.Now().Add(lookEvery)
+		}
+		select {
+		case <-ctx.Done():
+		case <-s.wake:
+		case <-s.Clock.After(next.Sub(s.Clock.Now())):
+		}
+	}
+	s.mu.Lock()
+	jobs := slices.Collect(maps.Values(s.jobs))
+	s.mu.Unlock()
+	for _, j := range jobs {
+		<-j.done
+	}
+}
+
+// poke wakes Run up.
+func (s *Scheduler) poke() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// pass does everything that's due and returns when there's more to do.
+func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
+	now := s.Clock.Now()
+	next := now.Add(lookEvery)
+	var open []*Recording
+	err := s.tx(ctx, func(tx *sql.Tx) (err error) {
+		if open, err = find(ctx, tx, `WHERE r.open = 1 ORDER BY r.id`); err != nil {
+			return err
+		}
+		for _, r := range open {
+			if err := s.follow(ctx, tx, r, now); err != nil {
+				return err
+			}
+		}
+		if err := s.replan(ctx, tx, open, now, nil); err != nil {
+			return err
+		}
+		if err := s.startDue(ctx, tx, open, now); err != nil {
+			return err
+		}
+		return s.saveAll(ctx, tx, open, now)
+	})
+	if err != nil {
+		return next, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := map[string]bool{}
+	for _, r := range open {
+		ids[r.ID] = r.Open
+		switch j := s.jobs[r.ID]; {
+		case r.Status == StatusScheduled:
+			for _, t := range []time.Time{r.connects(), r.EffectiveStart, r.EffectiveEnd} {
+				if t.After(now) {
+					next = earlier(next, t)
+				}
+			}
+		case !r.Open:
+		case j == nil:
+			s.jobs[r.ID] = s.begin(ctx, r)
+		case r.Status == StatusRecording && j.capture != nil:
+			if !r.StoppedAt.IsZero() {
+				j.capture.Stop()
+			} else {
+				j.capture.SetEnd(r.EffectiveEnd)
+			}
+			if r.End.After(now) { // then others may take over
+				next = earlier(next, r.End)
+			}
+		}
+		s.freshenGuide(ctx, r, now)
+	}
+	// What has stopped without finishing waits for the next start.
+	maps.DeleteFunc(s.jobs, func(id string, j *job) bool {
+		select {
+		case <-j.done:
+			return !ids[id]
+		default:
+			return false
+		}
+	})
+	return next, nil
+}
+
+// replan works out the windows again and tells when neighbours share their
+// padding. isNew is a booking that isn't in the database yet.
+func (s *Scheduler) replan(ctx context.Context, tx *sql.Tx, recs []*Recording, now time.Time, isNew *Recording) error {
+	type window struct{ start, end time.Time }
+	before := map[string]window{}
+	for _, r := range recs {
+		before[r.ID] = window{r.EffectiveStart, r.EffectiveEnd}
+	}
+	plan(recs, s.Config().Recording.MaxConcurrent, now)
+	for _, r := range recs {
+		if r.rival == "" || r != isNew && before[r.ID].end.Equal(r.EffectiveEnd) && before[r.ID].start.Equal(r.EffectiveStart) {
+			continue
+		}
+		if err := addEvent(ctx, tx, r.ID, now, EventConflict, map[string]any{"recordings": []string{r.rival}, "start": r.EffectiveStart, "end": r.EffectiveEnd}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// startDue turns recordings that are due into running ones, as far as there
+// is room, and gives up on those whose time has passed.
+func (s *Scheduler) startDue(ctx context.Context, tx *sql.Tx, open []*Recording, now time.Time) error {
+	running := slices.DeleteFunc(slices.Clone(open), func(r *Recording) bool { return r.Status != StatusRecording })
+	due := slices.DeleteFunc(slices.Clone(open), func(r *Recording) bool { return r.Status != StatusScheduled || now.Before(r.connects()) })
+	slices.SortStableFunc(due, func(a, b *Recording) int { return a.EffectiveStart.Compare(b.EffectiveStart) })
+	for _, r := range due {
+		if !now.Before(r.EffectiveEnd) {
+			reason := Missed
+			if r.Waiting {
+				reason = Conflict
+			}
+			if err := s.fail(ctx, tx, r, now, reason, nil); err != nil {
+				return err
+			}
+			continue
+		}
+		var others []string // of the same playlist
+		for _, o := range running {
+			if r.limit > 0 && o.playlist == r.playlist {
+				others = append(others, o.ID)
+			}
+		}
+		full := r.limit > 0 && len(others) >= r.limit
+		if len(running) >= s.Config().Recording.MaxConcurrent {
+			full, others = true, nil
+			for _, o := range running {
+				others = append(others, o.ID)
+			}
+		}
+		if full {
+			if now.Before(r.EffectiveStart) || r.Waiting {
+				continue // the one before has to let go first
+			}
+			r.Waiting = true
+			if err := addEvent(ctx, tx, r.ID, now, EventConflict, map[string]any{"recordings": others}); err != nil {
+				return err
+			}
+			continue
+		}
+		r.Status, r.StartedAt = StatusRecording, now
+		if r.Dir == "" {
+			r.Dir = finalize.Folder(r.ChannelName, r.Title, r.Start.Local(), r.ID)
+		}
+		running = append(running, r)
+	}
+	return nil
+}
+
+// fail ends a recording that has no media.
+func (s *Scheduler) fail(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time, reason recorder.Reason, detail map[string]any) error {
+	r.Status, r.Reasons, r.Outcome = StatusFailed, []recorder.Reason{reason}, recorder.Failed
+	r.Open, r.PlaybackAvailable, r.FinishedAt = false, false, now
+	d := map[string]any{"reasons": r.Reasons}
+	maps.Copy(d, detail)
+	s.Log.Warn("a recording failed", "recording", r.ID, "reason", reason)
+	return addEvent(ctx, tx, r.ID, now, EventFailed, d)
+}
+
+func (s *Scheduler) saveAll(ctx context.Context, tx *sql.Tx, recs []*Recording, now time.Time) error {
+	for _, r := range recs {
+		if err := save(ctx, tx, r, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// tx runs f in a transaction that has the write lock from the start, so
+// that what f reads is still true when it writes.
+func (s *Scheduler) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := f(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// folder is where a recording's files are.
+func (s *Scheduler) folder(r *Recording) string {
+	return filepath.Join(s.Config().Paths.Recordings, r.Dir)
+}
+
+// removeFolder deletes a recording's files. Links that lead out of the
+// recordings folder aren't followed.
+func (s *Scheduler) removeFolder(r *Recording) error {
+	// It's always year/name. Anything else could be a year, or all of them.
+	dir := filepath.Clean(r.Dir)
+	if !filepath.IsLocal(dir) || filepath.Dir(dir) == "." {
+		return fmt.Errorf("recording %s has no folder of its own", r.ID)
+	}
+	root, err := os.OpenRoot(s.Config().Paths.Recordings)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.RemoveAll(dir)
+}

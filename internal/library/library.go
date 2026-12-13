@@ -55,11 +55,14 @@ type Library struct {
 	// refreshMu runs one refresh at a time: Run is the only caller in the
 	// server, but RefreshPlaylist and RefreshGuide are exported.
 	refreshMu sync.Mutex
+
+	soonMu sync.Mutex
+	soon   map[string]time.Time // kind and id → when RefreshSoon last asked
 }
 
 // New returns a Library. cfg gives the live settings (refresh intervals).
 func New(db *sql.DB, clk clock.Clock, fetch Fetcher, cfg func() *config.Config, log *slog.Logger) *Library {
-	return &Library{db: db, clk: clk, fetch: fetch, cfg: cfg, log: log, wake: make(chan struct{}, 1)}
+	return &Library{db: db, clk: clk, fetch: fetch, cfg: cfg, log: log, wake: make(chan struct{}, 1), soon: map[string]time.Time{}}
 }
 
 // Playlist is a playlist as the API shows it, minus the redaction.
@@ -379,16 +382,39 @@ func (l *Library) Update(ctx context.Context, id string, in Input) (Playlist, er
 	return l.Get(ctx, id)
 }
 
-// Delete removes a playlist with its channels and guide.
+// InUseError is a playlist that can't be deleted, because these recordings
+// still need its channels.
+type InUseError struct{ Recordings []string }
+
+func (e *InUseError) Error() string {
+	return "recordings on this playlist's channels are scheduled or running"
+}
+
+// Delete removes a playlist with its channels and guide. Finished recordings
+// stay.
 func (l *Library) Delete(ctx context.Context, id string) error {
-	res, err := l.db.ExecContext(ctx, `DELETE FROM playlists WHERE id = ?`, id)
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT r.id FROM recordings r JOIN channels c ON c.id = r.channel_id
+		WHERE c.playlist_id = ? AND r.open = 1 AND r.status IN ('scheduled', 'recording') ORDER BY r.id`, id)
+	used, err := collect(rows, err, func(row scanner) (id string, err error) { return id, row.Scan(&id) })
+	if err != nil {
+		return err
+	}
+	if len(used) > 0 {
+		return &InUseError{used}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM playlists WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // RequestRefresh makes a playlist and its guide due now.
@@ -403,6 +429,44 @@ func (l *Library) RequestRefresh(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	l.poke()
+	return nil
+}
+
+// minReload is how often a playlist is loaded again at most because its
+// streams don't work.
+const minReload = 5 * time.Minute
+
+// ReloadPlaylist loads a playlist again, unless that was tried just now: a
+// recording gets nothing from a stream, so its URL may have expired.
+func (l *Library) ReloadPlaylist(ctx context.Context, id string) error {
+	return l.refreshSoon(ctx, id, kindPlaylist, minReload)
+}
+
+// FreshenGuide loads a playlist's guide again if it's older than age, for a
+// programme that is about to start or end.
+func (l *Library) FreshenGuide(ctx context.Context, id string, age time.Duration) error {
+	return l.refreshSoon(ctx, id, kindGuide, age)
+}
+
+// refreshSoon makes a refresh due now, unless the last one or the last
+// request is younger than age. It isn't a new generation: one that runs
+// right now is as good.
+func (l *Library) refreshSoon(ctx context.Context, id, kind string, age time.Duration) error {
+	l.soonMu.Lock()
+	defer l.soonMu.Unlock()
+	now := l.clk.Now()
+	if at, ok := l.soon[kind+id]; ok && now.Sub(at) < age {
+		return nil
+	}
+	res, err := l.db.ExecContext(ctx, `UPDATE playlists SET `+kind+`_next_at = ?1 WHERE id = ?2
+		AND `+kind+`_next_at > ?1 AND coalesce(`+kind+`_refreshed_at, '') <= ?3`, store.Time(now), id, store.Time(now.Add(-age)))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		l.soon[kind+id] = now
+		l.poke()
+	}
 	return nil
 }
 

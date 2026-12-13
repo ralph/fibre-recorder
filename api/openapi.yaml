@@ -28,6 +28,8 @@ tags:
       Playlists the clients push, their channels and the guide. Playlist,
       guide and stream URLs often carry subscription credentials: the API
       never returns them in full (`https://host/•••`).
+  - name: recordings
+    description: Booking recordings, and what became of them.
 
 paths:
   /healthz:
@@ -311,10 +313,11 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ID"
       responses:
-        "204": { description: Deleted. }
+        "204": { description: Deleted. Finished recordings stay. }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/PlaylistInUse" }
         "429": { $ref: "#/components/responses/TooManyFailures" }
 
   /api/v1/playlists/{id}/refresh:
@@ -424,6 +427,202 @@ paths:
         "403": { $ref: "#/components/responses/Refused" }
         "429": { $ref: "#/components/responses/TooManyFailures" }
 
+  /api/v1/recordings:
+    post:
+      tags: [recordings]
+      operationId: addRecording
+      summary: Book a recording, or record now
+      description: |
+        Say what to record with exactly one of `programme`, `start_at` (with
+        `end_at`) and `now`. With `now`, the recording ends with the programme
+        that is on (and follows it if it overruns), or after
+        `duration_seconds`, or at `end_at`.
+
+        If there would be more recordings at once than the server or the
+        playlist allows, and only through their padding, the earlier one ends
+        half a minute before the later one's start, and the later one goes
+        without its padding before. Otherwise it's a 409 (`conflict`) that
+        lists the others, and nothing is booked.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: |
+            Any unique text, at most 200 bytes. The same booking with the same
+            key returns the same recording (200) for a day, so it's safe to
+            send again. With another booking, or if the recording was deleted,
+            it's a 409 (`idempotency_key_reused`).
+          schema: { type: string, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [channel_id]
+              properties:
+                channel_id: { type: string }
+                title: { type: string, maxLength: 200, description: "Default: the programme's, else the channel's name." }
+                programme:
+                  type: object
+                  description: The guide's entry on this channel with this start and title.
+                  additionalProperties: false
+                  required: [start, title]
+                  properties:
+                    start: { type: string, format: date-time }
+                    title: { type: string }
+                start_at: { type: string, format: date-time, description: "Without padding. May be past: the rest is recorded." }
+                end_at: { type: string, format: date-time }
+                now: { type: boolean }
+                duration_seconds: { type: integer, minimum: 60, description: Only with now. }
+                follow_guide: { type: boolean, description: "Move with the programme. Default: true for a programme." }
+                padding_before_seconds: { type: integer, minimum: 0, maximum: 7200, description: "Default: the server's setting. Not with now." }
+                padding_after_seconds: { type: integer, minimum: 0, maximum: 7200, description: "Default: the server's setting, or none for now with an end of its own." }
+      responses:
+        "201":
+          description: Booked. With `now`, capture starts right away.
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recording" }
+        "200":
+          description: The `Idempotency-Key` was known. This is the recording as it is now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recording" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    get:
+      tags: [recordings]
+      operationId: listRecordings
+      summary: Recordings in the order they were booked
+      parameters:
+        - name: status
+          in: query
+          description: Only these (repeat the parameter).
+          schema: { type: array, items: { $ref: "#/components/schemas/RecordingStatus" } }
+          explode: true
+        - name: channel
+          in: query
+          schema: { type: string }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page. `ETag` is set; send it back in `If-None-Match`.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Recording" }
+                  next_cursor: { type: string, description: Present when there is another page. }
+        "304": { description: Unchanged since the given ETag. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/recordings/{id}:
+    get:
+      tags: [recordings]
+      operationId: getRecording
+      summary: One recording with its files and events
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The recording.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecordingDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    patch:
+      tags: [recordings]
+      operationId: updateRecording
+      summary: Change a recording
+      description: |
+        Anything while it's scheduled; new times end following the guide.
+        While it's recording, only `end_at`, and only to later. After that
+        it's a 409 (`invalid_state`).
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200 }
+                start_at: { type: string, format: date-time }
+                end_at: { type: string, format: date-time }
+                padding_before_seconds: { type: integer, minimum: 0, maximum: 7200 }
+                padding_after_seconds: { type: integer, minimum: 0, maximum: 7200 }
+      responses:
+        "200":
+          description: The changed recording.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recording" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    delete:
+      tags: [recordings]
+      operationId: deleteRecording
+      summary: Delete a recording and its files
+      description: "Not while it's `recording` or `finalizing` (409, `invalid_state`)."
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/recordings/{id}/cancel:
+    post:
+      tags: [recordings]
+      operationId: cancelRecording
+      summary: Call off a recording, or stop it
+      description: |
+        A scheduled one becomes `cancelled`. A running one gets `stopped_at`
+        and ends within some seconds; what is there stays as a `partial`
+        recording. Calling it again changes nothing.
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The recording.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recording" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
 components:
   securitySchemes:
     bearer:
@@ -476,7 +675,18 @@ components:
             - public_address_refused
             - proxy_required
             - https_required
+            - conflict
+            - invalid_state
+            - idempotency_key_reused
+            - playlist_in_use
             - internal
+        recordings:
+          type: array
+          description: |
+            With `conflict`: the recordings in the way (`id`, `title`,
+            `channel_name`, `effective_start`, `effective_end`, `status`).
+            With `playlist_in_use`: their ids.
+          items: { type: [object, string] }
 
     Device:
       type: object
@@ -572,6 +782,105 @@ components:
         category: { type: string }
         image: { type: string, format: uri }
 
+    RecordingStatus:
+      type: string
+      description: |
+        `completed`: all of it. `partial`: there are media, but `reasons` says
+        what's wrong. `failed`: there's nothing to play.
+      enum: [scheduled, recording, finalizing, completed, partial, failed, cancelled]
+
+    Recording:
+      type: object
+      required: [id, origin, title, channel_name, follow_guide, start_at, end_at, padding_before_seconds, padding_after_seconds,
+        effective_start, effective_end, status, playback_available, apple_playable, duration_seconds, bytes, created_at, updated_at]
+      properties:
+        id: { type: string }
+        origin: { type: string, enum: [programme, manual, now] }
+        title: { type: string }
+        channel_id: { type: string, description: Absent once its playlist is deleted. }
+        channel_name: { type: string, description: As it was when the recording was booked. }
+        programme:
+          type: object
+          description: The guide's entry when the recording was booked. It never changes.
+          required: [title, start, end]
+          properties:
+            title: { type: string }
+            subtitle: { type: string }
+            description: { type: string }
+            episode: { type: string }
+            category: { type: string }
+            image: { type: string, format: uri }
+            start: { type: string, format: date-time }
+            end: { type: string, format: date-time }
+        follow_guide: { type: boolean }
+        start_at: { type: string, format: date-time, description: Without padding; moves with the guide. }
+        end_at: { type: string, format: date-time }
+        padding_before_seconds: { type: integer }
+        padding_after_seconds: { type: integer }
+        effective_start: { type: string, format: date-time, description: "With padding, less what neighbours need." }
+        effective_end: { type: string, format: date-time }
+        status: { $ref: "#/components/schemas/RecordingStatus" }
+        reasons:
+          type: array
+          items:
+            type: string
+            enum: [late_start, gaps, stopped_by_user, disk_full, conflict, missed, source_unavailable, unsupported_format, internal]
+        stopped_at: { type: string, format: date-time }
+        playback_available: { type: boolean, description: "There is something to play, also while it's recording." }
+        apple_playable: { type: boolean, description: Apple's players can play all of it. }
+        duration_seconds: { type: number, description: Of the media so far. }
+        bytes: { type: integer }
+        tracks: { type: array, items: { $ref: "#/components/schemas/Track" } }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    RecordingDetail:
+      allOf:
+        - $ref: "#/components/schemas/Recording"
+        - type: object
+          required: [parts, events]
+          properties:
+            parts:
+              type: array
+              description: "The video files, one per format. Empty until they're made."
+              items:
+                type: object
+                required: [file, started_at, duration_seconds, bytes, tracks]
+                properties:
+                  file: { type: string }
+                  started_at: { type: string, format: date-time }
+                  duration_seconds: { type: number }
+                  bytes: { type: integer }
+                  tracks: { type: array, items: { $ref: "#/components/schemas/Track" } }
+            events:
+              type: array
+              description: What happened, oldest first.
+              items:
+                type: object
+                required: [at, kind]
+                properties:
+                  at: { type: string, format: date-time }
+                  kind:
+                    type: string
+                    description: More may be added; skip those you don't know.
+                    examples: [scheduled, changed, moved_by_guide, guide_ambiguous, conflict, late_start, started, gap, reconnected, part_started, audio_converted, track_skipped, stopped, cancelled, mp4_pending, finished, failed]
+                  detail: { type: object, description: Depends on the kind. }
+
+    Track:
+      type: object
+      required: [type, codec]
+      properties:
+        type: { type: string, enum: [video, audio] }
+        codec: { type: string }
+        profile: { type: string }
+        language: { type: string }
+        width: { type: integer }
+        height: { type: integer }
+        sample_rate: { type: integer }
+        channels: { type: integer }
+
   responses:
     Ready:
       description: Readiness, naming failing checks only.
@@ -614,6 +923,20 @@ components:
           schema: { $ref: "#/components/schemas/Problem" }
     LimitReached:
       description: A server limit is reached (`limit_reached`), e.g. 100 playlists.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Conflict:
+      description: |
+        No room next to other recordings (`conflict`), not possible in the
+        recording's status (`invalid_state`), an `Idempotency-Key` that was
+        used for something else (`idempotency_key_reused`), or too many
+        scheduled recordings (`limit_reached`).
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    PlaylistInUse:
+      description: Recordings on its channels are scheduled or running (`playlist_in_use`).
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

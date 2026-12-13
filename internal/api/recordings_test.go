@@ -1,0 +1,156 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+type recordingResp struct {
+	ID              string         `json:"id"`
+	Title           string         `json:"title"`
+	Status          string         `json:"status"`
+	ChannelID       string         `json:"channel_id"`
+	Programme       map[string]any `json:"programme"`
+	FollowGuide     bool           `json:"follow_guide"`
+	EffectiveStart  time.Time      `json:"effective_start"`
+	EffectiveEnd    time.Time      `json:"effective_end"`
+	PaddingBefore   int            `json:"padding_before_seconds"`
+	DurationSeconds float64        `json:"duration_seconds"`
+	Parts           []any          `json:"parts"`
+	Events          []struct {
+		Kind   string         `json:"kind"`
+		Detail map[string]any `json:"detail"`
+	} `json:"events"`
+}
+
+// withChannels adds a playlist with two channels and a guide, and returns
+// its id and theirs.
+func (f *fixture) withChannels(t *testing.T) (playlist, one, two string) {
+	t.Helper()
+	f.net[testPlaylistURL] = "#EXTM3U url-tvg=\"" + testGuideURL + "\"\n#EXTINF:-1 tvg-id=\"one.example\",One\nhttp://iptv.example.invalid/live/u/hunter2/1.ts\n" +
+		"#EXTINF:-1,Two\nhttp://iptv.example.invalid/live/u/hunter2/2.ts\n"
+	f.net[testGuideURL] = `<tv><programme start="` + t0.Add(time.Hour).Format("20060102150405 -0700") + `" stop="` + t0.Add(2*time.Hour).Format("20060102150405 -0700") +
+		`" channel="one.example"><title>News</title><desc>Today.</desc><category>Info</category></programme></tv>`
+	rec := f.do("POST", "/api/v1/playlists", f.admin, `{"name":"Home","url":"`+testPlaylistURL+`"}`)
+	playlist = decode[playlistResp](t, rec.Body.String()).ID
+	f.lib.RefreshPlaylist(context.Background(), playlist)
+	f.lib.RefreshGuide(context.Background(), playlist)
+	channels := decode[pageJSON[struct{ ID string }]](t, f.do("GET", "/api/v1/channels", f.admin, "").Body.String())
+	if len(channels.Items) != 2 {
+		t.Fatalf("%+v", channels)
+	}
+	return playlist, channels.Items[0].ID, channels.Items[1].ID
+}
+
+func TestRecordingLifecycle(t *testing.T) {
+	f := newFixture(t, nil)
+	playlist, one, two := f.withChannels(t)
+
+	body := `{"channel_id":"` + one + `","programme":{"start":"2026-12-13T22:00:00+01:00","title":"News"},"padding_before_seconds":60}`
+	rec := f.do("POST", "/api/v1/recordings", f.admin, body, header("Idempotency-Key", "k1"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	r := decode[recordingResp](t, rec.Body.String())
+	if rec.Header().Get("Location") != "/api/v1/recordings/"+r.ID || r.Title != "News" || r.Status != "scheduled" || r.Programme["category"] != "Info" || r.Programme["description"] != "Today." ||
+		!r.FollowGuide || r.PaddingBefore != 60 || !r.EffectiveStart.Equal(t0.Add(59*time.Minute)) || !r.EffectiveEnd.Equal(t0.Add(130*time.Minute)) {
+		t.Errorf("%s", rec.Body)
+	}
+	// The same with its members in another order is the same.
+	body = `{"programme":{"title":"News","start":"2026-12-13T21:00:00Z"},"padding_before_seconds":60,"channel_id":"` + one + `"}`
+	if rec := f.do("POST", "/api/v1/recordings", f.admin, strings.Replace(body, "21:00:00Z", "22:00:00+01:00", 1), header("Idempotency-Key", "k1")); rec.Code != http.StatusOK ||
+		decode[recordingResp](t, rec.Body.String()).ID != r.ID {
+		t.Errorf("again: %d %s", rec.Code, rec.Body)
+	}
+	wantProblem(t, f.do("POST", "/api/v1/recordings", f.admin, `{"channel_id":"`+two+`","now":true}`, header("Idempotency-Key", "k1")), http.StatusConflict, "idempotency_key_reused")
+
+	// No room for a third one.
+	second := f.do("POST", "/api/v1/recordings", f.admin, `{"channel_id":"`+two+`","now":true,"duration_seconds":7200,"title":"Second"}`)
+	if second.Code != http.StatusCreated {
+		t.Fatalf("%d %s", second.Code, second.Body)
+	}
+	rec = f.do("POST", "/api/v1/recordings", f.admin, `{"channel_id":"`+two+`","start_at":"2026-12-13T21:10:00Z","end_at":"2026-12-13T21:20:00Z"}`)
+	wantProblem(t, rec, http.StatusConflict, "conflict")
+	conflict := decode[struct {
+		Recordings []recordingResp `json:"recordings"`
+	}](t, rec.Body.String())
+	if len(conflict.Recordings) != 2 || conflict.Recordings[0].Title != "Second" || conflict.Recordings[1].ID != r.ID || !conflict.Recordings[1].EffectiveEnd.Equal(r.EffectiveEnd) {
+		t.Errorf("%s", rec.Body)
+	}
+
+	// The playlist is needed.
+	rec = f.do("DELETE", "/api/v1/playlists/"+playlist, f.admin, "")
+	wantProblem(t, rec, http.StatusConflict, "playlist_in_use")
+	if used := decode[struct{ Recordings []string }](t, rec.Body.String()); len(used.Recordings) != 2 || used.Recordings[0] != r.ID {
+		t.Errorf("%s", rec.Body)
+	}
+
+	rec = f.do("PATCH", "/api/v1/recordings/"+r.ID, f.admin, `{"title":"Late news","end_at":"2026-12-13T22:30:00Z"}`)
+	if p := decode[recordingResp](t, rec.Body.String()); rec.Code != http.StatusOK || p.Title != "Late news" || p.FollowGuide || !p.EffectiveEnd.Equal(t0.Add(160*time.Minute)) {
+		t.Errorf("patch: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("GET", "/api/v1/recordings/"+r.ID, f.admin, "")
+	if d := decode[recordingResp](t, rec.Body.String()); rec.Code != http.StatusOK || d.Parts == nil || len(d.Events) != 2 || d.Events[0].Kind != "scheduled" || d.Events[1].Kind != "changed" || d.Events[1].Detail["end"] != "2026-12-13T22:30:00Z" {
+		t.Errorf("get: %d %s", rec.Code, rec.Body)
+	}
+
+	page := decode[pageJSON[recordingResp]](t, f.do("GET", "/api/v1/recordings?limit=1", f.admin, "").Body.String())
+	if len(page.Items) != 1 || page.Items[0].ID != r.ID || page.NextCursor == "" {
+		t.Errorf("%+v", page)
+	}
+	page = decode[pageJSON[recordingResp]](t, f.do("GET", "/api/v1/recordings?limit=1&cursor="+page.NextCursor, f.admin, "").Body.String())
+	if len(page.Items) != 1 || page.Items[0].Title != "Second" || page.NextCursor != "" {
+		t.Errorf("%+v", page)
+	}
+	for query, want := range map[string]int{"?channel=" + one: 1, "?status=scheduled": 2, "?status=completed&status=failed": 0, "?status=completed&status=scheduled&channel=" + two: 1} {
+		if page := decode[pageJSON[recordingResp]](t, f.do("GET", "/api/v1/recordings"+query, f.admin, "").Body.String()); len(page.Items) != want {
+			t.Errorf("%s: %d, want %d", query, len(page.Items), want)
+		}
+	}
+
+	for range 2 {
+		rec = f.do("POST", "/api/v1/recordings/"+r.ID+"/cancel", f.admin, "")
+		if c := decode[recordingResp](t, rec.Body.String()); rec.Code != http.StatusOK || c.Status != "cancelled" {
+			t.Errorf("cancel: %d %s", rec.Code, rec.Body)
+		}
+	}
+	wantProblem(t, f.do("PATCH", "/api/v1/recordings/"+r.ID, f.admin, `{"title":"x"}`), http.StatusConflict, "invalid_state")
+	if rec := f.do("DELETE", "/api/v1/recordings/"+r.ID, f.admin, ""); rec.Code != http.StatusNoContent {
+		t.Errorf("delete: %d %s", rec.Code, rec.Body)
+	}
+	wantProblem(t, f.do("GET", "/api/v1/recordings/"+r.ID, f.admin, ""), http.StatusNotFound, "not_found")
+	if strings.Contains(f.logs.String(), "hunter2") {
+		t.Error("the log leaks")
+	}
+}
+
+func TestRecordingErrors(t *testing.T) {
+	f := newFixture(t, nil)
+	_, one, _ := f.withChannels(t)
+	for body, want := range map[string]int{
+		`{}`:                               http.StatusNotFound,
+		`{"channel_id":"nope","now":true}`: http.StatusNotFound,
+		`{"channel_id":"` + one + `"}`:     http.StatusBadRequest,
+		`{"channel_id":"` + one + `","now":true,"extra":1}`:                                         http.StatusBadRequest,
+		`{"channel_id":"` + one + `","start_at":"tomorrow"}`:                                        http.StatusBadRequest,
+		`{"channel_id":"` + one + `","now":true,"duration_seconds":0}`:                              http.StatusBadRequest,
+		`{"channel_id":"` + one + `","now":true,"duration_seconds":9223372036854775807}`:            http.StatusBadRequest,
+		`{"channel_id":"` + one + `","now":true,"padding_after_seconds":-4611686018427387}`:         http.StatusBadRequest,
+		`{"channel_id":"` + one + `","programme":{"start":"2026-12-13T21:00:00Z","title":"Other"}}`: http.StatusNotFound,
+	} {
+		code := map[int]string{http.StatusNotFound: "not_found", http.StatusBadRequest: "invalid_request"}[want]
+		wantProblem(t, f.do("POST", "/api/v1/recordings", f.admin, body), want, code)
+	}
+	for _, r := range [][2]string{{"GET", ""}, {"PATCH", ""}, {"DELETE", ""}, {"POST", "/cancel"}} {
+		wantProblem(t, f.do(r[0], "/api/v1/recordings/nope"+r[1], f.admin, `{}`), http.StatusNotFound, "not_found")
+		wantProblem(t, f.do(r[0], "/api/v1/recordings/nope"+r[1], "", `{}`), http.StatusUnauthorized, "unauthorized")
+	}
+	wantProblem(t, f.do("GET", "/api/v1/recordings?status=gone", f.admin, ""), http.StatusBadRequest, "invalid_request")
+	if got := f.do("GET", "/api/v1/recordings", f.admin, "").Body.String(); !json.Valid([]byte(got)) || !strings.Contains(got, `"items":[]`) {
+		t.Errorf("%s", got)
+	}
+}

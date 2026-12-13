@@ -10,7 +10,7 @@ A headless, self-hosted IPTV recorder. It imports M3U playlists and XMLTV guides
 
 ## Development
 
-Needs Go 1.27. ffmpeg is not needed yet.
+Needs Go 1.27, and ffmpeg and ffprobe in the PATH (`brew install ffmpeg`, `apt install ffmpeg`).
 
 ```bash
 go test -race ./...

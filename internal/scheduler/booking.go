@@ -1,0 +1,553 @@
+package scheduler
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"fibre-recorder/internal/finalize"
+	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/store"
+
+	"github.com/google/uuid"
+)
+
+// Limits on what clients send.
+const (
+	MaxTitle     = 200
+	MaxPadding   = 2 * time.Hour
+	MaxKey       = 200
+	MaxScheduled = 1000
+	minNow       = time.Minute
+	keepKeys     = 24 * time.Hour
+)
+
+var (
+	ErrNotFound    = errors.New("not found")
+	ErrNoChannel   = errors.New("no such channel")
+	ErrNoProgramme = errors.New("the guide has no such programme")
+	ErrInvalid     = errors.New("invalid input") // wrapped with the problem
+	ErrTooMany     = fmt.Errorf("at most %d recordings can be scheduled", MaxScheduled)
+	// ErrState is a change that the recording's status doesn't allow.
+	ErrState = errors.New("not possible in this status") // wrapped with the problem
+	// ErrKeyReused is an idempotency key that was used for another booking.
+	ErrKeyReused = errors.New("the idempotency key was used for another booking, or its recording is deleted")
+)
+
+// ConflictError is a booking there's no room for.
+type ConflictError struct{ Recordings []*Recording }
+
+func (e *ConflictError) Error() string { return "too many recordings at the same time" }
+
+func invalid(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, a...))
+}
+
+// Request is a booking. Exactly one of Programme, Start and Now says what to
+// record.
+type Request struct {
+	ChannelID string
+	Title     string // default: the programme's, else the channel's
+	// Programme is the guide's entry with this start and title.
+	Programme *ProgrammeRef
+	// Start and End are the times, without padding. With Now, End is
+	// optional.
+	Start, End time.Time
+	// Now starts at once: until End, for Duration, or else as long as the
+	// programme that is on.
+	Now      bool
+	Duration time.Duration
+	// FollowGuide is whether a programme's recording moves with it; default
+	// true.
+	FollowGuide *bool
+	// The padding; default from the settings.
+	PaddingBefore, PaddingAfter *time.Duration
+}
+
+// ProgrammeRef identifies a programme on a channel.
+type ProgrammeRef struct {
+	Start time.Time
+	Title string
+}
+
+// Create books a recording. With a key, the same request again returns the
+// same recording (created false).
+func (s *Scheduler) Create(ctx context.Context, req Request, key string) (r *Recording, created bool, err error) {
+	if len(key) > MaxKey {
+		return nil, false, invalid("the idempotency key is longer than %d bytes", MaxKey)
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return nil, false, invalid("a time is out of range")
+	}
+	print := sha256.Sum256(b)
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		now := s.Clock.Now()
+		if key != "" {
+			if r, err = known(ctx, tx, key, print[:], now); r != nil || err != nil {
+				return err
+			}
+		}
+		if r, err = s.book(ctx, tx, req, now); err != nil {
+			return err
+		}
+		open, err := find(ctx, tx, `WHERE r.open = 1 ORDER BY r.id`)
+		if err != nil {
+			return err
+		}
+		scheduled := 0
+		for _, o := range open {
+			if o.Status == StatusScheduled {
+				scheduled++
+			}
+		}
+		if scheduled >= MaxScheduled {
+			return ErrTooMany
+		}
+		before := s.unplaced(open, now)
+		open = append(open, r)
+		// The row has to be there for its events.
+		if err := insert(ctx, tx, r); err != nil {
+			return err
+		}
+		detail := map[string]any{"start": r.Start, "end": r.End}
+		if req.Now && r.Programme == nil && req.End.IsZero() && req.Duration == 0 {
+			detail["no_guide"] = true
+		}
+		if err := addEvent(ctx, tx, r.ID, now, EventScheduled, detail); err != nil {
+			return err
+		}
+		if late := now.Sub(r.Start); late >= time.Second && !req.Now {
+			if err := addEvent(ctx, tx, r.ID, now, EventLateStart, map[string]any{"seconds": int(late.Seconds())}); err != nil {
+				return err
+			}
+		}
+		if err := s.place(ctx, tx, open, before, r, now); err != nil {
+			return err
+		}
+		created = true
+		if key == "" {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO idempotency_keys (key, fingerprint, recording_id, created_at) VALUES (?, ?, ?, ?)`, key, print[:], r.ID, store.Time(now))
+		return err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if created {
+		s.Log.Info("a recording is booked", "recording", r.ID, "start", r.EffectiveStart, "end", r.EffectiveEnd)
+		s.poke()
+	}
+	return r, created, nil
+}
+
+// known returns the recording that was booked with key, or nil.
+func known(ctx context.Context, tx *sql.Tx, key string, print []byte, now time.Time) (*Recording, error) {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM idempotency_keys WHERE created_at < ?`, store.Time(now.Add(-keepKeys))); err != nil {
+		return nil, err
+	}
+	var before []byte
+	var id sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT fingerprint, recording_id FROM idempotency_keys WHERE key = ?`, key).Scan(&before, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(before, print) || !id.Valid {
+		return nil, ErrKeyReused
+	}
+	return load(ctx, tx, id.String)
+}
+
+// book makes a recording from a request.
+func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, req Request, now time.Time) (*Recording, error) {
+	cfg := s.Config().Recording
+	r := &Recording{ID: uuid.Must(uuid.NewV7()).String(), ChannelID: req.ChannelID, Status: StatusScheduled, Open: true,
+		AskedAt: now, CreatedAt: now, UpdatedAt: now,
+		PaddingBefore: cfg.PaddingBefore.Duration, PaddingAfter: cfg.PaddingAfter.Duration}
+	var gone bool
+	err := tx.QueryRowContext(ctx, `SELECT c.name, c.gone_at IS NOT NULL, p.id, coalesce(p.connection_limit, 0)
+		FROM channels c JOIN playlists p ON p.id = c.playlist_id WHERE c.id = ?`, req.ChannelID).Scan(&r.ChannelName, &gone, &r.playlist, &r.limit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNoChannel
+	}
+	if err != nil {
+		return nil, err
+	}
+	if gone {
+		return nil, invalid("the playlist doesn't list this channel any more")
+	}
+
+	ways := 0
+	for _, way := range []bool{req.Programme != nil, req.Now, !req.Start.IsZero()} {
+		if way {
+			ways++
+		}
+	}
+	if ways != 1 {
+		return nil, invalid("say what to record with one of programme, start_at and now")
+	}
+	if req.Duration != 0 && !req.Now {
+		return nil, invalid("duration_seconds goes with now")
+	}
+	var p *library.Programme // to take the title and the details from
+	follow := false
+	switch {
+	case req.Programme != nil:
+		if !req.End.IsZero() {
+			return nil, invalid("end_at doesn't go with a programme")
+		}
+		found, err := s.Library.Showings(ctx, req.ChannelID, req.Programme.Title, req.Programme.Start, req.Programme.Start)
+		if err != nil {
+			return nil, err
+		}
+		if len(found) == 0 {
+			return nil, ErrNoProgramme
+		}
+		p = &found[0]
+		r.Origin, r.Start, r.End, follow = FromProgramme, p.Start, p.End, true
+	case req.Now:
+		onAir, err := s.Library.OnAir(ctx, req.ChannelID, now)
+		if err == nil {
+			p = &onAir
+		} else if !errors.Is(err, library.ErrNotFound) {
+			return nil, err
+		}
+		r.Origin, r.Start = Now, now
+		switch {
+		case !req.End.IsZero() && req.Duration != 0:
+			return nil, invalid("end_at and duration_seconds exclude each other")
+		case req.Duration != 0:
+			if req.Duration < minNow {
+				return nil, invalid("duration_seconds must be at least %d", int(minNow.Seconds()))
+			}
+			r.End, r.PaddingAfter = now.Add(req.Duration), 0
+		case !req.End.IsZero():
+			r.End, r.PaddingAfter = req.End, 0
+		case p != nil:
+			r.End, follow = p.End, true
+		default:
+			r.End, r.PaddingAfter = now.Add(cfg.NowWithoutGuide.Duration), 0
+		}
+		r.PaddingBefore = 0
+		if req.PaddingBefore != nil {
+			return nil, invalid("padding_before_seconds doesn't go with now")
+		}
+	default:
+		if req.End.IsZero() {
+			return nil, invalid("start_at needs an end_at")
+		}
+		r.Origin, r.Start, r.End = Manual, req.Start, req.End
+	}
+	if p != nil {
+		r.Programme = &Programme{finalize.Programme{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode, Start: p.Start, End: p.End}, p.Category, p.Image}
+		r.Title = p.Title
+	}
+	if req.FollowGuide != nil {
+		if *req.FollowGuide && !follow {
+			return nil, invalid("follow_guide needs a programme, and no end of its own")
+		}
+		follow = *req.FollowGuide
+	}
+	if follow {
+		r.FollowGuide, r.GuideStart = true, p.Start
+	}
+	r.Title = cmp.Or(req.Title, r.Title, r.ChannelName)
+	for _, pad := range []struct {
+		to   *time.Duration
+		from *time.Duration
+	}{{&r.PaddingBefore, req.PaddingBefore}, {&r.PaddingAfter, req.PaddingAfter}} {
+		if pad.from != nil {
+			*pad.to = *pad.from
+		}
+	}
+	if err := s.check(r, now); err != nil {
+		return nil, err
+	}
+	r.EffectiveStart, r.EffectiveEnd = r.wants()
+	return r, nil
+}
+
+// check validates what a client can set.
+func (s *Scheduler) check(r *Recording, now time.Time) (err error) {
+	// The database keeps milliseconds.
+	r.Start, r.End = r.Start.Truncate(time.Millisecond).UTC(), r.End.Truncate(time.Millisecond).UTC()
+	r.Title = strings.TrimSpace(r.Title)
+	most := s.Config().Recording.MaxDuration.Duration
+	switch {
+	case r.Title == "" || utf8.RuneCountInString(r.Title) > MaxTitle:
+		return invalid("title must have 1 to %d characters", MaxTitle)
+	case !utf8.ValidString(r.Title) || strings.ContainsFunc(r.Title, unicode.IsControl):
+		return invalid("title has control characters")
+	case !r.End.After(r.Start):
+		return invalid("the end must be after the start")
+	case !r.End.After(now):
+		return invalid("the end must be in the future")
+	case r.End.Sub(r.Start) > most:
+		return invalid("a recording can be at most %v long", most)
+	case r.End.Year() > 9000:
+		return invalid("the end is too far away")
+	}
+	for _, p := range []time.Duration{r.PaddingBefore, r.PaddingAfter} {
+		if p < 0 || p > MaxPadding || p%time.Second != 0 {
+			return invalid("padding must be 0 to %d seconds", int(MaxPadding.Seconds()))
+		}
+	}
+	return nil
+}
+
+// unplaced are the recordings that have no room as it is.
+func (s *Scheduler) unplaced(open []*Recording, now time.Time) map[string][]*Recording {
+	copies := make([]*Recording, len(open))
+	for i, r := range open {
+		c := *r
+		copies[i] = &c
+	}
+	return plan(copies, s.Config().Recording.MaxConcurrent, now)
+}
+
+// place works out the windows with r in them, new or changed, and stores
+// them. If r, or another one that had room before, has none, it's a
+// ConflictError.
+func (s *Scheduler) place(ctx context.Context, tx *sql.Tx, open []*Recording, before map[string][]*Recording, r *Recording, now time.Time) error {
+	all := s.unplaced(open, now)
+	inTheWay := map[string]*Recording{}
+	for id, others := range all {
+		if _, was := before[id]; was && id != r.ID {
+			continue
+		}
+		for _, o := range others {
+			inTheWay[o.ID] = o
+		}
+		for _, o := range open {
+			if o.ID == id {
+				inTheWay[id] = o
+			}
+		}
+	}
+	delete(inTheWay, r.ID)
+	if len(inTheWay) > 0 {
+		e := &ConflictError{}
+		for _, o := range inTheWay {
+			e.Recordings = append(e.Recordings, o)
+		}
+		slices.SortFunc(e.Recordings, func(a, b *Recording) int { return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.ID, b.ID)) })
+		return e
+	}
+	if err := s.replan(ctx, tx, open, now, r); err != nil {
+		return err
+	}
+	return s.saveAll(ctx, tx, open, now)
+}
+
+// Change is what a client can change. Nil fields stay.
+type Change struct {
+	Title                       *string
+	Start, End                  *time.Time
+	PaddingBefore, PaddingAfter *time.Duration
+}
+
+// Update changes a recording: anything while it's scheduled, only to a later
+// end while it's running.
+func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recording, err error) {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		now := s.Clock.Now()
+		open, err := find(ctx, tx, `WHERE r.open = 1 ORDER BY r.id`)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(open, func(o *Recording) bool { return o.ID == id })
+		if i < 0 {
+			if r, err = load(ctx, tx, id); err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: the recording is over", ErrState)
+		}
+		r = open[i]
+		before := s.unplaced(open, now)
+		was := *r
+		switch {
+		case r.Status == StatusScheduled:
+			if c.Title != nil {
+				r.Title = *c.Title
+			}
+			if c.Start != nil && !c.Start.Equal(r.Start) || c.End != nil && !c.End.Equal(r.End) {
+				r.FollowGuide = false // the user knows better
+			}
+			if c.Start != nil {
+				r.Start = *c.Start
+			}
+			if c.End != nil {
+				r.End = *c.End
+			}
+			if c.PaddingBefore != nil {
+				r.PaddingBefore = *c.PaddingBefore
+			}
+			if c.PaddingAfter != nil {
+				r.PaddingAfter = *c.PaddingAfter
+			}
+		case r.Status == StatusRecording && r.StoppedAt.IsZero() && !r.closing(now):
+			if c.Title != nil || c.Start != nil || c.PaddingBefore != nil || c.PaddingAfter != nil {
+				return fmt.Errorf("%w: only end_at can be changed while it's recording", ErrState)
+			}
+			if c.End != nil {
+				if c.End.Before(r.End) {
+					return fmt.Errorf("%w: the end can only be moved to later while it's recording; stop it instead", ErrState)
+				}
+				r.End = *c.End
+			}
+		default:
+			return fmt.Errorf("%w: the recording is over", ErrState)
+		}
+		if slices.Equal(r.values(), r.stored) {
+			return nil
+		}
+		if err := s.check(r, now); err != nil {
+			return err
+		}
+		if !r.Start.Equal(was.Start) || !r.End.Equal(was.End) || r.PaddingBefore != was.PaddingBefore || r.PaddingAfter != was.PaddingAfter {
+			delete(before, r.ID)
+			r.AskedAt = now
+			if err := addEvent(ctx, tx, r.ID, now, EventChanged, map[string]any{"start": r.Start, "end": r.End}); err != nil {
+				return err
+			}
+		} else if _, ok := before[r.ID]; ok {
+			return save(ctx, tx, r, now) // it has no room, but that isn't new
+		}
+		return s.place(ctx, tx, open, before, r, now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.poke()
+	return r, nil
+}
+
+// Cancel calls off a recording, or stops it if it's running: what is there
+// stays, as a partial recording.
+func (s *Scheduler) Cancel(ctx context.Context, id string) (r *Recording, err error) {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		now := s.Clock.Now()
+		if r, err = load(ctx, tx, id); err != nil {
+			return err
+		}
+		kind := EventStopped
+		switch {
+		case r.Status == StatusScheduled:
+			r.Status, r.Open, r.FinishedAt, kind = StatusCancelled, false, now, EventCancelled
+		case r.Status == StatusRecording && r.StoppedAt.IsZero():
+			r.StoppedAt = now
+		case r.Status == StatusCancelled || !r.StoppedAt.IsZero():
+			return nil // it's done, or under way
+		default:
+			return fmt.Errorf("%w: the recording is over", ErrState)
+		}
+		if err := addEvent(ctx, tx, r.ID, now, kind, nil); err != nil {
+			return err
+		}
+		return save(ctx, tx, r, now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.poke()
+	return r, nil
+}
+
+// Delete removes a recording and its files.
+func (s *Scheduler) Delete(ctx context.Context, id string) error {
+	r, err := load(ctx, s.DB, id)
+	if err != nil {
+		return err
+	}
+	if r.Status == StatusRecording || r.Status == StatusFinalizing {
+		return fmt.Errorf("%w: stop the recording first", ErrState)
+	}
+	if r.Status != StatusScheduled {
+		// Something may still be working on the files.
+		s.mu.Lock()
+		j := s.jobs[id]
+		s.mu.Unlock()
+		if j != nil {
+			j.cancel()
+			<-j.done
+		}
+		if r.Dir != "" {
+			if err := s.removeFolder(r); err != nil {
+				return err
+			}
+		}
+	}
+	ctx = context.WithoutCancel(ctx) // the files are gone
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM recordings WHERE id = ? AND status NOT IN (?, ?)`, id, string(StatusRecording), string(StatusFinalizing))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if _, err := load(ctx, s.DB, id); err != nil {
+			return err // somebody else was faster
+		}
+		return fmt.Errorf("%w: the recording has just started", ErrState)
+	}
+	s.Log.Info("a recording is deleted", "recording", id)
+	s.poke()
+	return nil
+}
+
+// Get returns a recording with its events, oldest first.
+func (s *Scheduler) Get(ctx context.Context, id string) (*Recording, []Event, error) {
+	r, err := load(ctx, s.DB, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT at, kind, detail FROM recording_events WHERE recording_id = ? ORDER BY id`, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var events []Event
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(moment{&e.At}, &e.Kind, parsed{&e.Detail}); err != nil {
+			return nil, nil, err
+		}
+		events = append(events, e)
+	}
+	return r, events, rows.Err()
+}
+
+// Filter narrows a List.
+type Filter struct {
+	Statuses []Status // any of these; none: all
+	Channel  string
+}
+
+// List returns up to limit recordings after the id after, in the order they
+// were booked.
+func (s *Scheduler) List(ctx context.Context, f Filter, after string, limit int) ([]*Recording, error) {
+	where, args := `WHERE r.id > ?`, []any{after}
+	if f.Channel != "" {
+		where += ` AND r.channel_id = ?`
+		args = append(args, f.Channel)
+	}
+	if len(f.Statuses) > 0 {
+		where += ` AND r.status IN (?` + strings.Repeat(", ?", len(f.Statuses)-1) + `)`
+		for _, s := range f.Statuses {
+			args = append(args, string(s))
+		}
+	}
+	return find(ctx, s.DB, where+` ORDER BY r.id LIMIT ?`, append(args, limit)...)
+}
