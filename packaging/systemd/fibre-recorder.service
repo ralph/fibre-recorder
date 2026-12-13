@@ -9,7 +9,7 @@ Type=exec
 User=fibre-recorder
 Group=fibre-recorder
 ExecStart=/usr/local/bin/fibre-recorder serve
-ExecReload=kill -HUP $MAINPID
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=10
 

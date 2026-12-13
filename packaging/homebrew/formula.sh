@@ -19,9 +19,7 @@ class FibreRecorder < Formula
 
   def caveats
     <<~EOS
-      To start Fibre Recorder now and at every login:
-        brew services start fibre-recorder
-      Then get a code for Fibre Tuner:
+      Once Fibre Recorder is running, get a code for Fibre Tuner:
         fibre-recorder pair
       Recordings are saved in ~/Movies/Fibre Recorder.
     EOS

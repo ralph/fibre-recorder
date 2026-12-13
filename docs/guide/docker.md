@@ -1,0 +1,76 @@
+# Docker (NAS, Linux, Raspberry Pi)
+
+Works on 64-bit Intel and ARM. A Raspberry Pi needs a 64-bit system. On a Mac, use the [native version](mac.md) instead.
+
+## Synology (DSM 7.2 or later)
+
+1. **Folders.** In File Station, make `docker/fibre-recorder/config` and a folder for the recordings, e.g. `Fibre Recorder` in the shared folder `video`.
+2. **Your user's numbers.** Sign in over SSH and run `id`. It prints something like `uid=1026(anna) gid=100(users)`: that's `1026:100`. The user needs to be allowed to write to both folders.
+3. **The project.** Open Container Manager, *Project*, *Create*. Choose `docker/fibre-recorder` as the path, *Create docker-compose.yml*, and paste [`compose.yaml`](../../compose.yaml). Change:
+   - `user:` to your numbers,
+   - the first volume to `/volume1/docker/fibre-recorder/config:/config`,
+   - the second one to `"/volume1/video/Fibre Recorder:/recordings"`,
+   - `TZ` to your time zone.
+4. **Start** it. Then go on with [pairing](#pair-fibre-tuner).
+
+If DSM's firewall is on, allow the port (8080, TCP) and Bonjour (5353, UDP) for your local network.
+
+## Any other Linux
+
+```bash
+mkdir -p fibre-recorder/config fibre-recorder/recordings
+cd fibre-recorder
+curl -fLO https://github.com/OWNER/fibre-recorder/releases/latest/download/compose.yaml
+id   # if it isn't uid=1000 gid=1000, change "user:" in compose.yaml
+docker compose up -d
+docker compose logs
+```
+
+## Pair Fibre Tuner
+
+The container's log has a pairing code. It's valid for five minutes and works once. For another one, restart the container, or run:
+
+```bash
+docker exec fibre-recorder fibre-recorder pair
+```
+
+Fibre Tuner finds the recorder by itself. If it doesn't, enter the address, e.g. `192.168.1.5:8080`. Paired once, it works on all your devices with the same iCloud account.
+
+## Settings
+
+The first start writes `config/fibre-recorder.toml` with every setting and its default. Change it and restart the container. Or add the setting to `environment:` in `compose.yaml`. See [Configuration](configuration.md).
+
+To use **another port**, change `FIBRE_RECORDER_LISTEN`.
+
+## Without the host's network
+
+`network_mode: host` gives the container the NAS's own network. Bonjour needs that, and the recorder sees who is really calling, which its [protection](security.md) relies on. There are reasons against it:
+
+- Your TV source runs **on the same machine**, e.g. TVHeadend on the same NAS. The recorder never connects to its own computer.
+- You don't want it.
+
+Then replace `network_mode: host` with:
+
+```yaml
+    ports:
+      - "0.0.0.0:8080:8080"                 # another port: change the one in the middle
+```
+
+Apps don't find the recorder by themselves then: enter the address. Don't leave out `0.0.0.0`: it keeps Docker from also accepting IPv6, where every request seems to come from your own network, even one from the internet. Also set `FIBRE_RECORDER_NAME`, as the host name is only a number now.
+
+## Updating
+
+Change the version in `compose.yaml` (or keep `latest`), then:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+A running recording is interrupted for a few seconds and then goes on. See also [Backup](backup.md).
+
+## If something is wrong
+
+- **The container starts again and again.** Look at the log. Usually the two folders belong to another user than `user:` says. The log then has `permission denied` and the numbers.
+- **`address already in use`.** Another program has the port: see [Settings](#settings).
+- **The app can't reach it, but the NAS can.** Check the NAS's firewall.

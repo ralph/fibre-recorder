@@ -98,7 +98,7 @@ func (s *Scheduler) Create(ctx context.Context, req Request, key string) (r *Rec
 	}
 	print := sha256.Sum256(b)
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		now := s.Clock.Now()
+		now := s.now()
 		if key != "" {
 			if r, err = known(ctx, tx, key, print[:], now); r != nil || err != nil {
 				return err
@@ -157,6 +157,10 @@ func (s *Scheduler) Create(ctx context.Context, req Request, key string) (r *Rec
 	}
 	return r, created, nil
 }
+
+// now is the time as the database keeps it, so that a booking's answer has the
+// same times as every later one.
+func (s *Scheduler) now() time.Time { return s.Clock.Now().UTC().Truncate(time.Millisecond) }
 
 // known returns the recording that was booked with key, or nil.
 func known(ctx context.Context, tx *sql.Tx, key string, print []byte, now time.Time) (*Recording, error) {
@@ -373,7 +377,7 @@ type Change struct {
 // end while it's running.
 func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recording, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		now := s.Clock.Now()
+		now := s.now()
 		open, err := findOpen(ctx, tx)
 		if err != nil {
 			return err
@@ -447,7 +451,7 @@ func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recordi
 // stays, as a partial recording.
 func (s *Scheduler) Cancel(ctx context.Context, id string) (r *Recording, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		now := s.Clock.Now()
+		now := s.now()
 		if r, err = load(ctx, tx, id); err != nil {
 			return err
 		}

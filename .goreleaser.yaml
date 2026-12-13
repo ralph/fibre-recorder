@@ -9,7 +9,7 @@ builds:
     main: ./cmd/fibre-recorder
     env: [CGO_ENABLED=0]
     flags: [-trimpath]
-    ldflags: -s -w -X fibre-recorder/internal/buildinfo.Version={{ .Version }} -X fibre-recorder/internal/buildinfo.Commit={{ .ShortCommit }}
+    ldflags: -s -w -X fibre-recorder/internal/buildinfo.Version={{ .Version }} -X fibre-recorder/internal/buildinfo.Commit={{ .FullCommit }}
     mod_timestamp: "{{ .CommitTimestamp }}"
     goos: [linux]
     goarch: [amd64, arm64]
@@ -42,13 +42,18 @@ archives:
   - id: linux
     ids: [linux]
     name_template: "{{ .ProjectName }}_{{ .Version }}_linux_{{ .Arch }}"
+    builds_info: &root # whoever unpacks this as root shouldn't give it to somebody else
+      owner: root
+      group: root
     files:
       - src: packaging/systemd/fibre-recorder.service
         strip_parent: true
+        info: *root
   - id: macos
     ids: [macos]
     name_template: "{{ .ProjectName }}_{{ .Version }}_macos"
-    files: [none*]
+    builds_info: *root
+    files: [none*] # no readme
 
 checksum:
   name_template: checksums.txt

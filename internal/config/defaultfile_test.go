@@ -1,10 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -87,5 +89,34 @@ func TestDefaultPath(t *testing.T) {
 		if got := DefaultPath(c.goos, "/Users/test", c.environ); got != c.want {
 			t.Errorf("%s %v: got %q, want %q", c.goos, c.environ, got, c.want)
 		}
+	}
+}
+
+// The guide's tables have every setting, its variable and its default.
+func TestGuide(t *testing.T) {
+	b, err := os.ReadFile("../../docs/guide/configuration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults("linux", "")
+	var values map[string]any
+	if _, err := toml.Decode(commentedSetting.ReplaceAllString(DefaultFile(cfg), "$1"), &values); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fields(&cfg) {
+		v := any(values)
+		for _, k := range strings.Split(f.key, ".") {
+			v = v.(map[string]any)[k]
+		}
+		def := fmt.Sprint(v)
+		if s, ok := v.(string); ok {
+			def = strconv.Quote(s)
+		}
+		if row := fmt.Sprintf("\n| `%s` | `%s` | `%s` |", f.key, EnvName(f.key), def); !strings.Contains(string(b), row) {
+			t.Errorf("no row %s", row)
+		}
+	}
+	if rows := strings.Count(string(b), "| `FIBRE_RECORDER_"); rows != len(fields(&cfg)) {
+		t.Errorf("%d rows for %d settings", rows, len(fields(&cfg)))
 	}
 }
