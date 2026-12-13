@@ -64,14 +64,26 @@ func CleanDeviceName(name string) (string, error) {
 }
 
 // NewPairingCode makes a six-digit, single-use code valid for CodeTTL.
-func (s *Store) NewPairingCode(ctx context.Context) (string, time.Time, error) {
-	now := s.clk.Now()
-	expires := now.Add(CodeTTL)
-	tx, err := s.db.BeginTx(ctx, nil)
+// byDevice is the device asking for it ("" for the admin): if it has been
+// revoked meanwhile, the error is ErrBadToken.
+func (s *Store) NewPairingCode(ctx context.Context, byDevice string) (string, time.Time, error) {
+	tx, err := s.db.BeginTx(ctx, nil) // takes the write lock (_txlock=immediate)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	defer tx.Rollback()
+	now := s.clk.Now()
+	expires := now.Add(CodeTTL)
+	if byDevice != "" { // a revocation may have committed since the request was authenticated
+		var active int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT count(*) FROM devices WHERE id = ? AND revoked_at IS NULL`, byDevice).Scan(&active); err != nil {
+			return "", time.Time{}, err
+		}
+		if active == 0 {
+			return "", time.Time{}, ErrBadToken
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pairing_codes WHERE expires_at <= ?`, store.Time(now)); err != nil {
 		return "", time.Time{}, err
 	}
@@ -100,6 +112,12 @@ func (s *Store) NewPairingCode(ctx context.Context) (string, time.Time, error) {
 	return "", time.Time{}, errors.New("no free pairing code: too many are active")
 }
 
+// DiscardPairingCodes voids every code not yet used.
+func (s *Store) DiscardPairingCodes(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM pairing_codes WHERE used_at IS NULL`)
+	return err
+}
+
 // Pair redeems code for a new device named name and returns the device and
 // its token, which is shown only here. A wrong code counts against every
 // code that is valid now, so guessing voids them (five tries).
@@ -108,12 +126,12 @@ func (s *Store) Pair(ctx context.Context, code, name string) (Device, string, er
 	if err != nil {
 		return Device{}, "", err
 	}
-	now := s.clk.Now()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, nil) // takes the write lock (_txlock=immediate)
 	if err != nil {
 		return Device{}, "", err
 	}
 	defer tx.Rollback()
+	now := s.clk.Now() // after waiting for the lock, so a code can't outlive its expiry
 	var codeID int64
 	err = tx.QueryRowContext(ctx,
 		`SELECT id FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? AND failures < ?`,

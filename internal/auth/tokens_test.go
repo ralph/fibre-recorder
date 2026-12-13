@@ -66,3 +66,21 @@ func TestLoadAdminTokenConcurrentFirstStart(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadAdminTokenMakesDefaultFilePrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "admin-token")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 40)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadAdminToken(path, true); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v, want 0600", fi.Mode().Perm())
+	}
+	link := filepath.Join(t.TempDir(), "admin-token")
+	os.Symlink(path, link)
+	if _, _, err := LoadAdminToken(link, true); err == nil {
+		t.Error("a symlink at the default path was accepted")
+	}
+}

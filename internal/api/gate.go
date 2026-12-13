@@ -39,16 +39,16 @@ func (s *server) gate(next http.Handler) http.Handler {
 		peer := peerAddr(r)
 		proxies := s.trustedProxies(cfg)
 		fromProxy := contains(proxies, peer)
+		// The container health check runs on loopback, also when the proxy does.
+		healthCheck := r.URL.Path == "/healthz" && peer.IsLoopback()
 		client := peer
-		if fromProxy {
+		if fromProxy && !healthCheck {
 			var ok bool
-			if client, ok = forwardedClient(r.Header.Values("X-Forwarded-For"), proxies, peer); !ok {
-				problem(w, http.StatusBadRequest, codeInvalidRequest, "X-Forwarded-For holds an entry that isn't an address")
+			if client, ok = forwardedClient(r.Header.Values("X-Forwarded-For"), proxies); !ok {
+				problem(w, http.StatusBadRequest, codeInvalidRequest, "X-Forwarded-For must name the client's address")
 				return
 			}
 		}
-		// The container health check runs on loopback, also when the proxy does.
-		healthCheck := r.URL.Path == "/healthz" && peer.IsLoopback()
 
 		switch {
 		case healthCheck:
@@ -102,9 +102,10 @@ func (s *server) trustedProxies(cfg *config.Config) []netip.Prefix {
 
 // forwardedClient walks X-Forwarded-For from the right, skipping trusted
 // proxies. The proxy must overwrite client-supplied values (spec §8.1).
-// An entry that isn't an address reports false: falling back to the proxy's
-// own address would let a public client pass as private.
-func forwardedClient(values []string, proxies []netip.Prefix, peer netip.Addr) (netip.Addr, bool) {
+// No client entry, or one that isn't an address, reports false: falling back
+// to the proxy's own address would let a public client pass as private and
+// put every client into one failure budget.
+func forwardedClient(values []string, proxies []netip.Prefix) (netip.Addr, bool) {
 	parts := strings.Split(strings.Join(values, ","), ",")
 	for i := len(parts) - 1; i >= 0; i-- {
 		part := strings.TrimSpace(parts[i])
@@ -119,7 +120,7 @@ func forwardedClient(values []string, proxies []netip.Prefix, peer netip.Addr) (
 			return ip, true
 		}
 	}
-	return peer, true // only proxies, or no header
+	return netip.Addr{}, false // no header, or only proxies
 }
 
 // parseForwarded reads "addr", "addr:port", "[v6]" or "[v6]:port".

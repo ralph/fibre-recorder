@@ -32,7 +32,7 @@ func TestPairAndAuthenticate(t *testing.T) {
 	if has, _ := s.HasDevices(ctx); has {
 		t.Fatal("fresh database has devices")
 	}
-	code, expires, err := s.NewPairingCode(ctx)
+	code, expires, err := s.NewPairingCode(ctx, "")
 	if err != nil || len(code) != 6 || !expires.Equal(t0.Add(CodeTTL)) {
 		t.Fatalf("code %q, expires %v, %v", code, expires, err)
 	}
@@ -71,7 +71,7 @@ func TestPairAndAuthenticate(t *testing.T) {
 func TestPairingCodeExpires(t *testing.T) {
 	ctx := context.Background()
 	s, clk := newStore(t)
-	code, _, _ := s.NewPairingCode(ctx)
+	code, _, _ := s.NewPairingCode(ctx, "")
 	clk.Advance(CodeTTL)
 	if _, _, err := s.Pair(ctx, code, "late"); !errors.Is(err, ErrInvalidCode) {
 		t.Errorf("expired code: %v", err)
@@ -81,7 +81,7 @@ func TestPairingCodeExpires(t *testing.T) {
 func TestWrongTriesVoidCodes(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
-	code, _, _ := s.NewPairingCode(ctx)
+	code, _, _ := s.NewPairingCode(ctx, "")
 	wrong := "000000"
 	if code == wrong {
 		wrong = "000001"
@@ -94,7 +94,7 @@ func TestWrongTriesVoidCodes(t *testing.T) {
 	if _, _, err := s.Pair(ctx, code, "owner"); !errors.Is(err, ErrInvalidCode) {
 		t.Errorf("after %d wrong tries the code must be void: %v", maxCodeFailures, err)
 	}
-	fresh, _, _ := s.NewPairingCode(ctx)
+	fresh, _, _ := s.NewPairingCode(ctx, "")
 	if _, _, err := s.Pair(ctx, fresh, "owner"); err != nil {
 		t.Errorf("a new code works again: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestWrongTriesVoidCodes(t *testing.T) {
 func TestPairChecksName(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
-	code, _, _ := s.NewPairingCode(ctx)
+	code, _, _ := s.NewPairingCode(ctx, "")
 	for _, name := range []string{"", "   ", "a\nb", strings.Repeat("x", MaxDeviceName+1)} {
 		if _, _, err := s.Pair(ctx, code, name); err == nil || errors.Is(err, ErrInvalidCode) {
 			t.Errorf("name %q: %v, want a name error", name, err)
@@ -119,7 +119,7 @@ func TestDevicesPagesInOrder(t *testing.T) {
 	s, clk := newStore(t)
 	var ids []string
 	for i := range 5 {
-		code, _, _ := s.NewPairingCode(ctx)
+		code, _, _ := s.NewPairingCode(ctx, "")
 		d, _, err := s.Pair(ctx, code, string(rune('a'+i)))
 		if err != nil {
 			t.Fatal(err)
@@ -135,5 +135,36 @@ func TestDevicesPagesInOrder(t *testing.T) {
 	rest, _ := s.Devices(ctx, first[1].ID, 10)
 	if len(rest) != 2 || rest[0].ID != ids[3] || rest[1].ID != ids[4] {
 		t.Fatalf("second page %+v", rest)
+	}
+}
+
+func TestNewPairingCodeByRevokedDevice(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newStore(t)
+	code, _, _ := s.NewPairingCode(ctx, "")
+	d, _, err := s.Pair(ctx, code, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.NewPairingCode(ctx, d.ID); err != nil {
+		t.Fatalf("active device: %v", err)
+	}
+	if err := s.Revoke(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.NewPairingCode(ctx, d.ID); !errors.Is(err, ErrBadToken) {
+		t.Errorf("revoked device: %v, want ErrBadToken", err)
+	}
+}
+
+func TestDiscardPairingCodes(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newStore(t)
+	code, _, _ := s.NewPairingCode(ctx, "")
+	if err := s.DiscardPairingCodes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Pair(ctx, code, "phone"); !errors.Is(err, ErrInvalidCode) {
+		t.Errorf("discarded code: %v, want ErrInvalidCode", err)
 	}
 }

@@ -121,7 +121,7 @@ func runPair(ctx context.Context, o app.Options, stdout io.Writer) error {
 		return err
 	}
 	defer st.Close()
-	code, expires, err := auth.New(st.DB(), clock.Real{}).NewPairingCode(ctx)
+	code, expires, err := auth.New(st.DB(), clock.Real{}).NewPairingCode(ctx, "")
 	if err != nil {
 		return err
 	}

@@ -50,6 +50,11 @@ func (a AdminToken) Matches(token string) bool {
 // and create is true, it makes a new token there (mode 0600) and reports
 // created. A configured file (Docker secret) is never created.
 func LoadAdminToken(path string, create bool) (tok AdminToken, created bool, err error) {
+	if create { // the default file: ours to keep private
+		if err := ensurePrivate(path); err != nil {
+			return AdminToken{}, false, fmt.Errorf("admin token: %w", err)
+		}
+	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) && create {
 		t := newToken(adminPrefix)
@@ -70,4 +75,23 @@ func LoadAdminToken(path string, create bool) (tok AdminToken, created bool, err
 		return AdminToken{}, false, fmt.Errorf("admin token in %s: needs at least %d characters", path, minAdminToken)
 	}
 	return AdminToken{hash(t)}, false, nil
+}
+
+// ensurePrivate makes an existing file at path owner-only (a restored backup
+// may have lost its mode) and refuses anything but a regular file.
+func ensurePrivate(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return os.Chmod(path, 0o600)
+	}
+	return nil
 }

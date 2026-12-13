@@ -78,8 +78,15 @@ func tooManyFailures(w http.ResponseWriter, wait time.Duration) {
 	problem(w, http.StatusTooManyRequests, codeTooManyFailures, "too many failed attempts from this address; try again later")
 }
 
+// bodyTimeout is how long a client may take to send a JSON body: without it,
+// a client that stops mid-body would hold its connection open.
+const bodyTimeout = 10 * time.Second
+
 // decodeJSON reads one JSON object into v, answering 400 itself on error.
+// The details never quote the body: a client that puts a secret in the wrong
+// place must not get it back in a response that may end up in a log.
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyTimeout)) // not supported in tests
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(v)
@@ -91,11 +98,32 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		if errors.As(err, &tooBig) {
 			problem(w, http.StatusRequestEntityTooLarge, codeBodyTooLarge, "request body is too large")
 		} else {
-			problem(w, http.StatusBadRequest, codeInvalidRequest, "invalid JSON: "+err.Error())
+			problem(w, http.StatusBadRequest, codeInvalidRequest, jsonProblem(err))
 		}
 		return false
 	}
 	return true
+}
+
+// jsonProblem describes a decoding error without quoting the body.
+func jsonProblem(err error) string {
+	var syntax *json.SyntaxError
+	var wrongType *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syntax):
+		return fmt.Sprintf("invalid JSON at byte %d", syntax.Offset)
+	case errors.As(err, &wrongType) && wrongType.Field != "":
+		return fmt.Sprintf("field %q has the wrong type", wrongType.Field) // a field of ours, not the client's
+	case errors.Is(err, io.EOF):
+		return "the body is empty"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "the JSON ends early"
+	case strings.HasPrefix(err.Error(), "json: unknown field "):
+		return "the body has a field this endpoint doesn't take"
+	case strings.HasPrefix(err.Error(), "body must be"):
+		return err.Error()
+	}
+	return "the body must be a JSON object"
 }
 
 // Page sizes for lists (spec §7: cursor pagination with stable order).

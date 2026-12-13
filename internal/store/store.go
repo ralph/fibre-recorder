@@ -76,7 +76,8 @@ func openCurrent(ctx context.Context, path string, fsys fs.FS) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := connect(ctx, path, serverParams)
+	// No journal_mode change, no creation: the file may not be ours yet.
+	s, err := connect(ctx, path, toolParams)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +119,9 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 
 // serverParams are the server's connection settings.
 const serverParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+
+// toolParams are for CLI tools that write to the server's database.
+const toolParams = "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
 
 // connect opens path (absolute) with the given URI parameters.
 func connect(ctx context.Context, path, params string) (*Store, error) {

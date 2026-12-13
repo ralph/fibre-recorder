@@ -3,12 +3,15 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -153,9 +156,15 @@ func logCode(t *testing.T, cfg config.Config, devices *auth.Store) string {
 }
 
 func TestFirstPairingCode(t *testing.T) {
-	t.Run("internet: none", func(t *testing.T) {
-		if code, _ := firstCode(t, "internet"); code != "" {
+	t.Run("internet: none, and earlier codes are void", func(t *testing.T) {
+		code, devices := firstCode(t, "lan")
+		cfg := config.Defaults("linux", "")
+		cfg.Exposure = "internet"
+		if logCode(t, cfg, devices) != "" {
 			t.Error("a code was logged in internet mode")
+		}
+		if _, _, err := devices.Pair(context.Background(), code, "first"); !errors.Is(err, auth.ErrInvalidCode) {
+			t.Errorf("the LAN code still pairs in internet mode: %v", err)
 		}
 	})
 	t.Run("lan: one until a device is paired", func(t *testing.T) {
@@ -170,4 +179,35 @@ func TestFirstPairingCode(t *testing.T) {
 			t.Error("a code was logged although a device is paired")
 		}
 	})
+}
+
+func TestReloadRefusesAnUnsafeMix(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fibre-recorder.toml")
+	write := func(s string) {
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := Options{ConfigPath: path, GOOS: "linux", Home: dir}
+	write("exposure = \"internet\"\ntrusted_proxies = [\"192.168.1.2/32\"]\n")
+	cfg, err := config.Load(config.Defaults(o.GOOS, o.Home), path, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current atomic.Pointer[config.Config]
+	current.Store(&cfg)
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+
+	// Built-in TLS waits for a restart; dropping the proxies now would leave
+	// the running server on plain HTTP without a proxy in front.
+	write("exposure = \"internet\"\n[tls]\ncert_file = \"/c.pem\"\nkey_file = \"/k.pem\"\n")
+	reload(o, &current, log)
+	if got := current.Load(); len(got.TrustedProxies) == 0 {
+		t.Errorf("reload dropped trusted_proxies while tls waits for a restart; log: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "reload refused") {
+		t.Errorf("no refusal logged: %s", logs.String())
+	}
 }

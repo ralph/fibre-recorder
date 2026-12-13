@@ -167,13 +167,15 @@ func Serve(ctx context.Context, o Options) error {
 // on the internet, codes exist only on demand (decision 8).
 func firstPairingCode(ctx context.Context, cfg config.Config, devices *auth.Store, log *slog.Logger) error {
 	if cfg.Exposure != "lan" {
-		return nil
+		// A code logged by an earlier LAN start may still be valid: on the
+		// internet it must not work.
+		return devices.DiscardPairingCodes(ctx)
 	}
 	has, err := devices.HasDevices(ctx)
 	if err != nil || has {
 		return err
 	}
-	code, expires, err := devices.NewPairingCode(ctx)
+	code, expires, err := devices.NewPairingCode(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -196,6 +198,12 @@ func reload(o Options, current *atomic.Pointer[config.Config], log *slog.Logger)
 	if next.Listen != old.Listen || next.Paths != old.Paths || next.Exposure != old.Exposure || next.TLS != old.TLS || next.AdminTokenFile != old.AdminTokenFile {
 		log.Warn("listen, paths, exposure, tls and admin_token_file change only after a restart")
 		next.Listen, next.Paths, next.Exposure, next.TLS, next.AdminTokenFile = old.Listen, old.Paths, old.Exposure, old.TLS, old.AdminTokenFile
+		// The mix must hold up too: dropping trusted_proxies while tls waits
+		// for a restart would leave an internet server on plain HTTP.
+		if err := next.Validate(); err != nil {
+			log.Error("config reload refused until restart; keeping the current settings", "err", err)
+			return
+		}
 	}
 	current.Store(&next)
 	log.Info("config reloaded")

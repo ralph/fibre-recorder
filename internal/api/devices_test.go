@@ -95,7 +95,7 @@ func TestPairRejects(t *testing.T) {
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456","device_name":"x","admin":true}`), http.StatusBadRequest, "invalid_request")
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456"} {}`), http.StatusBadRequest, "invalid_request")
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456","device_name":"`+strings.Repeat("x", 70<<10)+`"}`), http.StatusRequestEntityTooLarge, "body_too_large")
-	code, _, _ := f.auth.NewPairingCode(t.Context())
+	code, _, _ := f.auth.NewPairingCode(t.Context(), "")
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":""}`), http.StatusBadRequest, "invalid_request")
 	if rec := f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"ok"}`); rec.Code != http.StatusCreated {
 		t.Errorf("a bad name must not use up the code: %d %s", rec.Code, rec.Body)
@@ -132,7 +132,7 @@ func TestAuthFailuresAreLimitedAndLogged(t *testing.T) {
 func TestDevicesPagingAndETag(t *testing.T) {
 	f := newFixture(t, nil)
 	for _, name := range []string{"a", "b", "c"} {
-		code, _, _ := f.auth.NewPairingCode(t.Context())
+		code, _, _ := f.auth.NewPairingCode(t.Context(), "")
 		if _, _, err := f.auth.Pair(t.Context(), code, name); err != nil {
 			t.Fatal(err)
 		}
@@ -174,4 +174,15 @@ func TestInfo(t *testing.T) {
 func TestUnknownAPIPath(t *testing.T) {
 	f := newFixture(t, nil)
 	wantProblem(t, f.do("GET", "/api/v1/nothing", f.admin, ""), http.StatusNotFound, "not_found")
+}
+
+func TestBadJSONIsNotEchoed(t *testing.T) {
+	f := newFixture(t, nil)
+	for _, body := range []string{`{"123456": "x"}`, `{"code": 123456, "name": "x"}`, `{"code": "123456"`, `123456`, ``} {
+		rec := f.do("POST", "/api/v1/pair", "", body)
+		wantProblem(t, rec, http.StatusBadRequest, "invalid_request")
+		if strings.Contains(rec.Body.String(), "123456") {
+			t.Errorf("body %s: the response quotes it: %s", body, rec.Body)
+		}
+	}
 }
