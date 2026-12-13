@@ -2,6 +2,7 @@ package ffmpeg
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 )
@@ -111,6 +112,12 @@ const (
 	listFile = "ffmpeg.m3u8"
 	segments = "seg-%05d.m4s"
 )
+
+var isSegment = regexp.MustCompile(`^seg-[0-9]{5,}\.m4s$`)
+
+// IsMedia reports whether a file in a run's folder is the init segment or a
+// segment, by its name.
+func IsMedia(name string) bool { return name == InitFile || isSegment.MatchString(name) }
 
 // args is the command that records tracks from inputs, the first one on
 // stdin and the second one on descriptor 3, to the current folder.

@@ -224,13 +224,6 @@ func (s *Store) Revoke(ctx context.Context, id string) error {
 	return nil
 }
 
-// Active reports whether a device is paired and not revoked.
-func (s *Store) Active(ctx context.Context, id string) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM devices WHERE id = ? AND revoked_at IS NULL`, id).Scan(&n)
-	return n > 0, err
-}
-
 // deviceColumns are what scanDevice reads.
 const deviceColumns = `id, name, created_at, last_seen_at`
 

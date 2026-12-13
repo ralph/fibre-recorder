@@ -58,8 +58,7 @@ func (s *server) authed(next http.Handler) http.Handler {
 			d, err := s.Auth.Authenticate(r.Context(), token)
 			if errors.Is(err, auth.ErrBadToken) {
 				s.failed(r)
-				w.Header().Set("WWW-Authenticate", `Bearer realm="fibre-recorder", error="invalid_token"`)
-				problem(w, http.StatusUnauthorized, codeTokenInvalid, "the token is unknown or was revoked")
+				tokenInvalid(w)
 				return
 			}
 			if err != nil {

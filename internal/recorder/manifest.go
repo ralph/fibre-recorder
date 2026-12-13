@@ -1,12 +1,15 @@
 package recorder
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,6 +115,21 @@ type Run struct {
 }
 
 func runName(n int) string { return fmt.Sprintf("%03d", n) }
+
+var isRunName = regexp.MustCompile(`^[0-9]{3,}$`)
+
+// RunFile returns where a media file is that the live playlist lists, below
+// the recording's folder. It's false for anything that is none by its name.
+func RunFile(uri string) (string, bool) {
+	run, file, _ := strings.Cut(uri, "/")
+	return path.Join(runsDir, run, file), isRunName.MatchString(run) && ffmpeg.IsMedia(file)
+}
+
+// LiveState reads from a live playlist whether it lists media, and whether
+// the recording has ended.
+func LiveState(playlist []byte) (media, ended bool) {
+	return bytes.Contains(playlist, []byte("#EXTINF")), bytes.Contains(playlist, []byte("#EXT-X-ENDLIST"))
+}
 
 // LoadRuns reads the runs in a recording's folder, in order. It changes
 // nothing, so it's safe while the recording is captured.

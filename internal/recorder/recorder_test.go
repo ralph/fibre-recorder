@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"fibre-recorder/internal/ffmpeg"
 	"fibre-recorder/internal/source"
 	"fibre-recorder/internal/testutil/streams"
 )
@@ -726,5 +727,22 @@ func TestReconcile(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(dir, "runs", "*", "*"))
 	if len(left) != 3 {
 		t.Errorf("files %v", left)
+	}
+}
+
+// What is served is what's written.
+func TestRunFile(t *testing.T) {
+	for _, n := range []int{1, 42, 1234} {
+		for _, file := range []string{ffmpeg.InitFile, "seg-00000.m4s", "seg-123456.m4s"} {
+			uri := runName(n) + "/" + file
+			if got, ok := RunFile(uri); !ok || got != "runs/"+uri {
+				t.Errorf("%s: %q %v", uri, got, ok)
+			}
+		}
+	}
+	for _, uri := range []string{"", "/", "001", "001/", "001/run.json", "001/ffmpeg.m3u8", "01/init.mp4", "../init.mp4", "001/../init.mp4", "001/x/init.mp4", "001/seg-0.m4s"} {
+		if got, ok := RunFile(uri); ok {
+			t.Errorf("%q is served as %s", uri, got)
+		}
 	}
 }

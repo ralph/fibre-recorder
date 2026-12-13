@@ -42,7 +42,7 @@ func (s *server) pair(w http.ResponseWriter, r *http.Request) {
 func (s *server) newPairingCode(w http.ResponseWriter, r *http.Request) {
 	code, expires, err := s.Auth.NewPairingCode(r.Context(), caller(r).DeviceID)
 	if errors.Is(err, auth.ErrBadToken) {
-		problem(w, http.StatusUnauthorized, codeTokenInvalid, "the token is unknown or was revoked")
+		tokenInvalid(w)
 		return
 	}
 	if err != nil {

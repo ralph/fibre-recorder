@@ -97,7 +97,7 @@ func TestRunsThenFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := b.create("")
-	if !live.Live || !live.Expires.Equal(t0.Add(6*time.Hour)) || len(live.Token) != 22 {
+	if !live.Live || !live.Expires.Equal(t0.Add(6*time.Hour)) || len(live.Token) < 26 {
 		t.Errorf("%+v", live)
 	}
 	runs := map[string]string{"index.m3u8": running, "001/seg-00000.m4s": "media", "001/init.mp4": "init",
@@ -208,6 +208,10 @@ func TestEnd(t *testing.T) {
 		t.Error("a revoked device reads on")
 	}
 	b.expect(one, map[string]string{"index.m3u8": "not found"})
+	// Its last request may have been let in before.
+	if _, err := b.Create(Recording{"r1", dir}, "one"); !errors.Is(err, ErrRevoked) {
+		t.Errorf("a revoked device gets a session: %v", err)
+	}
 	b.expect(two, map[string]string{"index.m3u8": "index"})
 	b.End("r2")
 	b.expect(admin, map[string]string{"index.m3u8": "index"})

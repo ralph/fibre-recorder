@@ -636,24 +636,28 @@ func TestNextShowing(t *testing.T) {
 // The runs stay while somebody watches them, and hold nothing else up.
 func TestWatchedRuns(t *testing.T) {
 	onBench(t, func(b *bench) {
-		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
-		b.goTo("00:30")
-		dir := b.must(r).Dir
-		if err := os.WriteFile(filepath.Join(b.cfg.Paths.Recordings, dir, "runs", "live.m3u8"), []byte("#EXTINF:6,\n"), 0o644); err != nil {
-			b.Fatal(err)
+		watch := func(at string) (id, token string) {
+			b.Helper()
+			r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
+			b.goTo(at)
+			s, err := b.viewers.Create(playback.Recording{ID: r.ID, Dir: b.must(r).Dir}, "")
+			if err != nil {
+				b.Fatal(err)
+			}
+			return r.ID, s.Token
 		}
-		session, err := b.viewers.Create(playback.Recording{ID: r.ID, Dir: dir}, "")
-		if err != nil {
-			b.Fatal(err)
-		}
+		id, token := watch("00:30")
+		r := &Recording{ID: id}
 		b.goTo("02:00")
 		b.expect(r, "completed", "scheduled started finished")
 		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg" {
 			b.Errorf("files: %s", f)
 		}
-		if _, err := b.viewers.File(session.Token, "001/seg-00000.m4s"); err != nil {
-			b.Error(err)
+		f, err := b.viewers.File(token, "001/seg-00000.m4s")
+		if err != nil {
+			b.Fatal(err)
 		}
+		f.Close()
 		b.goTo("07:58")
 		if f := b.files(r); !strings.Contains(f, "runs") {
 			b.Errorf("files: %s", f)
@@ -664,20 +668,12 @@ func TestWatchedRuns(t *testing.T) {
 		}
 
 		// It can be deleted all the same.
-		r = b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
-		b.goTo("08:30")
-		dir = b.must(r).Dir
-		if err := os.WriteFile(filepath.Join(b.cfg.Paths.Recordings, dir, "runs", "live.m3u8"), []byte("#EXTINF:6,\n"), 0o644); err != nil {
-			b.Fatal(err)
-		}
-		if session, err = b.viewers.Create(playback.Recording{ID: r.ID, Dir: dir}, ""); err != nil {
-			b.Fatal(err)
-		}
+		id, token = watch("08:30")
 		b.goTo("10:00")
-		if err := b.s.Delete(b.Context(), r.ID); err != nil {
+		if err := b.s.Delete(b.Context(), id); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := b.viewers.File(session.Token, "index.m3u8"); err == nil || b.viewers.Watched(r.ID) {
+		if _, err := b.viewers.File(token, "index.m3u8"); err == nil || b.viewers.Watched(id) {
 			b.Error("it's watched after it was deleted")
 		}
 	})

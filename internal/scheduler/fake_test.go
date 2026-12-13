@@ -139,7 +139,8 @@ func (c *fakeCapture) run(ctx context.Context, lag time.Duration) {
 func writeRun(dir string) {
 	run := filepath.Join(dir, "runs", "001")
 	b, _ := json.Marshal(recorder.Manifest{Version: 1, Segments: []recorder.Segment{{Name: "seg-00000.m4s", Duration: 6, Bytes: 4}}})
-	if err := errors.Join(os.MkdirAll(run, 0o755), os.WriteFile(filepath.Join(run, "run.json"), b, 0o644), os.WriteFile(filepath.Join(run, "seg-00000.m4s"), []byte("data"), 0o644)); err != nil {
+	if err := errors.Join(os.MkdirAll(run, 0o755), os.WriteFile(filepath.Join(run, "run.json"), b, 0o644), os.WriteFile(filepath.Join(run, "seg-00000.m4s"), []byte("data"), 0o644),
+		os.WriteFile(filepath.Join(dir, recorder.LiveFile), []byte("#EXTINF:6,\n001/seg-00000.m4s\n"), 0o644)); err != nil {
 		panic(err)
 	}
 }

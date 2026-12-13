@@ -40,7 +40,6 @@ type fixture struct {
 	lib   *library.Library
 	net   fakeNet
 	db    *sql.DB
-	dir   string // of the recordings
 }
 
 // fakeNet serves bodies by URL to the library; a missing URL is a 404.
@@ -71,7 +70,7 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	}
 	raw, _ := os.ReadFile(tokenFile)
 	f := &fixture{admin: strings.TrimSpace(string(raw)), clk: clock.NewFake(t0), cfg: config.Defaults("linux", "")}
-	f.db, f.dir = st.DB(), dir
+	f.db = st.DB()
 	f.cfg.Paths.Recordings = dir
 	f.cfg.Name = "Test Recorder"
 	if change != nil {

@@ -23,6 +23,7 @@ import (
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/source"
 )
@@ -48,15 +49,7 @@ type Options struct {
 	// Free is how much space is left where path is: fsutil.Free.
 	Free     func(path string) (int64, error)
 	Finalize Finalizer
-	Viewers  Viewers
-}
-
-// Viewers is a *playback.Sessions.
-type Viewers interface {
-	// Watched reports whether somebody plays the recording's runs.
-	Watched(recording string) bool
-	// End ends the playback of a recording that is deleted.
-	End(recording string)
+	Viewers  *playback.Sessions
 }
 
 // Scheduler is the recordings.

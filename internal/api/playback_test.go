@@ -28,7 +28,7 @@ func (f *fixture) withMedia(t *testing.T, channel string, status scheduler.Statu
 		t.Fatal(err)
 	}
 	for name, text := range files {
-		path := filepath.Join(f.dir, dir, name)
+		path := filepath.Join(f.cfg.Paths.Recordings, dir, name)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
 			t.Fatal(err)
 		}
@@ -43,20 +43,28 @@ type playbackResp struct {
 	Live      bool      `json:"live"`
 }
 
+func (f *fixture) play(t *testing.T, id, token string) playbackResp {
+	t.Helper()
+	rec := f.do("POST", "/api/v1/recordings/"+id+"/playback", token, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	return decode[playbackResp](t, rec.Body.String())
+}
+
 func TestPlayback(t *testing.T) {
 	f := newFixture(t, nil)
 	_, one, two := f.withChannels(t)
 	list := "#EXTM3U\n#EXTINF:6,\n001/seg-00000.m4s\n"
 	running := f.withMedia(t, one, scheduler.StatusRecording, map[string]string{"runs/live.m3u8": list, "runs/001/seg-00000.m4s": "0123456789"})
-	rec := f.do("POST", "/api/v1/recordings/"+running+"/playback", f.admin, "")
-	p := decode[playbackResp](t, rec.Body.String())
+	p := f.play(t, running, f.admin)
 	base, ok := strings.CutSuffix(p.URL, "index.m3u8")
-	if rec.Code != http.StatusCreated || !ok || !strings.HasPrefix(base, "/media/s/") || !p.Live || p.Format != "hls" || !p.ExpiresAt.Equal(t0.Add(6*time.Hour)) {
-		t.Fatalf("%d %s", rec.Code, rec.Body)
+	if !ok || !strings.HasPrefix(base, "/media/s/") || !p.Live || p.Format != "hls" || !p.ExpiresAt.Equal(t0.Add(6*time.Hour)) {
+		t.Fatalf("%+v", p)
 	}
 
 	// Without a token, as players do it.
-	rec = f.do("GET", p.URL, "", "")
+	rec := f.do("GET", p.URL, "", "")
 	if h := rec.Header(); rec.Code != http.StatusOK || rec.Body.String() != list || h.Get("Content-Type") != "application/vnd.apple.mpegurl" || h.Get("Cache-Control") != "no-store" {
 		t.Errorf("%d %v %s", rec.Code, rec.Header(), rec.Body)
 	}
@@ -82,10 +90,8 @@ func TestPlayback(t *testing.T) {
 	wantProblem(t, f.do("GET", p.URL, "", "", from("203.0.113.7:50000")), http.StatusForbidden, "public_address_refused")
 
 	finished := f.withMedia(t, two, scheduler.StatusCompleted, map[string]string{"index.m3u8": "index", "recording.mp4": "video", "thumbnail.jpg": "picture"})
-	rec = f.do("POST", "/api/v1/recordings/"+finished+"/playback", f.admin, "")
-	p = decode[playbackResp](t, rec.Body.String())
-	if rec.Code != http.StatusCreated || p.Live {
-		t.Errorf("%d %s", rec.Code, rec.Body)
+	if p = f.play(t, finished, f.admin); p.Live {
+		t.Errorf("%+v", p)
 	}
 	if rec = f.do("GET", strings.TrimSuffix(p.URL, "index.m3u8")+"recording.mp4", "", ""); rec.Code != http.StatusOK || rec.Body.String() != "video" {
 		t.Errorf("%d %s", rec.Code, rec.Body)
@@ -133,15 +139,7 @@ func TestRevokedDeviceStopsWatching(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	play := func(token string) string {
-		t.Helper()
-		rec := f.do("POST", "/api/v1/recordings/"+id+"/playback", token, "")
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("%d %s", rec.Code, rec.Body)
-		}
-		return decode[playbackResp](t, rec.Body.String()).URL
-	}
-	phone, admin := play(token), play(f.admin)
+	phone, admin := f.play(t, id, token).URL, f.play(t, id, f.admin).URL
 	if rec := f.do("DELETE", "/api/v1/devices/"+d.ID, f.admin, ""); rec.Code != http.StatusNoContent {
 		t.Fatal(rec.Body)
 	}

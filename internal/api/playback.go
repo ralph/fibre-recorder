@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"fibre-recorder/internal/playback"
-	"fibre-recorder/internal/scheduler"
 )
 
 // mediaPath is where the playback sessions are, followed by the token.
@@ -23,19 +22,14 @@ func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
 		s.recordingError(w, r, err)
 		return
 	}
-	switch rec.Status {
-	case scheduler.StatusScheduled:
-		problem(w, http.StatusConflict, codeInvalidState, "the recording hasn't started yet")
-		return
-	case scheduler.StatusFailed, scheduler.StatusCancelled:
-		problem(w, http.StatusConflict, codeInvalidState, "the recording has nothing to play")
-		return
-	}
-	device := caller(r).DeviceID
-	session, err := s.Playback.Create(playback.Recording{ID: rec.ID, Dir: rec.Dir}, device)
+	// What is there is on the disk, whatever the status.
+	session, err := s.Playback.Create(playback.Recording{ID: rec.ID, Dir: rec.Dir}, caller(r).DeviceID)
 	switch {
 	case errors.Is(err, playback.ErrNoMedia):
-		problem(w, http.StatusConflict, codeInvalidState, "the recording has nothing to play yet")
+		problem(w, http.StatusConflict, codeInvalidState, "the recording has nothing to play (yet)")
+		return
+	case errors.Is(err, playback.ErrRevoked):
+		tokenInvalid(w)
 		return
 	case errors.Is(err, playback.ErrTooMany):
 		problem(w, http.StatusConflict, codeLimitReached, err.Error())
@@ -43,19 +37,6 @@ func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.internalError(w, r, err)
 		return
-	}
-	if device != "" {
-		// It may have been revoked since it was let in.
-		active, err := s.Auth.Active(r.Context(), device)
-		if err != nil || !active {
-			s.Playback.EndDevice(device)
-			if err != nil {
-				s.internalError(w, r, err)
-			} else {
-				problem(w, http.StatusUnauthorized, codeTokenInvalid, "the token is unknown or was revoked")
-			}
-			return
-		}
 	}
 	s.Log.Info("playback", "recording", rec.ID, "live", session.Live, "by", caller(r).String())
 	writeJSON(w, http.StatusCreated, struct {
@@ -129,7 +110,7 @@ func (s *server) thumbnail(w http.ResponseWriter, r *http.Request) {
 		s.recordingError(w, r, err)
 		return
 	}
-	f, made, err := s.Playback.Thumbnail(rec.Dir)
+	f, info, err := s.Playback.Thumbnail(rec.Dir)
 	if errors.Is(err, playback.ErrNotFound) {
 		problem(w, http.StatusNotFound, codeNotFound, "there's no thumbnail (yet)")
 		return
@@ -141,5 +122,5 @@ func (s *server) thumbnail(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "private, max-age=86400") // it stays as it is
-	http.ServeContent(w, r, "", made, f)
+	http.ServeContent(w, r, "", info.ModTime(), f)
 }

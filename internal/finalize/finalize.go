@@ -190,10 +190,7 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 	info.Version, info.Parts = infoVersion, nil
 	var layouts []mp4.Layout
 	for i, g := range groups {
-		name := "recording.mp4"
-		if len(groups) > 1 {
-			name = fmt.Sprintf("part%d.mp4", i+1)
-		}
+		name := partName(i, len(groups))
 		part, layout, err := f.join(ctx, work, name, g)
 		if err != nil {
 			return Info{}, fmt.Errorf("%s: %w", name, err)
@@ -426,3 +423,17 @@ func RemoveRuns(dir string) error {
 	// A crash right after the index may have left the other one.
 	return errors.Join(os.RemoveAll(filepath.Join(dir, workDir)), recorder.RemoveRuns(dir))
 }
+
+// partName is the name of part i of n.
+func partName(i, n int) string {
+	if n == 1 {
+		return "recording.mp4"
+	}
+	return fmt.Sprintf("part%d.mp4", i+1)
+}
+
+var isPart = regexp.MustCompile(`^(recording|part[0-9]+)\.mp4$`)
+
+// IsPart reports whether a file in a recording's folder is one of its video
+// files, by its name.
+func IsPart(name string) bool { return isPart.MatchString(name) }

@@ -3,18 +3,14 @@
 package playback
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"io"
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
 	"sync"
 	"time"
 
@@ -34,7 +30,7 @@ const (
 )
 
 // IndexFile is the playlist of every session.
-const IndexFile = "index.m3u8"
+const IndexFile = finalize.IndexFile
 
 var (
 	// ErrNotFound is a session that doesn't exist or has ended, or a file
@@ -42,6 +38,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrNoMedia is a recording with nothing to play.
 	ErrNoMedia = errors.New("there's nothing to play")
+	// ErrRevoked is a device that was revoked since its request was let in.
+	ErrRevoked = errors.New("the device was revoked")
 	// ErrTooMany means that there are MaxSessions already.
 	ErrTooMany = errors.New("there are too many playback sessions")
 )
@@ -54,18 +52,18 @@ type Sessions struct {
 
 	mu       sync.Mutex
 	sessions map[[sha256.Size]byte]*session // by the token's hash
+	revoked  map[string]bool                // devices, whose ids are never used again
 }
 
 type session struct {
 	recording, dir, device string
 	runs                   bool      // it plays the runs, not the finished files
 	until, last            time.Time // when it ends if it isn't used, and in any case
-	ended                  bool
 }
 
 // New returns Sessions for the recordings below the folder root.
 func New(root func() string, clk clock.Clock) *Sessions {
-	return &Sessions{root: root, clk: clk, sessions: map[[sha256.Size]byte]*session{}}
+	return &Sessions{root: root, clk: clk, sessions: map[[sha256.Size]byte]*session{}, revoked: map[string]bool{}}
 }
 
 // Recording is what a session is for.
@@ -83,24 +81,15 @@ type Session struct {
 
 // Create starts a session for the paired device, or the admin if that's "".
 func (s *Sessions) Create(r Recording, device string) (Session, error) {
-	b := make([]byte, 16)
-	rand.Read(b) // never fails
-	token := base64.RawURLEncoding.EncodeToString(b)
+	token := rand.Text() // at least 128 bits
 	key := sha256.Sum256([]byte(token))
-
 	now := s.clk.Now()
 	// The runs are claimed first and looked for then: whoever deletes them
 	// sees that, or they are gone and there are files instead.
 	n := &session{recording: r.ID, dir: r.Dir, device: device, runs: true, until: now.Add(idle), last: now.Add(longest)}
-	s.mu.Lock()
-	s.sweep(now)
-	if len(s.sessions) >= MaxSessions {
-		s.mu.Unlock()
-		return Session{}, ErrTooMany
+	if err := s.add(key, n, now); err != nil {
+		return Session{}, err
 	}
-	s.sessions[key] = n
-	s.mu.Unlock()
-
 	runs, live, err := s.look(r.Dir)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -109,13 +98,30 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 		delete(s.sessions, key)
 		return Session{}, err
 	}
-	return Session{Token: token, Expires: n.until, Live: live}, nil
+	return Session{Token: token, Expires: now.Add(idle), Live: live}, nil
+}
+
+func (s *Sessions) add(key [sha256.Size]byte, n *session, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revoked[n.device] {
+		return ErrRevoked
+	}
+	s.sweep(now)
+	if len(s.sessions) >= MaxSessions {
+		return ErrTooMany
+	}
+	s.sessions[key] = n
+	return nil
 }
 
 // look finds out what there is to play in a recording's folder: its runs, or
 // the finished files.
 func (s *Sessions) look(dir string) (runs, live bool, err error) {
 	root, err := s.open(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, false, ErrNoMedia
+	}
 	if err != nil {
 		return false, false, err
 	}
@@ -126,30 +132,28 @@ func (s *Sessions) look(dir string) (runs, live bool, err error) {
 		return false, false, err
 	}
 	b, err := root.ReadFile(recorder.LiveFile)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && !bytes.Contains(b, []byte("#EXTINF")) {
-		err = ErrNoMedia
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, false, err
 	}
-	return true, !bytes.Contains(b, []byte("#EXT-X-ENDLIST")), err
+	media, ended := recorder.LiveState(b)
+	if !media {
+		return false, false, ErrNoMedia
+	}
+	return true, !ended, nil
 }
 
 // open opens a recording's folder. Nothing outside of it can be reached
 // through that, not even by a link.
 func (s *Sessions) open(dir string) (*os.Root, error) {
 	if dir == "" || dir == "." {
-		return nil, ErrNoMedia
+		return nil, fs.ErrNotExist
 	}
 	all, err := os.OpenRoot(s.root())
-	if err == nil {
-		defer all.Close()
-		var root *os.Root
-		if root, err = all.OpenRoot(filepath.FromSlash(dir)); err == nil {
-			return root, nil
-		}
+	if err != nil {
+		return nil, err
 	}
-	if errors.Is(err, fs.ErrNotExist) {
-		err = ErrNoMedia
-	}
-	return nil, err
+	defer all.Close()
+	return all.OpenRoot(filepath.FromSlash(dir))
 }
 
 // sweep forgets the sessions that have ended. s.mu is held.
@@ -160,16 +164,20 @@ func (s *Sessions) sweep(now time.Time) {
 // end ends sessions. s.mu is held.
 func (s *Sessions) end(which func(*session) bool) {
 	maps.DeleteFunc(s.sessions, func(_ [sha256.Size]byte, n *session) bool {
-		n.ended = n.ended || which(n)
-		return n.ended
+		if !which(n) {
+			return false
+		}
+		n.until = time.Time{} // for files that are still open
+		return true
 	})
 }
 
 // EndDevice ends the sessions of a device that was revoked, also in the
-// middle of a file.
+// middle of a file. It gets no new ones.
 func (s *Sessions) EndDevice(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.revoked[id] = true
 	s.end(func(n *session) bool { return n.device == id })
 }
 
@@ -198,7 +206,7 @@ func (s *Sessions) use(n *session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.clk.Now()
-	if n.ended || !now.Before(n.until) {
+	if !now.Before(n.until) {
 		return false
 	}
 	if n.until = now.Add(idle); n.until.After(n.last) {
@@ -206,11 +214,6 @@ func (s *Sessions) use(n *session) bool {
 	}
 	return true
 }
-
-var (
-	runFile  = regexp.MustCompile(`^[0-9]{3,}/(init\.mp4|seg-[0-9]{5,}\.m4s)$`)
-	partFile = regexp.MustCompile(`^(recording|part[0-9]+)\.mp4$`)
-)
 
 // File opens one of a session's files: the playlist, what it lists, and the
 // video files once they are there.
@@ -221,15 +224,15 @@ func (s *Sessions) File(token, name string) (*File, error) {
 	if n == nil || !s.use(n) {
 		return nil, ErrNotFound
 	}
+	run, isRun := recorder.RunFile(name)
 	switch {
-	case partFile.MatchString(name):
-	case name == IndexFile && !n.runs:
-		name = finalize.IndexFile
+	case finalize.IsPart(name):
 	case name == IndexFile:
-		name = recorder.LiveFile
-	case n.runs && runFile.MatchString(name):
-		// They are next to the playlist.
-		name = path.Join(path.Dir(recorder.LiveFile), name)
+		if n.runs {
+			name = recorder.LiveFile
+		}
+	case n.runs && isRun:
+		name = run
 	default:
 		return nil, ErrNotFound
 	}
@@ -241,28 +244,23 @@ func (s *Sessions) File(token, name string) (*File, error) {
 }
 
 // Thumbnail opens a recording's picture, for which it takes no session.
-func (s *Sessions) Thumbnail(dir string) (*os.File, time.Time, error) {
-	f, info, err := s.file(dir, finalize.ThumbnailFile)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	return f, info.ModTime(), nil
+func (s *Sessions) Thumbnail(dir string) (*os.File, fs.FileInfo, error) {
+	return s.file(dir, finalize.ThumbnailFile)
 }
 
 // file opens a file in a recording's folder.
-func (s *Sessions) file(dir, name string) (*os.File, fs.FileInfo, error) {
+func (s *Sessions) file(dir, name string) (_ *os.File, _ fs.FileInfo, err error) {
+	defer func() {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = ErrNotFound
+		}
+	}()
 	root, err := s.open(dir)
-	if errors.Is(err, ErrNoMedia) {
-		return nil, nil, ErrNotFound
-	}
 	if err != nil {
 		return nil, nil, err
 	}
 	defer root.Close()
 	f, err := root.Open(filepath.FromSlash(name))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, ErrNotFound
-	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -275,7 +273,8 @@ func (s *Sessions) file(dir, name string) (*os.File, fs.FileInfo, error) {
 }
 
 // File is an open file of a session. Reading it keeps the session going, and
-// fails once that has ended.
+// fails once that has ended. That rules out sendfile, which costs some CPU
+// in a fast download and nothing that matters while playing.
 type File struct {
 	Modified time.Time
 

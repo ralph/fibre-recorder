@@ -40,10 +40,9 @@ type server struct {
 type access int
 
 const (
-	open    access = iota // no token (health checks)
+	open    access = iota // no token (health checks; media, whose path has a secret)
 	pairing               // no token, but failures count against the client
 	token                 // the admin token or a device token
-	session               // a playback session, whose token is in the path; failures don't count
 )
 
 type route struct {
@@ -79,8 +78,8 @@ func (s *server) routes() []route {
 		{"POST", "/api/v1/recordings/{id}/cancel", token, s.cancelRecording},
 		{"GET", "/api/v1/recordings/{id}/thumbnail", token, s.thumbnail},
 		{"POST", "/api/v1/recordings/{id}/playback", token, s.startPlayback},
-		{"GET", mediaPath + "{session}/{file}", session, s.media},
-		{"GET", mediaPath + "{session}/{run}/{file}", session, s.media},
+		{"GET", mediaPath + "{session}/{file}", open, s.media},
+		{"GET", mediaPath + "{session}/{run}/{file}", open, s.media},
 	}
 }
 
