@@ -1,0 +1,257 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/logging"
+)
+
+// Guide requests are bounded (spec §7).
+const (
+	maxGuideRange    = 48 * time.Hour
+	defaultGuideSpan = 6 * time.Hour
+	maxGuideChannels = 100
+)
+
+type refreshJSON struct {
+	RefreshedAt time.Time `json:"refreshed_at,omitzero"`
+	NextAt      time.Time `json:"next_at"`
+	Error       string    `json:"error,omitempty"`
+	Failures    int       `json:"failures"`
+}
+
+type playlistJSON struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	ClientRef       string    `json:"client_ref,omitempty"`
+	URL             string    `json:"url"`
+	GuideURL        string    `json:"guide_url,omitempty"`
+	GuideURLSource  string    `json:"guide_url_source,omitempty"`
+	ConnectionLimit int       `json:"connection_limit,omitempty"`
+	Channels        int       `json:"channels"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	Refresh         struct {
+		Playlist refreshJSON `json:"playlist"`
+		Guide    refreshJSON `json:"guide"`
+	} `json:"refresh"`
+}
+
+// toPlaylistJSON redacts the URLs: they often carry the subscription's
+// credentials (decision 2).
+func toPlaylistJSON(p library.Playlist) playlistJSON {
+	j := playlistJSON{
+		ID: p.ID, Name: p.Name, ClientRef: p.ClientRef, URL: logging.RedactURL(p.URL),
+		ConnectionLimit: p.ConnectionLimit, Channels: p.Channels, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+	}
+	switch {
+	case p.GuideURL != "":
+		j.GuideURL, j.GuideURLSource = logging.RedactURL(p.GuideURL), "client"
+	case p.M3UGuideURL != "":
+		j.GuideURL, j.GuideURLSource = logging.RedactURL(p.M3UGuideURL), "playlist"
+	}
+	j.Refresh.Playlist = refreshJSON(p.Playlist)
+	j.Refresh.Guide = refreshJSON(p.Guide)
+	return j
+}
+
+// playlistInput is library.Input with JSON names (same fields, same order).
+type playlistInput struct {
+	Name            *string `json:"name"`
+	ClientRef       *string `json:"client_ref"`
+	URL             *string `json:"url"`
+	GuideURL        *string `json:"guide_url"`
+	ConnectionLimit *int    `json:"connection_limit"`
+}
+
+// libraryError answers for the library's errors.
+func (s *server) libraryError(w http.ResponseWriter, r *http.Request, err error, what string) {
+	switch {
+	case errors.Is(err, library.ErrNotFound):
+		problem(w, http.StatusNotFound, codeNotFound, "no such "+what)
+	case errors.Is(err, library.ErrInvalidInput):
+		problem(w, http.StatusBadRequest, codeInvalidRequest, err.Error()) // names the field, never quotes a URL
+	case errors.Is(err, library.ErrTooMany):
+		problem(w, http.StatusConflict, codeLimitReached, err.Error())
+	default:
+		s.internalError(w, r, err)
+	}
+}
+
+func (s *server) addPlaylist(w http.ResponseWriter, r *http.Request) {
+	var in playlistInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	p, created, err := s.Library.Add(r.Context(), library.Input(in))
+	if err != nil {
+		s.libraryError(w, r, err, "playlist")
+		return
+	}
+	status := http.StatusOK // an existing client_ref: updated
+	if created {
+		status = http.StatusCreated
+		w.Header().Set("Location", "/api/v1/playlists/"+p.ID)
+		s.Log.Info("playlist added", "playlist", p.ID)
+	}
+	writeJSON(w, status, toPlaylistJSON(p))
+}
+
+func (s *server) listPlaylists(w http.ResponseWriter, r *http.Request) {
+	after, limit, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
+	ps, err := s.Library.List(r.Context(), after, limit+1)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	rows := make([]playlistJSON, len(ps))
+	for i, p := range ps {
+		rows[i] = toPlaylistJSON(p)
+	}
+	writePage(w, r, rows, limit, func(p playlistJSON) string { return p.ID })
+}
+
+func (s *server) getPlaylist(w http.ResponseWriter, r *http.Request) {
+	p, err := s.Library.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.libraryError(w, r, err, "playlist")
+		return
+	}
+	writeJSON(w, http.StatusOK, toPlaylistJSON(p))
+}
+
+func (s *server) updatePlaylist(w http.ResponseWriter, r *http.Request) {
+	var in playlistInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	p, err := s.Library.Update(r.Context(), r.PathValue("id"), library.Input(in))
+	if err != nil {
+		s.libraryError(w, r, err, "playlist")
+		return
+	}
+	writeJSON(w, http.StatusOK, toPlaylistJSON(p))
+}
+
+func (s *server) deletePlaylist(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.Library.Delete(r.Context(), id); err != nil {
+		s.libraryError(w, r, err, "playlist")
+		return
+	}
+	s.Log.Info("playlist deleted", "playlist", id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) refreshPlaylist(w http.ResponseWriter, r *http.Request) {
+	if err := s.Library.RequestRefresh(r.Context(), r.PathValue("id")); err != nil {
+		s.libraryError(w, r, err, "playlist")
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+type channelJSON struct {
+	ID         string    `json:"id"`
+	PlaylistID string    `json:"playlist_id"`
+	Position   int       `json:"position"`
+	Name       string    `json:"name"`
+	Number     string    `json:"number,omitempty"`
+	Group      string    `json:"group,omitempty"`
+	Logo       string    `json:"logo,omitempty"`
+	TvgID      string    `json:"tvg_id,omitempty"`
+	GoneAt     time.Time `json:"gone_at,omitzero"`
+}
+
+func (s *server) listChannels(w http.ResponseWriter, r *http.Request) {
+	after, limit, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
+	cs, err := s.Library.Channels(r.Context(), r.URL.Query().Get("playlist"), after, limit+1)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	rows := make([]channelJSON, len(cs))
+	for i, c := range cs {
+		rows[i] = channelJSON(c)
+	}
+	writePage(w, r, rows, limit, func(c channelJSON) string { return c.ID })
+}
+
+func (s *server) getChannel(w http.ResponseWriter, r *http.Request) {
+	c, err := s.Library.Channel(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.libraryError(w, r, err, "channel")
+		return
+	}
+	writeJSON(w, http.StatusOK, channelJSON(c))
+}
+
+type programmeJSON struct {
+	ChannelID   string    `json:"channel_id"`
+	Start       time.Time `json:"start"`
+	End         time.Time `json:"end"`
+	Title       string    `json:"title"`
+	Subtitle    string    `json:"subtitle,omitempty"`
+	Description string    `json:"description,omitempty"`
+	Episode     string    `json:"episode,omitempty"`
+	Category    string    `json:"category,omitempty"`
+	Image       string    `json:"image,omitempty"`
+}
+
+func (s *server) guide(w http.ResponseWriter, r *http.Request) {
+	after, limit, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
+	cursor, ok := library.ParseGuideCursor(after)
+	if !ok {
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "cursor is invalid")
+		return
+	}
+	q := r.URL.Query()
+	channels := q["channel"]
+	if len(channels) > maxGuideChannels {
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "at most "+strconv.Itoa(maxGuideChannels)+" channels per request")
+		return
+	}
+	from, to := s.clock().Now(), time.Time{}
+	for name, t := range map[string]*time.Time{"from": &from, "to": &to} {
+		if v := q.Get(name); v != "" {
+			parsed, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				problem(w, http.StatusBadRequest, codeInvalidRequest, name+" must be an RFC 3339 time")
+				return
+			}
+			*t = parsed
+		}
+	}
+	if to.IsZero() {
+		to = from.Add(defaultGuideSpan)
+	}
+	if !to.After(from) || to.Sub(from) > maxGuideRange {
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "to must be after from, at most 48 hours")
+		return
+	}
+	ps, err := s.Library.Guide(r.Context(), channels, from, to, cursor, limit+1)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	rows := make([]programmeJSON, len(ps))
+	for i, p := range ps {
+		rows[i] = programmeJSON(p)
+	}
+	writePage(w, r, rows, limit, func(p programmeJSON) string {
+		return library.CursorOf(library.Programme(p)).Key()
+	})
+}

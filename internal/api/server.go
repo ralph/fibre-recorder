@@ -6,18 +6,22 @@ import (
 	"sync/atomic"
 
 	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/library"
 )
 
 // Deps is what the handlers need.
 type Deps struct {
 	DB       Pinger
 	Auth     *auth.Store
+	Library  *library.Library
 	Admin    auth.AdminToken
 	Limiter  *auth.Limiter
 	Config   func() *config.Config // the live settings (SIGHUP replaces them)
 	ServerID string
 	Log      *slog.Logger
+	Clock    clock.Clock // nil: the system clock
 }
 
 type server struct {
@@ -52,7 +56,23 @@ func (s *server) routes() []route {
 		{"POST", "/api/v1/pairing-codes", token, s.newPairingCode},
 		{"GET", "/api/v1/devices", token, s.listDevices},
 		{"DELETE", "/api/v1/devices/{id}", token, s.revokeDevice},
+		{"POST", "/api/v1/playlists", token, s.addPlaylist},
+		{"GET", "/api/v1/playlists", token, s.listPlaylists},
+		{"GET", "/api/v1/playlists/{id}", token, s.getPlaylist},
+		{"PATCH", "/api/v1/playlists/{id}", token, s.updatePlaylist},
+		{"DELETE", "/api/v1/playlists/{id}", token, s.deletePlaylist},
+		{"POST", "/api/v1/playlists/{id}/refresh", token, s.refreshPlaylist},
+		{"GET", "/api/v1/channels", token, s.listChannels},
+		{"GET", "/api/v1/channels/{id}", token, s.getChannel},
+		{"GET", "/api/v1/guide", token, s.guide},
 	}
+}
+
+func (s *server) clock() clock.Clock {
+	if s.Clock == nil {
+		return clock.Real{}
+	}
+	return s.Clock
 }
 
 // NewHandler returns the server's routes behind the exposure gate.

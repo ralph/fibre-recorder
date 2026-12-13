@@ -23,6 +23,11 @@ tags:
     description: What this server is and can do.
   - name: pairing
     description: Pairing clients and managing their tokens.
+  - name: library
+    description: |
+      Playlists the clients push, their channels and the guide. Playlist,
+      guide and stream URLs often carry subscription credentials: the API
+      never returns them in full (`https://host/•••`).
 
 paths:
   /healthz:
@@ -178,6 +183,246 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/TooManyFailures" }
 
+  /api/v1/playlists:
+    post:
+      tags: [library]
+      operationId: addPlaylist
+      summary: Add a playlist; its first refresh runs in the background
+      description: |
+        A `client_ref` the server already has updates that playlist instead
+        (200), so a client that syncs its playlists to several devices adds
+        each one once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, url]
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                url: { type: string, format: uri, description: "Absolute http or https URL of the M3U playlist." }
+                guide_url: { type: string, description: "XMLTV guide (also .xml.gz). Empty or absent: the playlist's url-tvg, if any." }
+                client_ref: { type: string, maxLength: 200, description: The client's own id for this playlist. }
+                connection_limit: { type: integer, minimum: 0, maximum: 32, description: "Streams the subscription allows at once; 0: no limit." }
+      responses:
+        "201":
+          description: Added.
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Playlist" }
+        "200":
+          description: The `client_ref` was known; that playlist was updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Playlist" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "409": { $ref: "#/components/responses/LimitReached" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    get:
+      tags: [library]
+      operationId: listPlaylists
+      summary: Playlists, oldest first, with their refresh state
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page. `ETag` is set; send it back in `If-None-Match`.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Playlist" }
+                  next_cursor: { type: string, description: Present when there is another page. }
+        "304": { description: Unchanged since the given ETag. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/playlists/{id}:
+    get:
+      tags: [library]
+      operationId: getPlaylist
+      summary: One playlist
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The playlist.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Playlist" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    patch:
+      tags: [library]
+      operationId: updatePlaylist
+      summary: Change a playlist
+      description: |
+        Absent fields stay. An empty `guide_url` falls back to the playlist's
+        url-tvg; `connection_limit` 0 removes the limit. A new `url` refreshes
+        the playlist now, a new `guide_url` the guide.
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                url: { type: string, format: uri }
+                guide_url: { type: string }
+                client_ref: { type: string, maxLength: 200 }
+                connection_limit: { type: integer, minimum: 0, maximum: 32 }
+      responses:
+        "200":
+          description: The changed playlist.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Playlist" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    delete:
+      tags: [library]
+      operationId: deletePlaylist
+      summary: Delete a playlist with its channels and guide
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/playlists/{id}/refresh:
+    post:
+      tags: [library]
+      operationId: refreshPlaylist
+      summary: Refresh the playlist and its guide now, in the background
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "202": { description: Queued; watch `refresh` on the playlist. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/channels:
+    get:
+      tags: [library]
+      operationId: listChannels
+      summary: Channels in a stable order (by id), never with their stream URL
+      parameters:
+        - name: playlist
+          in: query
+          description: Only this playlist's channels.
+          schema: { type: string }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page. `ETag` is set; send it back in `If-None-Match`.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Channel" }
+                  next_cursor: { type: string, description: Present when there is another page. }
+        "304": { description: Unchanged since the given ETag. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/channels/{id}:
+    get:
+      tags: [library]
+      operationId: getChannel
+      summary: One channel
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The channel.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Channel" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/guide:
+    get:
+      tags: [library]
+      operationId: getGuide
+      summary: Programmes overlapping a time range, by channel and start
+      parameters:
+        - name: channel
+          in: query
+          description: Only these channels (repeat the parameter, up to 100). Absent means all.
+          schema: { type: array, items: { type: string }, maxItems: 100 }
+          explode: true
+        - name: from
+          in: query
+          description: RFC 3339; default now.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: RFC 3339; default `from` plus 6 hours, at most 48 hours after `from`.
+          schema: { type: string, format: date-time }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page. `ETag` is set; send it back in `If-None-Match`.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Programme" }
+                  next_cursor: { type: string, description: Present when there is another page. }
+        "304": { description: Unchanged since the given ETag. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
 components:
   securitySchemes:
     bearer:
@@ -186,6 +431,11 @@ components:
       description: The admin token (from the admin token file) or a device token from pairing.
 
   parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
     Limit:
       name: limit
       in: query
@@ -221,6 +471,7 @@ components:
             - too_many_failures
             - pairing_code_invalid
             - not_found
+            - limit_reached
             - public_address_refused
             - proxy_required
             - https_required
@@ -260,6 +511,66 @@ components:
             max_concurrent: { type: integer }
             max_duration_seconds: { type: integer }
 
+    Refresh:
+      type: object
+      required: [next_at, failures]
+      properties:
+        refreshed_at: { type: string, format: date-time, description: The last success. }
+        next_at: { type: string, format: date-time }
+        error: { type: string, description: "The last failure, redacted; absent after a success." }
+        failures: { type: integer, description: Failures in a row. }
+
+    Playlist:
+      type: object
+      required: [id, name, url, channels, created_at, updated_at, refresh]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        client_ref: { type: string }
+        url: { type: string, description: "Redacted: scheme and host only." }
+        guide_url: { type: string, description: "The guide in use, redacted." }
+        guide_url_source: { type: string, enum: [client, playlist] }
+        connection_limit: { type: integer }
+        channels: { type: integer, description: Channels the playlist lists now. }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        refresh:
+          type: object
+          required: [playlist, guide]
+          properties:
+            playlist: { $ref: "#/components/schemas/Refresh" }
+            guide: { $ref: "#/components/schemas/Refresh" }
+
+    Channel:
+      type: object
+      description: The id stays when a refresh renames, moves or reorders the channel.
+      required: [id, playlist_id, position, name]
+      properties:
+        id: { type: string }
+        playlist_id: { type: string }
+        position: { type: integer, description: "Order in the playlist, from 0." }
+        name: { type: string }
+        number: { type: string }
+        group: { type: string }
+        logo: { type: string, format: uri }
+        tvg_id: { type: string }
+        gone_at: { type: string, format: date-time, description: "Set while the playlist no longer lists the channel." }
+
+    Programme:
+      type: object
+      description: "(channel_id, start, title) identifies a programme."
+      required: [channel_id, start, end, title]
+      properties:
+        channel_id: { type: string }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        title: { type: string }
+        subtitle: { type: string }
+        description: { type: string }
+        episode: { type: string, description: '"S01E05", "E05", or as the guide shows it.' }
+        category: { type: string }
+        image: { type: string, format: uri }
+
   responses:
     Ready:
       description: Readiness, naming failing checks only.
@@ -297,6 +608,11 @@ components:
           schema: { $ref: "#/components/schemas/Problem" }
     NotFound:
       description: No such resource.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    LimitReached:
+      description: A server limit is reached (`limit_reached`), e.g. 100 playlists.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
