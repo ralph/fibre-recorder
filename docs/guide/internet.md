@@ -21,7 +21,7 @@ In `compose.yaml`:
 
 From now on the recorder only talks to the proxy, at home as well, and only about requests that came by https. It doesn't announce itself on the local network any more, and there is no pairing code in the log: run `docker exec fibre-recorder fibre-recorder pair`.
 
-If the proxy runs on another computer, use `":8080"` and that computer's address, e.g. `"192.168.1.2/32"`.
+This needs `network_mode: host`, as in `compose.yaml`. If the proxy runs on another computer, use `":8080"` and that computer's address, e.g. `"192.168.1.2/32"`.
 
 ## Synology
 
@@ -54,11 +54,12 @@ server {
         proxy_pass http://127.0.0.1:8080;
         proxy_buffering off;
         access_log off;
+        error_log /dev/null;
     }
 }
 ```
 
-Other proxies need the same: the two `X-Forwarded` headers, and no log of addresses below `/media/`.
+Other proxies need the same: the two `X-Forwarded` headers, and no log of addresses below `/media/`, not even for errors. DSM has no setting for that. So if you send somebody the logs of its proxy, remove those lines.
 
 ## Check it
 

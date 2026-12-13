@@ -56,7 +56,7 @@ Then replace `network_mode: host` with:
       - "0.0.0.0:8080:8080"                 # another port: change the one in the middle
 ```
 
-Apps don't find the recorder by themselves then: enter the address. Don't leave out `0.0.0.0`: it keeps Docker from also accepting IPv6, where every request seems to come from your own network, even one from the internet. Also set `FIBRE_RECORDER_NAME`, as the host name is only a number now.
+Apps don't find the recorder by themselves then: enter the address. Don't leave out `0.0.0.0`: it keeps Docker from also accepting IPv6, where every request seems to come from your own network, even one from the internet. With rootless Docker that's the case for IPv4 too, so never forward a port of your router to it. Also set `FIBRE_RECORDER_NAME`, as the host name is only a number now.
 
 ## Updating
 

@@ -16,7 +16,7 @@ The recordings are ordinary files. If you want to keep them, back them up as wel
 
 1. Stop the recorder.
 2. In the data folder, delete `fibre-recorder.db`, and `fibre-recorder.db-wal` and `fibre-recorder.db-shm` if they exist.
-3. Copy a file from `backups` to `fibre-recorder.db`.
+3. Copy a file from `backups` to `fibre-recorder.db`. It has to belong to the user the recorder runs as. On Linux without Docker, that's `sudo -u fibre-recorder cp …`.
 4. Start the recorder.
 
 Recordings made after that copy are still there as files, but the recorder doesn't know them any more.

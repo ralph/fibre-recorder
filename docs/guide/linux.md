@@ -25,7 +25,11 @@ For another code, or a backup on demand:
 sudo -u fibre-recorder FIBRE_RECORDER_PATHS_DATA=/var/lib/fibre-recorder fibre-recorder pair
 ```
 
-Change the settings in `/var/lib/fibre-recorder/fibre-recorder.toml` (see [Configuration](configuration.md)), then run `sudo systemctl restart fibre-recorder`. For **another folder for the recordings**, run `sudo systemctl edit fibre-recorder` and enter:
+Change the settings in `/var/lib/fibre-recorder/fibre-recorder.toml` (see [Configuration](configuration.md)), then run `sudo systemctl restart fibre-recorder`. For **another folder for the recordings**, make it, then run `sudo systemctl edit fibre-recorder` and enter the two lines below:
+
+```bash
+sudo install -d -o fibre-recorder -g fibre-recorder /mnt/tv
+```
 
 ```ini
 [Service]

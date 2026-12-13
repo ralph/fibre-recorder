@@ -21,10 +21,10 @@ universal_binaries:
   - id: macos
     replace: true
 
-# Without the certificate (pull requests, prereleases) the binary isn't signed.
+# Without all of it (pull requests, prereleases) the binary isn't signed.
 notarize:
   macos:
-    - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
+    - enabled: '{{ and (isEnvSet "MACOS_SIGN_P12") (isEnvSet "MACOS_SIGN_PASSWORD") (isEnvSet "MACOS_NOTARY_ISSUER_ID") (isEnvSet "MACOS_NOTARY_KEY_ID") (isEnvSet "MACOS_NOTARY_KEY") }}'
       ids: [macos]
       sign:
         certificate: "{{ .Env.MACOS_SIGN_P12 }}"
@@ -60,6 +60,9 @@ changelog:
 
 release:
   prerelease: auto
+  make_latest: "{{ .Env.NEWEST }}"
+  # When a run is repeated, the image is a new one, with another digest.
+  mode: replace
   replace_existing_artifacts: true
   extra_files:
     - glob: api/openapi.yaml

@@ -7,15 +7,24 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-A **prerelease** (`v0.1.0-rc.1`) needs none of the secrets below. Without them its image is only on GHCR and the Mac binary isn't signed. It never becomes `latest`, and the Homebrew formula stays as it is. While the repository is private, so are the release and the image: use `docker login ghcr.io` with a token that has `read:packages`.
+A **prerelease** (`v0.1.0-rc.1`) needs none of the secrets below. Its image is only on GHCR, and the Mac binary is signed only if all the secrets for it are there. It never becomes `latest`, and the Homebrew formula stays as it is. While the repository is private, so are the release and the image. To try it:
 
-Versions only go up: every stable release becomes `latest` and the Homebrew formula, also a fix for an older version.
+```bash
+gh release download v0.1.0-rc.1 --pattern compose.yaml   # names this version
+docker login ghcr.io                                     # your GitHub name, and a token with read:packages
+```
+
+Only the highest version becomes `latest` and the Homebrew formula. A fix for an older one gets an image with its exact version, and its archives.
 
 A run that failed can be repeated ("Re-run failed jobs"). It replaces what it has already uploaded.
 
 ## Once, before the first release
 
-1. Settings, *Environments*: make `release`, and allow only tags `v*`. Put the secrets there:
+In this order, so that nobody else can start a release once the secrets are there. Rules and environments need GitHub Pro while the repository is private.
+
+1. Settings, *Rules*: a ruleset for tags `v*`, so that only you can make, move and delete them.
+2. A repository `homebrew-tap` with the same owner, and with a README: an empty one can't be checked out.
+3. Settings, *Environments*: make `release`, and allow only tags `v*`. Put the secrets there:
 
    | Secret | |
    |---|---|
@@ -23,9 +32,6 @@ A run that failed can be repeated ("Re-run failed jobs"). It replaces what it ha
    | `MACOS_SIGN_P12`, `MACOS_SIGN_PASSWORD` | "Developer ID Application" certificate with its key, exported as `.p12`, as base64 (`base64 -i cert.p12`), and the file's password. |
    | `MACOS_NOTARY_ISSUER_ID`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_KEY` | App Store Connect API key with the role Developer; the `.p8` file as base64. |
    | `HOMEBREW_TAP_KEY` | Private part of a deploy key with write access to the repository `homebrew-tap`. |
-
-2. Settings, *Rules*: a ruleset for tags `v*`, so that only you can make, move and delete them.
-3. A repository `homebrew-tap` with the same owner.
 
 ## Once, before the repository becomes public
 

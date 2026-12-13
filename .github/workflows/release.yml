@@ -35,6 +35,10 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
             { echo "::error::the tag isn't on main"; exit 1; }
           case $GITHUB_REF_NAME in *-*) stable=false ;; *) stable=true ;; esac
+          # "latest" and the formula never go back to an older version, neither
+          # for a fix of one nor when its run is repeated.
+          newest=false
+          [ "$(git tag --list 'v*' | grep -v -e - | sort -V | tail -1)" != "$GITHUB_REF_NAME" ] || newest=true
           missing=
           for name in DOCKERHUB_USERNAME DOCKERHUB_TOKEN MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_ISSUER_ID MACOS_NOTARY_KEY_ID MACOS_NOTARY_KEY HOMEBREW_TAP_KEY; do
             [ -n "$(printenv "$name")" ] || missing="$missing $name"
@@ -47,7 +51,7 @@ jobs:
             echo "IMAGE=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr "[:upper:]" "[:lower:]")"
             echo "STABLE=$stable"
             echo "VERSION=${GITHUB_REF_NAME#v}"
-            echo "DOCKERHUB=$([ -n "$DOCKERHUB_TOKEN" ] && echo true || echo false)"
+            echo "NEWEST=$newest"
           } >> "$GITHUB_ENV"
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -72,7 +76,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: env.DOCKERHUB == 'true'
+        if: env.STABLE == 'true'
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -81,12 +85,12 @@ jobs:
         with:
           images: |
             ${{ env.IMAGE }}
-            name=${{ secrets.DOCKERHUB_USERNAME }}/fibre-recorder,enable=${{ env.DOCKERHUB }}
-          # A prerelease gets the first one only, and never "latest".
+            name=${{ secrets.DOCKERHUB_USERNAME }}/fibre-recorder,enable=${{ env.STABLE }}
+          flavor: latest=${{ env.NEWEST }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref_name, 'v0.') }}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ env.NEWEST }}
+            type=semver,pattern={{major}},enable=${{ env.NEWEST == 'true' && !startsWith(github.ref_name, 'v0.') }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: image
         with:
@@ -119,13 +123,13 @@ jobs:
           MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.STABLE == 'true'
+        if: env.NEWEST == 'true'
         with:
           repository: ${{ github.repository_owner }}/homebrew-tap
           ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
           path: release/tap
       - name: Homebrew formula
-        if: env.STABLE == 'true'
+        if: env.NEWEST == 'true'
         run: |
           mkdir -p release/tap/Formula
           packaging/homebrew/formula.sh "$GITHUB_REPOSITORY" "$VERSION" dist/checksums.txt > release/tap/Formula/fibre-recorder.rb
