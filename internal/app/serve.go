@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"fibre-recorder/internal/api"
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/buildinfo"
 	"fibre-recorder/internal/clock"
@@ -78,6 +79,22 @@ func Serve(ctx context.Context, o Options) error {
 		return fmt.Errorf("recordings folder: %w", err)
 	}
 
+	serverID, err := st.ServerID(ctx)
+	if err != nil {
+		return err
+	}
+	admin, created, err := auth.LoadAdminToken(cfg.AdminTokenPath(), cfg.AdminTokenFile == "")
+	if err != nil {
+		return err
+	}
+	if created {
+		log.Info("generated the admin token", "file", cfg.AdminTokenPath())
+	}
+	devices := auth.New(st.DB(), clock.Real{})
+	if err := firstPairingCode(ctx, cfg, devices, log); err != nil {
+		return err
+	}
+
 	var current atomic.Pointer[config.Config]
 	current.Store(&cfg)
 
@@ -91,7 +108,15 @@ func Serve(ctx context.Context, o Options) error {
 	defer func() { cancel(); <-backupDone }()
 
 	srv := &http.Server{
-		Handler:           api.NewHandler(api.Health{DB: st, MediaRoot: cfg.Paths.Recordings}),
+		Handler: api.NewHandler(api.Deps{
+			DB:       st,
+			Auth:     devices,
+			Admin:    admin,
+			Limiter:  auth.NewLimiter(clock.Real{}),
+			Config:   current.Load,
+			ServerID: serverID,
+			Log:      log,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	if cfg.TLS.CertFile != "" { // load before listening, so a bad key never looks ready
@@ -137,6 +162,27 @@ func Serve(ctx context.Context, o Options) error {
 	}
 }
 
+// firstPairingCode logs a pairing code while no device is paired, so the
+// first client can pair from the container log (spec §8.1). LAN mode only:
+// on the internet, codes exist only on demand (decision 8).
+func firstPairingCode(ctx context.Context, cfg config.Config, devices *auth.Store, log *slog.Logger) error {
+	if cfg.Exposure != "lan" {
+		return nil
+	}
+	has, err := devices.HasDevices(ctx)
+	if err != nil || has {
+		return err
+	}
+	code, expires, err := devices.NewPairingCode(ctx)
+	if err != nil {
+		return err
+	}
+	log.Info("no device is paired yet: enter this pairing code in Fibre Tuner",
+		"code", code, "valid_until", expires.Local().Format("15:04"),
+		"later", "restart, or run: fibre-recorder pair")
+	return nil
+}
+
 // reload re-reads the config. Settings that need a restart are reported, and
 // the running server keeps their old values.
 func reload(o Options, current *atomic.Pointer[config.Config], log *slog.Logger) {
@@ -147,9 +193,9 @@ func reload(o Options, current *atomic.Pointer[config.Config], log *slog.Logger)
 		return
 	}
 	old := current.Load()
-	if next.Listen != old.Listen || next.Paths != old.Paths || next.Exposure != old.Exposure || next.TLS != old.TLS {
-		log.Warn("listen, paths, exposure and tls change only after a restart")
-		next.Listen, next.Paths, next.Exposure, next.TLS = old.Listen, old.Paths, old.Exposure, old.TLS
+	if next.Listen != old.Listen || next.Paths != old.Paths || next.Exposure != old.Exposure || next.TLS != old.TLS || next.AdminTokenFile != old.AdminTokenFile {
+		log.Warn("listen, paths, exposure, tls and admin_token_file change only after a restart")
+		next.Listen, next.Paths, next.Exposure, next.TLS, next.AdminTokenFile = old.Listen, old.Paths, old.Exposure, old.TLS, old.AdminTokenFile
 	}
 	current.Store(&next)
 	log.Info("config reloaded")

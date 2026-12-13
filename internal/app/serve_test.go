@@ -1,14 +1,19 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
+	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/store"
 )
@@ -116,5 +121,39 @@ func TestServeRejectsBadTLSBeforeListening(t *testing.T) {
 	})
 	if err == nil || ready {
 		t.Fatalf("missing TLS files: err %v, ready %v; want an error before ready", err, ready)
+	}
+}
+
+func TestFirstPairingCodeOnlyInLANMode(t *testing.T) {
+	ctx := context.Background()
+	for _, exposure := range []string{"lan", "internet"} {
+		dir := t.TempDir()
+		st, err := store.Open(ctx, filepath.Join(dir, "fr.db"), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := config.Defaults("linux", "")
+		cfg.Exposure = exposure
+		var logs bytes.Buffer
+		devices := auth.New(st.DB(), clock.Real{})
+		if err := firstPairingCode(ctx, cfg, devices, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+			t.Fatal(err)
+		}
+		gotCode := regexp.MustCompile(`code=\d{6}`).MatchString(logs.String())
+		if gotCode != (exposure == "lan") {
+			t.Errorf("%s: logged a code: %v (%s)", exposure, gotCode, logs.String())
+		}
+		if exposure == "lan" {
+			code := regexp.MustCompile(`code=(\d{6})`).FindStringSubmatch(logs.String())[1]
+			if _, _, err := devices.Pair(ctx, code, "first"); err != nil {
+				t.Fatalf("the logged code doesn't pair: %v", err)
+			}
+			logs.Reset()
+			firstPairingCode(ctx, cfg, devices, slog.New(slog.NewTextHandler(&logs, nil)))
+			if logs.Len() != 0 {
+				t.Errorf("a code was logged although a device is paired: %s", logs.String())
+			}
+		}
+		st.Close()
 	}
 }
