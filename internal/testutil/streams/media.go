@@ -29,7 +29,7 @@ type Media struct {
 
 // TS is the programme as one MPEG-TS stream.
 func (m Media) TS(t testing.TB) []byte {
-	return FFmpeg(t, nil, append(m.args(), "-f", "mpegts", "pipe:1")...)
+	return ffmpeg(t, append(m.args(), "-f", "mpegts", "pipe:1")...)
 }
 
 // HLS is the programme as HLS segments.
@@ -41,7 +41,7 @@ func (m Media) HLS(t testing.TB) []Segment {
 		kind, ext = "fmp4", "m4s"
 	}
 	list := filepath.Join(dir, "index.m3u8")
-	FFmpeg(t, nil, append(m.args(), "-f", "hls", "-hls_time", seconds(cmp.Or(m.Segment, 2*time.Second)), "-hls_list_size", "0",
+	ffmpeg(t, append(m.args(), "-f", "hls", "-hls_time", seconds(cmp.Or(m.Segment, 2*time.Second)), "-hls_list_size", "0",
 		"-hls_segment_type", kind, "-hls_fmp4_init_filename", "init.mp4",
 		"-hls_segment_filename", filepath.Join(dir, "%d."+ext), list)...)
 	f, err := os.Open(list)
@@ -93,11 +93,11 @@ func (m Media) args() []string {
 
 func seconds(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), 'f', -1, 64) }
 
-// FFmpeg runs ffmpeg and returns what it writes to pipe:1. Without ffmpeg
+// ffmpeg runs ffmpeg and returns what it writes to pipe:1. Without ffmpeg
 // the test is skipped, except in CI.
-func FFmpeg(t testing.TB, stdin []byte, args ...string) []byte {
+func ffmpeg(t testing.TB, args ...string) []byte {
 	t.Helper()
-	return run(t, stdin, "ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, args...)...)
+	return run(t, "ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, args...)...)
 }
 
 // FFprobe runs ffprobe on media and returns its answer.
@@ -107,10 +107,10 @@ func FFprobe(t testing.TB, media []byte, args ...string) string {
 	if err := os.WriteFile(file, media, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return string(run(t, nil, "ffprobe", append(append([]string{"-hide_banner", "-loglevel", "error"}, args...), file)...))
+	return string(run(t, "ffprobe", append(append([]string{"-hide_banner", "-loglevel", "error"}, args...), file)...))
 }
 
-func run(t testing.TB, stdin []byte, name string, args ...string) []byte {
+func run(t testing.TB, name string, args ...string) []byte {
 	t.Helper()
 	path, err := exec.LookPath(name)
 	if err != nil {
@@ -122,9 +122,6 @@ func run(t testing.TB, stdin []byte, name string, args ...string) []byte {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), path, args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
-	}
 	if err := cmd.Run(); err != nil {
 		t.Fatal(fmt.Errorf("%s: %w\n%s", name, err, stderr.Bytes()))
 	}

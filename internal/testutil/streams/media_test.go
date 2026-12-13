@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"fibre-recorder/internal/mediatime"
 )
 
 // Every codec the recorder has to deal with can be made (spec §12).
@@ -22,7 +24,7 @@ func TestMediaCodecs(t *testing.T) {
 			ts := Media{Video: c.video, Audio: c.audio, Length: 2 * time.Second}.TS(t)
 			got := strings.Join(strings.Fields(FFprobe(t, ts, "-show_entries", "stream=codec_name", "-of", "csv=p=0")), " ")
 			// ffprobe lists the streams once per programme and once overall.
-			if !strings.HasPrefix(got, c.want) || len(ts)%188 != 0 {
+			if !strings.HasPrefix(got, c.want) || len(ts)%mediatime.PacketSize != 0 {
 				t.Errorf("%q, %d bytes", got, len(ts))
 			}
 		})

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"fibre-recorder/internal/mediatime"
@@ -46,10 +47,13 @@ func wantFrames(t *testing.T, media []byte, want, slack int) {
 
 func TestRecordedTSDecodes(t *testing.T) {
 	t.Parallel()
-	s := streams.NewServer(t)
 	ts := streams.Media{Length: 6 * time.Second}.TS(t)
-	s.Handle("/ch1", &streams.Relay{Data: ts, Join: len(ts) / 3, Chunk: 50_000})
-	media, _ := record(t, open1(t, options(s, "/ch1")))
+	var media [2][]byte
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		s.Handle("/ch1", &streams.Relay{Data: ts, Join: len(ts) / 3, Chunk: 50_000})
+		media, _ = record(t, start(t, options(s, "/ch1")))
+	})
 	// It joined after about 2 s and decodes from the next keyframe on.
 	wantFrames(t, media[Main], 90, 25)
 }
@@ -63,10 +67,14 @@ func TestRecordedHLSDecodes(t *testing.T) {
 		"HEVC with E-AC-3": {Segments: streams.Media{Length: 8 * time.Second, FMP4: true, Video: "libx265", Audio: "eac3"}.HLS(t), PerLoad: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := streams.NewServer(t)
-			p.Publish(1)
-			s.AddHLS("ch1", p)
-			media, chunks := record(t, open1(t, options(s, "/ch1.m3u8")))
+			var media [2][]byte
+			var chunks [2][]Chunk
+			synctest.Test(t, func(t *testing.T) {
+				s := streams.NewServer(t)
+				p.Publish(1)
+				s.AddHLS("ch1", p)
+				media, chunks = record(t, start(t, options(s, "/ch1.m3u8")))
+			})
 			wantFrames(t, media[Main], 200, 0)
 			for i, c := range chunks[Main] {
 				if c.Boundary != (i == 0) {
@@ -83,13 +91,17 @@ func TestRecordedSeparateAudioLinesUp(t *testing.T) {
 	t.Parallel()
 	for name, fmp4 := range map[string]bool{"TS": false, "fMP4": true} {
 		t.Run(name, func(t *testing.T) {
-			s := streams.NewServer(t)
 			v := &streams.Playlist{Segments: streams.Media{Length: 20 * time.Second, Audio: "none", FMP4: fmp4}.HLS(t), First: 4000, PerLoad: 1}
 			a := &streams.Playlist{Segments: streams.Media{Length: 20 * time.Second, Video: "none", FMP4: fmp4, Segment: 3 * time.Second}.HLS(t), First: 12, PerLoad: 1}
 			v.Publish(7) // starts with the fifth segment, at 8 s
 			a.Publish(4)
-			master(s, v, a)
-			media, chunks := record(t, open1(t, options(s, "/ch1.m3u8")))
+			var media [2][]byte
+			var chunks [2][]Chunk
+			synctest.Test(t, func(t *testing.T) {
+				s := streams.NewServer(t)
+				master(s, v, a)
+				media, chunks = record(t, start(t, options(s, "/ch1.m3u8")))
+			})
 			wantFrames(t, media[Main], 300, 0)
 			first := func(track Track) mediatime.Stamp {
 				c := chunks[track][0]

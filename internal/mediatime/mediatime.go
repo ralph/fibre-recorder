@@ -88,8 +88,8 @@ func firstMP4(init, data []byte) (first Stamp, found bool) {
 	tracks := map[uint32]track{}
 	for trak := range children(find(init, "moov"), "trak") {
 		mdia := find(trak, "mdia")
-		id, ok1 := field32(find(trak, "tkhd"), 12, 20) // after version and flags: two times, then the id
-		scale, ok2 := field32(find(mdia, "mdhd"), 12, 20)
+		id, ok1 := afterTimes(find(trak, "tkhd"))
+		scale, ok2 := afterTimes(find(mdia, "mdhd"))
 		hdlr := find(mdia, "hdlr")
 		if ok1 && ok2 && scale > 0 {
 			tracks[id] = track{scale, len(hdlr) >= 12 && string(hdlr[8:12]) == "vide"}
@@ -126,15 +126,16 @@ func firstMP4(init, data []byte) (first Stamp, found bool) {
 	return first, found
 }
 
-// field32 reads a 32-bit field of a full box whose offset depends on the
-// box version (0: 32-bit times before it, 1: 64-bit).
-func field32(box []byte, v0, v1 int) (uint32, bool) {
+// afterTimes reads the 32-bit field after the creation and modification
+// times of a tkhd (its track id) or mdhd (its timescale). The times have 32
+// bits in version 0 of these boxes and 64 in version 1.
+func afterTimes(box []byte) (uint32, bool) {
 	if len(box) == 0 {
 		return 0, false
 	}
-	at := v0
+	at := 4 + 2*4
 	if box[0] == 1 {
-		at = v1
+		at = 4 + 2*8
 	}
 	if len(box) < at+4 {
 		return 0, false

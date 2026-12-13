@@ -1,15 +1,19 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
+	"strconv"
 	"sync/atomic"
 	"time"
 
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/egress"
+	"fibre-recorder/internal/hls"
 )
 
 // body is a response body that outlives the call that opened it and fails
@@ -19,6 +23,7 @@ type body struct {
 	io.ReadCloser
 	url     *url.URL // where it came from; secret
 	status  int
+	length  int // Content-Length, 0 when the server doesn't say
 	clk     clock.Clock
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
@@ -39,24 +44,20 @@ func open(ctx context.Context, f Fetcher, clk clock.Clock, req egress.Request) (
 		}
 		return nil, err
 	}
-	b := &body{ReadCloser: resp.Body, url: resp.URL, status: resp.Status, clk: clk, ctx: bctx, cancel: cancel}
+	length, _ := strconv.Atoi(resp.Header.Get("Content-Length")) // egress checked it against the limit
+	b := &body{ReadCloser: resp.Body, url: resp.URL, status: resp.Status, length: max(0, length), clk: clk, ctx: bctx, cancel: cancel}
 	go b.watch()
 	return b, nil
 }
 
 // watch cancels the request when a read has waited for stallAfter.
 func (b *body) watch() {
-	wait := stallAfter
-	for {
-		select {
-		case <-b.clk.After(wait):
-		case <-b.ctx.Done():
-			return
-		}
-		wait = stallAfter
+	left := stallAfter
+	for wait(b.ctx, b.clk, left) == nil {
+		left = stallAfter
 		if since := b.waiting.Load(); since != 0 {
-			wait -= b.clk.Now().Sub(time.Unix(0, since))
-			if wait <= 0 {
+			left -= b.clk.Now().Sub(time.Unix(0, since))
+			if left <= 0 {
 				b.cancel(ErrStalled)
 				return
 			}
@@ -73,6 +74,36 @@ func (b *body) Read(p []byte) (int, error) {
 		err = ErrStalled
 	}
 	return n, err
+}
+
+// all reads the whole body, in one piece of memory if its length is known.
+func (b *body) all() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Grow(b.length + bytes.MinRead)
+	_, err := buf.ReadFrom(b)
+	return buf.Bytes(), err
+}
+
+// part reads a range of the body, also from a server that ignored the
+// request for one and sends everything.
+func (b *body) part(r hls.Range) ([]byte, error) {
+	if b.status != http.StatusPartialContent {
+		if _, err := io.CopyN(io.Discard, b, r.Offset); err != nil {
+			return nil, noEOF(err)
+		}
+	}
+	data := make([]byte, r.Length)
+	_, err := io.ReadFull(b, data)
+	return data, noEOF(err)
+}
+
+// noEOF turns the end of an answer that should have had more in it into an
+// error that can't be taken for the end of the stream.
+func noEOF(err error) error {
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // during runs a read that ctx can interrupt, which ends the body.

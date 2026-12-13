@@ -49,7 +49,8 @@ const (
 // Chunk is a piece of media.
 type Chunk struct {
 	Track Track
-	// Data is whole MPEG-TS packets, or one whole HLS segment.
+	// Data is whole MPEG-TS packets, or one whole HLS segment. MPEG-TS
+	// chunks are as small as the network delivers them: buffer writes.
 	Data []byte
 	// Init is the init section that Data needs (fMP4), nil without one. A
 	// run starts with the Init of its first chunk on each track.
@@ -59,25 +60,41 @@ type Chunk struct {
 	// section. Only Main chunks carry it. Everything after it, on both
 	// tracks, belongs to the new run.
 	Boundary bool
+	// Gap is how much media is known to be missing before this chunk.
+	Gap time.Duration
+	// GapUnknown means that something may be missing and the stream doesn't
+	// tell how much: measure it on the wall clock.
+	GapUnknown bool
 	// Time is the media's wall-clock time (HLS EXT-X-PROGRAM-DATE-TIME),
 	// zero when the stream doesn't say.
 	Time time.Time
 	// Duration is the segment's length, zero for MPEG-TS.
 	Duration time.Duration
-	// Gap is how much media is known to be missing before this chunk. For
-	// MPEG-TS it's never known: measure on the wall clock.
-	Gap time.Duration
 }
 
 // Source is a live stream. It isn't safe for concurrent use.
 type Source interface {
-	// Next returns the next chunk and waits for it if it has to. io.EOF
-	// means the server ended the stream. After any error, the next call
-	// reconnects and goes on where the stream left off, as far as the
-	// server still has it; don't call again after ErrUnsupported.
-	// Cancelling ctx closes the connection.
+	// Next returns the next chunk and waits for it if it has to. The first
+	// call connects. io.EOF means the server ended the stream. After any
+	// error, the next call reconnects and goes on where the stream left
+	// off, as far as the server still has it; don't call again after
+	// ErrUnsupported. Cancelling ctx closes the connection.
 	Next(ctx context.Context) (Chunk, error)
+	// Info describes the stream the last chunk came from.
+	Info() Info
 	Close() error
+}
+
+// Info describes a stream.
+type Info struct {
+	HLS bool
+	// The HLS variant in use, zero where the playlist doesn't say.
+	Height    int
+	Bandwidth int64
+	// SeparateAudio means there are Audio chunks.
+	SeparateAudio bool
+	// SkippedAudio counts the separate audio renditions not recorded.
+	SkippedAudio int
 }
 
 // Target is where a stream is. The URL is secret.
@@ -86,7 +103,7 @@ type Target struct {
 	Header http.Header // the channel's own User-Agent and Referer
 }
 
-// Options configures Open. All but MaxHeight are required.
+// Options configures New. All but MaxHeight are required.
 type Options struct {
 	Fetch Fetcher
 	Clock clock.Clock
@@ -102,46 +119,28 @@ type Fetcher interface {
 	Fetch(ctx context.Context, req egress.Request) (*egress.Response, error)
 }
 
-// Info describes an open stream.
-type Info struct {
-	HLS bool
-	// Variant is the HLS variant in use, zero for a lone media playlist.
-	Variant hls.Variant
-	// Audio is the separate audio rendition in use, zero without one.
-	Audio hls.Rendition
-	// SkippedAudio counts the separate audio renditions not recorded.
-	SkippedAudio int
-}
-
 // reader is one connection to a stream.
 type reader interface {
 	next(ctx context.Context) (Chunk, error)
 	close()
 }
 
-// Live is an open stream.
+// Live is a channel's stream.
 type Live struct {
 	o    Options
 	conn reader // nil: the next call connects
 	info Info
-	// What a new connection continues from.
-	pinned  bool     // HLS: info.Variant is settled
-	last    position // HLS: the last Main segment handed over
-	started bool     // a chunk has been handed over
+	// What a new connection goes on from.
+	variant hls.Variant // zero: none picked yet
+	last    position    // of the last Main chunk
 }
 
 var _ Source = (*Live)(nil)
 
-// Open connects to a stream and finds out what it is.
-func Open(ctx context.Context, o Options) (*Live, error) {
-	l := &Live{o: o}
-	if err := l.connect(ctx); err != nil {
-		return nil, err
-	}
-	return l, nil
-}
+// New returns a channel's stream. The first Next connects to it.
+func New(o Options) *Live { return &Live{o: o} }
 
-// Info describes the stream.
+// Info implements Source.
 func (l *Live) Info() Info { return l.info }
 
 // Next implements Source.
@@ -154,12 +153,8 @@ func (l *Live) Next(ctx context.Context) (Chunk, error) {
 	c, err := l.conn.next(ctx)
 	if err != nil {
 		l.Close()
-		return Chunk{}, err
 	}
-	if !l.started {
-		c.Boundary, l.started = true, true
-	}
-	return c, nil
+	return c, err
 }
 
 // Close ends the connection.
@@ -205,18 +200,8 @@ func (l *Live) connect(ctx context.Context) error {
 		}
 		return ErrNotMedia
 	}
-	l.info = Info{}
-	l.conn = &tsReader{body: b, r: r}
+	l.info, l.conn = Info{}, &tsReader{l: l, body: b, r: r}
 	return nil
-}
-
-// noEOF turns the end of an answer that should have had something in it
-// into an error that can't be taken for the end of the stream.
-func noEOF(err error) error {
-	if err == io.EOF {
-		return io.ErrUnexpectedEOF
-	}
-	return err
 }
 
 // parsePlaylist parses an HLS playlist, with unsupported ones as

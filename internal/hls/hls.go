@@ -133,6 +133,7 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 		prev    Segment
 		pdt     time.Time // explicit date-time of the next segment
 	)
+	media.Segments = make([]Segment, 0, min(MaxSegments, bytes.Count(body, []byte("#EXTINF"))))
 	for line := range strings.Lines(string(body)) {
 		line = strings.TrimSpace(line)
 		if line == "" {

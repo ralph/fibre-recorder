@@ -36,14 +36,11 @@ type Request struct {
 	Path, Range, UserAgent string
 }
 
-// NewServer starts a server that ends with the test.
+// NewServer starts a server that ends with the test. Its network is in
+// memory, so it works in a synctest bubble, where time is fake.
 func NewServer(t testing.TB) *Server {
 	s := &Server{mux: http.NewServeMux(), faults: map[string][]int{}}
-	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
-	t.Cleanup(func() {
-		s.srv.CloseClientConnections() // relays would keep Close waiting
-		s.srv.Close()
-	})
+	s.srv = httptest.NewTestServer(t, http.HandlerFunc(s.serve))
 	return s
 }
 
@@ -106,28 +103,12 @@ func (s *Server) Client() *egress.Client {
 			return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
 		},
 		Dial: func(ctx context.Context, network string, _ netip.AddrPort) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, network, s.srv.Listener.Addr().String())
+			// The in-memory network is behind the server's own client.
+			return s.srv.Client().Transport.(*http.Transport).DialContext(ctx, network, "example.com:80")
 		},
 		OwnAddrs: func() ([]netip.Addr, error) { return nil, nil },
 	})
 }
 
-// Clock is a clock that runs Speed times as fast as the real one, for tests
-// that wait on real connections.
-type Clock struct {
-	Speed int
-	start time.Time
-}
-
-// NewClock starts a clock at a fixed time.
-func NewClock(speed int) *Clock { return &Clock{speed, time.Now()} }
-
-// Start is when every Clock starts.
+// Start is when the test programme starts, for date-times.
 var Start = time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
-
-func (c *Clock) Now() time.Time { return Start.Add(time.Since(c.start) * time.Duration(c.Speed)) }
-
-func (c *Clock) After(d time.Duration) <-chan time.Time {
-	return time.After(d / time.Duration(c.Speed))
-}

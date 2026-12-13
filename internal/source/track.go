@@ -45,7 +45,8 @@ type piece struct {
 	stamped    bool
 	gap        time.Duration // missing before it
 	jumped     bool          // a discontinuity before it
-	restarted  bool          // unknown relation to what came before
+	restarted  bool          // doesn't follow on what came before
+	lost       bool          // an unknown amount is missing before it
 }
 
 // track follows one media playlist and downloads its segments in order.
@@ -57,8 +58,8 @@ type track struct {
 
 	list    *hls.Playlist // the last one that had news
 	queue   []hls.Segment // from list, not downloaded yet
-	seq     int64         // the last one queued
-	from    *position     // set while nothing was published yet: begin again
+	at      position      // the last one queued
+	empty   bool          // nothing was published yet: at is where begin goes on from
 	loaded  time.Time     // when the playlist was last asked for
 	changed bool          // whether that brought news
 	ended   bool
@@ -68,8 +69,8 @@ type track struct {
 	init    []byte
 
 	// Carried over to the next piece.
-	gap               time.Duration
-	jumped, restarted bool
+	gap                     time.Duration
+	jumped, restarted, lost bool
 }
 
 // target is the target duration, within reason: it paces the reloads.
@@ -91,11 +92,11 @@ func (t *track) next(ctx context.Context) (piece, error) {
 			if !s.Gap {
 				p, err := t.load(ctx, s)
 				if err == nil {
-					p.gap, p.jumped, p.restarted = t.gap, t.jumped || s.Discontinuity, t.restarted
-					t.gap, t.jumped, t.restarted, t.err = 0, false, false, nil
+					p.gap, p.jumped, p.restarted, p.lost = t.gap, t.jumped || s.Discontinuity, t.restarted, t.lost
+					t.gap, t.jumped, t.restarted, t.lost, t.err = 0, false, false, false, nil
 					return p, nil
 				}
-				if ctx.Err() != nil || errors.Is(err, ErrUnsupported) {
+				if final(ctx, err) {
 					return piece{}, err
 				}
 				t.err = err
@@ -121,19 +122,20 @@ func (t *track) load(ctx context.Context, s hls.Segment) (piece, error) {
 	if s.Encrypted {
 		return piece{}, fmt.Errorf("%w: it is encrypted", ErrUnsupported)
 	}
-	var p piece
-	var err error
-	for i := range attempts {
-		if i > 0 {
-			if err := wait(ctx, t.clk, retryDelay); err != nil {
-				return piece{}, err
-			}
+	for i := 1; ; i++ {
+		p, err := t.loadOnce(ctx, s)
+		if err == nil || i == attempts || final(ctx, err) {
+			return p, err
 		}
-		if p, err = t.loadOnce(ctx, s); err == nil || ctx.Err() != nil || errors.Is(err, ErrUnsupported) {
-			break
+		if err := wait(ctx, t.clk, retryDelay); err != nil {
+			return piece{}, err
 		}
 	}
-	return p, err
+}
+
+// final reports whether trying again can't help.
+func final(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, ErrUnsupported)
 }
 
 func (t *track) loadOnce(ctx context.Context, s hls.Segment) (piece, error) {
@@ -191,31 +193,21 @@ func (t *track) get(ctx context.Context, uri string, r hls.Range, limit int64) (
 	if r.Length > limit {
 		return nil, egress.ErrTooLarge
 	}
-	header := t.header
-	if r.Length > 0 {
-		header = maps.Clone(header)
-		if header == nil {
-			header = http.Header{}
-		}
-		header.Set("Range", fmt.Sprintf("bytes=%d-%d", r.Offset, r.Offset+r.Length-1))
-	}
-	data, resp, err := t.download(ctx, egress.Request{URL: u, Header: header, Limit: limit})
-	if err != nil || r.Length == 0 {
+	req := egress.Request{URL: u, Header: t.header, Limit: limit}
+	if r.Length == 0 {
+		data, _, err := t.download(ctx, req, (*body).all)
 		return data, err
 	}
-	if resp.status != http.StatusPartialContent { // the server sent everything
-		if r.Offset+r.Length > int64(len(data)) {
-			return nil, io.ErrUnexpectedEOF
-		}
-		data = data[r.Offset:]
-	} else if int64(len(data)) < r.Length {
-		return nil, io.ErrUnexpectedEOF
-	}
-	return data[:r.Length], nil
+	req.Header = http.Header{}
+	maps.Copy(req.Header, t.header)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", r.Offset, r.Offset+r.Length-1))
+	data, _, err := t.download(ctx, req, func(b *body) ([]byte, error) { return b.part(r) })
+	return data, err
 }
 
-// download fetches a whole body, within fetchTimeout.
-func (t *track) download(ctx context.Context, req egress.Request) ([]byte, *body, error) {
+// download sends a request and reads the answer, within fetchTimeout. It
+// also returns the URL the answer came from.
+func (t *track) download(ctx context.Context, req egress.Request, read func(*body) ([]byte, error)) ([]byte, *url.URL, error) {
 	timeout := fetchTimeout
 	if t.list != nil {
 		timeout = max(timeout, 3*t.target())
@@ -223,10 +215,8 @@ func (t *track) download(ctx context.Context, req egress.Request) ([]byte, *body
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	go func() {
-		select {
-		case <-t.clk.After(timeout):
+		if wait(ctx, t.clk, timeout) == nil {
 			cancel(ErrStalled)
-		case <-ctx.Done():
 		}
 	}()
 	b, err := open(ctx, t.fetch, t.clk, req)
@@ -234,25 +224,25 @@ func (t *track) download(ctx context.Context, req egress.Request) ([]byte, *body
 		return nil, nil, err
 	}
 	defer b.Close()
-	data, err := b.during(ctx, func() ([]byte, error) { return io.ReadAll(b) })
-	return data, b, err
+	data, err := b.during(ctx, func() ([]byte, error) { return read(b) })
+	return data, b.url, err
 }
 
 // playlist downloads the track's media playlist.
 func (t *track) playlist(ctx context.Context) (*hls.Playlist, *url.URL, error) {
 	t.loaded = t.clk.Now()
-	data, b, err := t.download(ctx, egress.Request{URL: t.url, Header: t.header, Limit: egress.MaxHLSPlaylist})
+	data, from, err := t.download(ctx, egress.Request{URL: t.url, Header: t.header, Limit: egress.MaxHLSPlaylist}, (*body).all)
 	if err != nil {
 		return nil, nil, err
 	}
-	p, err := parsePlaylist(data, b.url)
+	p, err := parsePlaylist(data, from)
 	if err != nil {
 		return nil, nil, err
 	}
 	if p.Media == nil {
 		return nil, nil, errors.New("expected an HLS media playlist, got a master playlist")
 	}
-	return p, b.url, nil
+	return p, from, nil
 }
 
 // reload waits until the playlist may have news and queues it. A failure
@@ -268,7 +258,7 @@ func (t *track) reload(ctx context.Context) error {
 	t.changed = false
 	p, _, err := t.playlist(ctx)
 	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, ErrUnsupported) {
+		if final(ctx, err) {
 			return err
 		}
 		t.err = err
@@ -279,30 +269,41 @@ func (t *track) reload(ctx context.Context) error {
 		t.ended = p.Media.Ended
 		return nil
 	}
-	if t.from != nil {
-		t.begin(p, *t.from)
+	if t.empty {
+		t.begin(p, t.at)
 		return nil
 	}
-	first, last := segs[0].Sequence, segs[len(segs)-1].Sequence
-	if last <= t.seq { // nothing new, or an old copy
-		t.ended = p.Media.Ended && last == t.seq
+	if last := segs[len(segs)-1].Sequence; last <= t.at.seq { // nothing new, or an old copy
+		t.ended = p.Media.Ended && last == t.at.seq
 		return nil
 	}
 	t.err = nil
-	if missed := first - t.seq - 1; missed > 0 {
-		// They left the playlist before we saw them.
-		t.gap += time.Duration(min(missed, hls.MaxSegments)) * t.target()
-	}
-	t.take(p, int(max(0, t.seq+1-first)))
+	t.resume(p, t.at)
 	return nil
 }
 
 // take queues a playlist's segments from index i on.
 func (t *track) take(p *hls.Playlist, i int) {
 	segs := p.Media.Segments
-	t.list, t.queue, t.changed, t.ended = p, segs[i:], true, p.Media.Ended
-	if len(segs) > 0 {
-		t.seq = segs[len(segs)-1].Sequence
+	t.list, t.queue, t.changed, t.ended, t.empty = p, segs[i:], true, p.Media.Ended, false
+	t.at = positionOf(segs[len(segs)-1])
+}
+
+// resume queues what comes after last in a playlist with the same
+// numbering, and counts what left it before we saw it.
+func (t *track) resume(p *hls.Playlist, last position) {
+	segs := p.Media.Segments
+	first := segs[0]
+	t.take(p, int(min(max(0, last.seq+1-first.Sequence), int64(len(segs)))))
+	if t.at.seq < last.seq { // an old copy: don't queue last again
+		t.at = last
+	}
+	if missed := first.Sequence - last.seq - 1; missed > 0 {
+		if last.end.IsZero() || first.Time.IsZero() {
+			t.gap += time.Duration(min(missed, hls.MaxSegments)) * t.target()
+		} else {
+			t.gap += max(0, first.Time.Sub(last.end))
+		}
 	}
 }
 
@@ -310,25 +311,15 @@ func (t *track) take(p *hls.Playlist, i int) {
 // last, if this is the same stream, else close to the live edge.
 func (t *track) begin(p *hls.Playlist, last position) {
 	segs := p.Media.Segments
-	t.from = nil
 	if len(segs) == 0 {
-		t.take(p, 0)
-		t.from = &last
+		t.list, t.changed, t.ended, t.empty, t.at = p, true, p.Media.Ended, true, last
 		return
 	}
-	first, newest := segs[0], segs[len(segs)-1]
-	dated := !last.end.IsZero() && !first.Time.IsZero()
+	newest := segs[len(segs)-1]
 	switch {
 	case last.valid && last.follows(segs):
-		t.take(p, int(min(max(0, last.seq+1-first.Sequence), int64(len(segs)))))
-		t.seq = max(t.seq, last.seq)
-		if missed := first.Sequence - last.seq - 1; missed > 0 {
-			t.gap = time.Duration(min(missed, hls.MaxSegments)) * t.target()
-			if dated {
-				t.gap = max(0, first.Time.Sub(last.end))
-			}
-		}
-	case last.valid && dated && newest.End().After(last.end.Add(-staleBy*newest.Duration)):
+		t.resume(p, last)
+	case last.valid && !last.end.IsZero() && !segs[0].Time.IsZero() && newest.End().After(last.end.Add(-staleBy*newest.Duration)):
 		// Numbered anew, but the date-times tell where we were.
 		i := 0
 		for i < len(segs) && segs[i].Time.Before(last.end.Add(-segs[i].Duration/2)) {
@@ -341,11 +332,11 @@ func (t *track) begin(p *hls.Playlist, last position) {
 		t.restarted = true
 	default:
 		i := max(0, len(segs)-liveStart)
-		if p.Media.Ended {
+		if p.Media.Ended && !last.valid {
 			i = 0 // not live: all of it
 		}
 		t.take(p, i)
-		t.restarted = last.valid
+		t.restarted, t.lost = last.valid, last.valid
 	}
 }
 
@@ -355,13 +346,13 @@ func (p position) follows(segs []hls.Segment) bool {
 	if p.seq < 0 || p.seq > newest.Sequence+staleBy {
 		return false
 	}
-	const slack = 2 * time.Second
+	const sameTime = 2 * time.Second
 	if i := p.seq - first.Sequence; i >= 0 && i < int64(len(segs)) {
 		at := segs[i].Time
-		return p.start.IsZero() || at.IsZero() || at.Sub(p.start).Abs() < slack
+		return p.start.IsZero() || at.IsZero() || at.Sub(p.start).Abs() < sameTime
 	}
 	if p.seq < first.Sequence {
-		return p.end.IsZero() || first.Time.IsZero() || first.Time.After(p.end.Add(-slack))
+		return p.end.IsZero() || first.Time.IsZero() || first.Time.After(p.end.Add(-sameTime))
 	}
 	return true
 }
@@ -381,9 +372,13 @@ func wait(ctx context.Context, clk clock.Clock, d time.Duration) error {
 
 // boundary reports whether p can't go on in the run of last.
 func (p piece) boundary(last position) bool {
-	return p.restarted || p.jumped || p.gap > 0 || !bytes.Equal(p.init, last.init)
+	return !last.valid || p.restarted || p.jumped || p.gap > 0 || !bytes.Equal(p.init, last.init)
 }
 
-func (p piece) position() position {
-	return position{valid: true, seq: p.Sequence, start: p.Time, end: p.End(), init: p.init}
+func (p piece) chunk(t Track, boundary bool) Chunk {
+	return Chunk{Track: t, Data: p.data, Init: p.init, Boundary: boundary, Gap: p.gap, GapUnknown: p.lost, Time: p.Time, Duration: p.Duration}
+}
+
+func positionOf(s hls.Segment) position {
+	return position{valid: true, seq: s.Sequence, start: s.Time, end: s.End()}
 }

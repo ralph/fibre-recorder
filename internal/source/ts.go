@@ -37,6 +37,7 @@ func tsStart(b []byte) (int, bool) {
 // a running channel joins mid-packet, and servers skip bytes: it drops what
 // isn't a whole packet.
 type tsReader struct {
+	l      *Live
 	body   *body
 	r      *bufio.Reader
 	synced bool
@@ -48,8 +49,11 @@ func (t *tsReader) next(ctx context.Context) (Chunk, error) {
 	if err != nil {
 		return Chunk{}, err
 	}
-	c := Chunk{Data: data, Boundary: !t.going}
-	t.going = true
+	c := Chunk{Data: data}
+	if !t.going {
+		c.Boundary, c.GapUnknown = true, t.l.last.valid
+		t.going, t.l.last = true, position{valid: true, seq: -1}
+	}
 	return c, nil
 }
 
