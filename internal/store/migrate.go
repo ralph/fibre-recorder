@@ -72,6 +72,16 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, existed bool, backupDir
 		return err
 	}
 
+	known := 0
+	if len(all) > 0 {
+		known = all[len(all)-1].version
+	}
+	for v := range applied {
+		if v > known {
+			return fmt.Errorf("database schema version %d is newer than this fibre-recorder knows (%d): use a newer release or restore a snapshot", v, known)
+		}
+	}
+
 	var pending []migration
 	for _, m := range all {
 		if !applied[m.version] {
@@ -87,26 +97,25 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, existed bool, backupDir
 			return fmt.Errorf("snapshot before migration: %w", err)
 		}
 	}
-	for _, m := range pending {
-		if err := s.apply(ctx, m); err != nil {
-			return fmt.Errorf("migration %03d_%s: %w", m.version, m.name, err)
-		}
-	}
-	return nil
+	return s.apply(ctx, pending)
 }
 
-func (s *Store) apply(ctx context.Context, m migration) error {
+// apply runs all pending migrations in one transaction, so a failed upgrade
+// leaves the database exactly as it was.
+func (s *Store) apply(ctx context.Context, pending []migration) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
-		m.version, time.Now().UTC().Format(time.RFC3339)); err != nil {
-		return err
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, m := range pending {
+		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+			return fmt.Errorf("migration %03d_%s: %w", m.version, m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, m.version, now); err != nil {
+			return fmt.Errorf("migration %03d_%s: %w", m.version, m.name, err)
+		}
 	}
 	return tx.Commit()
 }

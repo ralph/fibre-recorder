@@ -93,13 +93,61 @@ func TestMigrationSnapshotAndRollback(t *testing.T) {
 		versions = append(versions, v)
 	}
 	rows.Close()
-	if len(versions) != 2 || versions[1] != 2 {
-		t.Errorf("applied versions = %v, want [1 2] (002 kept, 003 rolled back)", versions)
+	if len(versions) != 1 || versions[0] != 1 {
+		t.Errorf("applied versions = %v, want [1]: a failed upgrade applies nothing", versions)
 	}
 	var n int
-	s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'b'`).Scan(&n)
+	s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name IN ('a', 'b')`).Scan(&n)
 	if n != 0 {
-		t.Error("table b from the failed migration exists")
+		t.Error("tables from the failed upgrade exist")
+	}
+}
+
+func TestNewerSchemaRefused(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fr.db")
+	v1 := fstest.MapFS{"001_init.sql": {Data: []byte(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`)}}
+	v2 := fstest.MapFS{"001_init.sql": v1["001_init.sql"], "002_more.sql": {Data: []byte(`CREATE TABLE a (x INTEGER);`)}}
+	s, err := open(ctx, path, dir, v2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	_, err = open(ctx, path, dir, v1)
+	if err == nil || !strings.Contains(err.Error(), "newer") {
+		t.Fatalf("an older binary opening a newer database: want an error saying so, got %v", err)
+	}
+}
+
+func TestOpenExisting(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fr.db")
+	if _, err := OpenExisting(ctx, path); err == nil {
+		t.Fatal("OpenExisting of a missing database: want an error")
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("OpenExisting created a database")
+	}
+	// An empty database: OpenExisting must not add the migration bookkeeping.
+	s, err := connect(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = OpenExisting(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Snapshot(ctx, filepath.Join(dir, "copy.db")); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	s.DB().QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n)
+	if n != 0 {
+		t.Errorf("OpenExisting changed the schema: %d objects, want 0", n)
 	}
 }
 

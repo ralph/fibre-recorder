@@ -52,6 +52,7 @@ type Sources struct {
 type Refresh struct {
 	Playlists Duration `toml:"playlists"`
 	Guide     Duration `toml:"guide"`
+	GuideMin  Duration `toml:"guide_min"`
 }
 
 type TLS struct {
@@ -91,7 +92,7 @@ func Defaults(goos, home string) Config {
 			DiskReserve:     2 * GB,
 		},
 		Sources:   Sources{AllowPrivate: true},
-		Refresh:   Refresh{Playlists: Duration{24 * time.Hour}, Guide: Duration{6 * time.Hour}},
+		Refresh:   Refresh{Playlists: Duration{24 * time.Hour}, Guide: Duration{6 * time.Hour}, GuideMin: Duration{15 * time.Minute}},
 		Transcode: Transcode{Video: "off"},
 		Backup:    Backup{Keep: 7},
 	}
@@ -141,7 +142,7 @@ func (c Config) Validate() error {
 	if r.NowWithoutGuide.Duration <= 0 || r.NowWithoutGuide.Duration > r.MaxDuration.Duration {
 		bad("recording.now_without_guide must be positive and at most max_duration")
 	}
-	if c.Refresh.Playlists.Duration < time.Minute || c.Refresh.Guide.Duration < time.Minute {
+	if c.Refresh.Playlists.Duration < time.Minute || c.Refresh.Guide.Duration < time.Minute || c.Refresh.GuideMin.Duration < time.Minute {
 		bad("refresh: intervals must be at least 1m")
 	}
 	if c.Transcode.Video != "off" {

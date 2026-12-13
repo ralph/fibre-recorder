@@ -35,6 +35,20 @@ func Open(ctx context.Context, path, backupDir string) (*Store, error) {
 	return open(ctx, path, backupDir, sub)
 }
 
+// OpenExisting opens the database at path as it is, without creating or
+// migrating it: for tools such as `fibre-recorder backup` that must not
+// change the schema.
+func OpenExisting(ctx context.Context, path string) (*Store, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("no database at %s (start the server once first): %w", path, err)
+	}
+	return connect(ctx, path)
+}
+
 func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, error) {
 	// The driver takes a file: URI, where a relative path would read as a host name.
 	path, err := filepath.Abs(path)
@@ -47,6 +61,25 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 	_, statErr := os.Stat(path)
 	existed := statErr == nil
 
+	s, err := connect(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.migrate(ctx, fsys, existed, backupDir); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO meta (key, value) VALUES ('server_id', ?) ON CONFLICT (key) DO NOTHING`,
+		uuid.Must(uuid.NewV7()).String()); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// connect opens path (absolute) with the server's connection settings.
+func connect(ctx context.Context, path string) (*Store, error) {
 	dsn := (&url.URL{
 		Scheme:   "file",
 		Path:     path,
@@ -56,7 +89,6 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db}
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
@@ -65,17 +97,7 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 		db.Close()
 		return nil, err
 	}
-	if err := s.migrate(ctx, fsys, existed, backupDir); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if _, err := db.ExecContext(ctx,
-		`INSERT INTO meta (key, value) VALUES ('server_id', ?) ON CONFLICT (key) DO NOTHING`,
-		uuid.Must(uuid.NewV7()).String()); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
+	return &Store{db: db}, nil
 }
 
 // Close closes the database.

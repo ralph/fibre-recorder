@@ -107,6 +107,7 @@ func TestValidate(t *testing.T) {
 		{"record now too long", []string{"recording.now_without_guide=13h"}, "at most max_duration"},
 		{"transcode", []string{"transcode.video=h264"}, "only \"off\""},
 		{"tiny refresh", []string{"refresh.guide=10s"}, "at least 1m"},
+		{"tiny guide_min", []string{"refresh.guide_min=10s"}, "at least 1m"},
 	}
 	for _, c := range cases {
 		_, err := Load(Defaults("linux", ""), "", nil, c.set)

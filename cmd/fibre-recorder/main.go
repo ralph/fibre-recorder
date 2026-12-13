@@ -98,7 +98,7 @@ func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(ctx, filepath.Join(cfg.Paths.Data, app.DatabaseFile), app.BackupDir(cfg))
+	st, err := store.OpenExisting(ctx, filepath.Join(cfg.Paths.Data, app.DatabaseFile))
 	if err != nil {
 		return err
 	}
