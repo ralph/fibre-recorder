@@ -364,11 +364,37 @@ func TestChecksTheFile(t *testing.T) {
 		tools.spoil = func(b []byte) []byte { // without the last fragment
 			return b[:bytes.LastIndex(b, []byte("moof"))-4]
 		}
-		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), "missing") && !strings.Contains(told.Error(), "long instead of") {
+		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), "missing") {
 			t.Errorf("%v, told %v", err, told)
 		}
 		if got := files(t, dir); got != "runs" {
 			t.Errorf("files: %s", got)
+		}
+	})
+}
+
+// All samples are there, but their times aren't what was recorded.
+func TestChecksTheLength(t *testing.T) {
+	t.Parallel()
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		runs, err := recorder.LoadRuns(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs[0].Segments[0].Duration += 1.5
+		b, err := json.Marshal(runs[0].Manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(runs[0].Dir, "run.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		var told error
+		j := job(dir)
+		j.Pending = func(err error) { told = err; cancel() }
+		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), "long instead of 14.5s") {
+			t.Errorf("%v, told %v", err, told)
 		}
 	})
 }
