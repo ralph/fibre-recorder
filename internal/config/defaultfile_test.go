@@ -1,23 +1,30 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
 )
 
-// uncomment turns "# key = value" lines into settings, as a user would.
 var commentedSetting = regexp.MustCompile(`(?m)^# ([a-z_]+ = .*)$`)
+
+// uncommented is the default file with every "# key = value" line turned into
+// a setting, as a user would.
+func uncommented(d Config) string {
+	return commentedSetting.ReplaceAllString(DefaultFile(d), "$1")
+}
 
 func TestDefaultFileListsEveryDefault(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
 		want := Defaults(goos, "/Users/test")
-		text := commentedSetting.ReplaceAllString(DefaultFile(want), "$1")
+		text := uncommented(want)
 
 		var got Config
 		md, err := toml.Decode(text, &got)
@@ -58,6 +65,11 @@ func TestWriteDefaultKeepsExistingFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("listen = \":9000\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The folder may be read-only, e.g. /etc for a systemd service.
+	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(filepath.Dir(path), 0o700)
 	wrote, err := WriteDefault(path, Defaults("linux", ""))
 	if err != nil || wrote {
 		t.Fatalf("WriteDefault overwrote or failed: %v, %v", wrote, err)
@@ -82,5 +94,34 @@ func TestDefaultPath(t *testing.T) {
 		if got := DefaultPath(c.goos, "/Users/test", c.environ); got != c.want {
 			t.Errorf("%s %v: got %q, want %q", c.goos, c.environ, got, c.want)
 		}
+	}
+}
+
+// The guide's tables have every setting, its variable and its default.
+func TestGuide(t *testing.T) {
+	b, err := os.ReadFile("../../docs/guide/configuration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Defaults("linux", "")
+	var values map[string]any
+	if _, err := toml.Decode(uncommented(cfg), &values); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fields(&cfg) {
+		v := any(values)
+		for _, k := range strings.Split(f.key, ".") {
+			v = v.(map[string]any)[k]
+		}
+		def := fmt.Sprint(v)
+		if s, ok := v.(string); ok {
+			def = strconv.Quote(s)
+		}
+		if row := fmt.Sprintf("\n| `%s` | `%s` | `%s` |", f.key, EnvName(f.key), def); !strings.Contains(string(b), row) {
+			t.Errorf("no row %s", row)
+		}
+	}
+	if rows := strings.Count(string(b), "| `FIBRE_RECORDER_"); rows != len(fields(&cfg)) {
+		t.Errorf("%d rows for %d settings", rows, len(fields(&cfg)))
 	}
 }

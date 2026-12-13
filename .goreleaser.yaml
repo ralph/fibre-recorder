@@ -1,0 +1,77 @@
+# Archives for Linux and macOS and the GitHub release. The images and the
+# Homebrew formula are made by .github/workflows/release.yml.
+version: 2
+project_name: fibre-recorder
+
+builds:
+  - &build
+    id: linux
+    main: ./cmd/fibre-recorder
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: -s -w -X fibre-recorder/internal/buildinfo.Version={{ .Version }} -X fibre-recorder/internal/buildinfo.Commit={{ .FullCommit }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux]
+    goarch: [amd64, arm64]
+  - <<: *build
+    id: macos
+    goos: [darwin]
+
+universal_binaries:
+  - id: macos
+    replace: true
+
+# Without all of it (pull requests, prereleases) the binary isn't signed.
+notarize:
+  macos:
+    - enabled: '{{ and (isEnvSet "MACOS_SIGN_P12") (isEnvSet "MACOS_SIGN_PASSWORD") (isEnvSet "MACOS_NOTARY_ISSUER_ID") (isEnvSet "MACOS_NOTARY_KEY_ID") (isEnvSet "MACOS_NOTARY_KEY") }}'
+      ids: [macos]
+      sign:
+        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
+        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
+        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        wait: true
+        timeout: 20m
+
+archives:
+  - id: linux
+    ids: [linux]
+    builds_info: &root # whoever unpacks this as root shouldn't give it to somebody else
+      owner: root
+      group: root
+    files:
+      - src: packaging/systemd/fibre-recorder.service
+        strip_parent: true
+        info: *root
+  - id: macos
+    ids: [macos]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_macos"
+    builds_info: *root
+    files: [none*] # no readme
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github-native
+
+release:
+  prerelease: auto
+  make_latest: "{{ .Env.NEWEST }}"
+  # When a run is repeated, the image is a new one, with another digest.
+  mode: replace
+  replace_existing_artifacts: true
+  extra_files:
+    - glob: api/openapi.yaml
+    - glob: release/compose.yaml
+  footer: |
+    ## Docker
+
+    `{{ .Env.IMAGE }}:{{ .Version }}`, digest `{{ .Env.IMAGE_DIGEST }}`
+
+    ## Updating
+
+    The database is upgraded at the first start, after a snapshot in the folder `backups`. There is no way back to an older version without that snapshot: see [Backup](https://github.com/{{ .Env.GITHUB_REPOSITORY }}/blob/{{ .Tag }}/docs/guide/backup.md).

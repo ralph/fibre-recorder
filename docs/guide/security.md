@@ -1,0 +1,46 @@
+# Security
+
+What the recorder protects, against whom, and what it can't do.
+
+## What there is to protect
+
+- **The addresses of your playlists and streams.** They often contain your user name and password with the provider. The API never shows them, and they aren't in the log.
+- **Your recordings**, and what you watch.
+- **Your network.** The recorder loads addresses that others wrote: in playlists, guides and streams.
+
+## Who may do what
+
+- Every request needs a token. There is one admin token, in the data folder, and one for each paired app. Revoking an app's token also ends what it's playing. All tokens may do the same.
+- Pairing codes have six digits, are valid for five minutes, and work once. After five wrong tries they're void.
+- After ten failed attempts in 15 minutes, an address is refused for a while.
+- The address of a video works without a token, because players can't send one. It contains a long random part and stops working some hours after the last use.
+
+## At home (the default)
+
+With `exposure = "lan"`, requests from addresses on the internet are refused, even if a port of your router is forwarded by accident. This relies on seeing the real address. A program in between hides it: Docker with `ports:` and IPv6, or rootless Docker (see [Docker](docker.md#without-the-hosts-network)), or a proxy on your network.
+
+Requests aren't encrypted at home. Somebody who can read your network's traffic can read the tokens. If you don't trust your network, use https or a VPN.
+
+Tailscale and similar networks count as home.
+
+## From the internet
+
+With `exposure = "internet"` the recorder doesn't start without https or a trusted proxy. With a proxy, it refuses everybody else. See [Access from the internet](internet.md).
+
+## What the recorder loads
+
+- Only `http` and `https`. Never from the computer it runs on, never from addresses that cloud servers use for their secrets. That's checked for every connection, also after a redirect.
+- Your own network is allowed, because many sources are there. So a malicious playlist could make the recorder send requests to devices at home. It doesn't get to see the answers, but if you have no sources at home, turn it off with `sources.allow_private = false`.
+- ffmpeg reads what comes from a stream. It gets no network access by the recorder, no shell, and no secrets.
+
+## The container
+
+It runs as an ordinary user, without any privileges, and can write only to its two folders. `compose.yaml` takes care of that: keep those lines.
+
+## What it can't do
+
+- **Somebody with access to the data folder** has everything: the tokens, the playlists, the list of recordings. The same goes for your backups.
+- **Somebody with the admin token or a paired app** can delete all recordings.
+- **Updates** don't come by themselves. ffmpeg is part of the image, so update it now and then even if you don't miss anything.
+
+Found a hole? Please don't open an issue. Use *Report a vulnerability* on the repository's *Security* page.

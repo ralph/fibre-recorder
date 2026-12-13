@@ -3,6 +3,7 @@ package fsutil
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -12,6 +13,9 @@ import (
 // never leaves a half file and an existing file is never replaced: then the
 // error wraps fs.ErrExist.
 func WriteNew(path string, data []byte) error {
+	if _, err := os.Lstat(path); err == nil { // also if the folder is read-only
+		return &fs.PathError{Op: "create", Path: path, Err: fs.ErrExist}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}

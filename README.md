@@ -1,12 +1,23 @@
 # Fibre Recorder
 
-A headless, self-hosted IPTV recorder. It imports M3U playlists and XMLTV guides, records programmes from MPEG-TS and HLS streams, and serves the recordings as HLS to Fibre Tuner (iPhone, iPad, Mac, Apple TV) and other clients. Runs in Docker (NAS, Linux, Raspberry Pi) and natively on a Mac.
+Records IPTV on your NAS, Raspberry Pi or Mac, whether your phone and TV are on or not.
 
-**Status:** concept. Nothing to install yet.
+- Takes your M3U playlist and XMLTV guide.
+- Records what you choose in the guide, and follows it when a programme moves or runs late.
+- Plays in Fibre Tuner on iPhone, iPad, Mac and Apple TV, even while it's still recording.
+- Saves ordinary MP4 files that also play elsewhere.
 
-- [Design spec](docs/specs/2026-12-13-fibre-recorder-design.md): what we are building
-- [Decisions](docs/decisions.md): the decision log
-- [Handover](docs/handover.md): the original brief
+It has no user interface of its own, and no channels: you need a playlist from your provider.
+
+**Status:** not released yet. The recorder works; the part in Fibre Tuner is being built.
+
+## Install
+
+- [Docker](docs/guide/docker.md): Synology and other NAS, Linux, Raspberry Pi
+- [Mac](docs/guide/mac.md)
+- [Linux without Docker](docs/guide/linux.md)
+
+Then: [Configuration](docs/guide/configuration.md) · [Backup](docs/guide/backup.md) · [Access from the internet](docs/guide/internet.md) · [Security](docs/guide/security.md) · [Without an app](docs/guide/api.md)
 
 ## Development
 
@@ -18,3 +29,7 @@ go run ./cmd/fibre-recorder serve --config .dev/config/fibre-recorder.toml --set
 ```
 
 The first start writes `.dev/config/fibre-recorder.toml` with every setting and its default. `.dev/` is git-ignored.
+
+To try the image: `docker build -t fibre-recorder:test .`, then `packaging/docker/test.sh fibre-recorder:test`.
+
+[Design](docs/specs/2026-12-13-fibre-recorder-design.md) · [Decisions](docs/decisions.md) · [Roadmap](docs/plans/2026-12-13-roadmap.md) · [Releasing](docs/releasing.md) · [API](api/openapi.yaml)

@@ -68,11 +68,11 @@ func Serve(ctx context.Context, o Options) error {
 
 	wrote, err := config.WriteDefault(o.ConfigPath, config.Defaults(o.GOOS, o.Home))
 	if err != nil {
-		return fmt.Errorf("writing default config: %w", err)
+		return fmt.Errorf("writing default config: %w", hint(err))
 	}
 	cfg, err := LoadConfig(o)
 	if err != nil {
-		return err
+		return hint(err)
 	}
 	log := logging.New(o.Log, slog.LevelInfo)
 	if wrote {
@@ -85,8 +85,11 @@ func Serve(ctx context.Context, o Options) error {
 	}
 
 	// Two servers would record the same into the same files.
-	if err := os.MkdirAll(cfg.Paths.Data, 0o700); err != nil {
-		return fmt.Errorf("data folder: %w", err)
+	if err := folder("data", cfg.Paths.Data, 0o700, log); err != nil {
+		return err
+	}
+	if err := folder("recordings", cfg.Paths.Recordings, 0o755, log); err != nil {
+		return err
 	}
 	unlock, err := fsutil.Lock(filepath.Join(cfg.Paths.Data, "server.lock"))
 	switch {
@@ -100,12 +103,9 @@ func Serve(ctx context.Context, o Options) error {
 
 	st, err := store.Open(ctx, cfg.DatabasePath(), cfg.BackupDir())
 	if err != nil {
-		return err
+		return hint(err)
 	}
 	defer st.Close()
-	if err := os.MkdirAll(cfg.Paths.Recordings, 0o755); err != nil {
-		return fmt.Errorf("recordings folder: %w", err)
-	}
 
 	serverID, err := st.ServerID(ctx)
 	if err != nil {
@@ -113,7 +113,7 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	admin, created, err := auth.LoadAdminToken(cfg.AdminTokenPath(), cfg.AdminTokenFile == "")
 	if err != nil {
-		return err
+		return hint(err)
 	}
 	if created {
 		log.Info("generated the admin token", "file", cfg.AdminTokenPath())
@@ -239,6 +239,37 @@ func Serve(ctx context.Context, o Options) error {
 			reload(o, &current, log)
 		}
 	}
+}
+
+// folder makes a folder if needed and tries to write there. Otherwise only
+// the first recording would show that it's the wrong user's. Other trouble,
+// like a full disk, doesn't stop the server: recordings can still be deleted.
+func folder(name, path string, mode fs.FileMode, log *slog.Logger) error {
+	if err := os.MkdirAll(path, mode); err != nil {
+		return fmt.Errorf("%s folder: %w", name, hint(err))
+	}
+	f, err := os.CreateTemp(path, ".write-test.*.tmp")
+	if err == nil {
+		f.Close()
+		err = os.Remove(f.Name())
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("%s folder: %w", name, hint(err))
+	}
+	if err != nil {
+		log.Warn("nothing can be written to the "+name+" folder", "err", err)
+	}
+	return nil
+}
+
+// hint adds what to do if a folder or a file in it belongs to somebody else,
+// which is what goes wrong most with a container.
+func hint(err error) error {
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	return fmt.Errorf("%w (the server runs as user %d:%d: give that user the folder and what is in it, or run the server as its owner, in Docker with \"user:\" in compose.yaml)",
+		err, os.Getuid(), os.Getgid())
 }
 
 // firstPairingCode logs a pairing code while no device is paired, so the

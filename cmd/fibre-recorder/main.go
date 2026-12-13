@@ -24,12 +24,13 @@ import (
 const usage = `Usage: fibre-recorder <command> [flags]
 
 Commands:
-  serve     run the recorder
-  backup    write a database snapshot now
-  pair      print a pairing code for a new client (the server can be running)
-  version   print the version
+  serve         run the recorder
+  backup        write a database snapshot now
+  pair          print a pairing code for a new client (the server can be running)
+  healthcheck   ask the running server whether it answers (exit code 0 or 1)
+  version       print the version
 
-Flags for serve, backup and pair:
+Flags for all but version:
   --config PATH      config file (default: $FIBRE_RECORDER_CONFIG, or fibre-recorder.toml in the data folder)
   --set KEY=VALUE    override a setting, e.g. --set recording.max_concurrent=3 (repeatable)
 `
@@ -52,7 +53,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case "serve", "backup", "pair":
+	case "serve", "backup", "pair", "healthcheck":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 		return 2
@@ -83,6 +84,8 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		err = runBackup(ctx, o, stdout)
 	case "pair":
 		err = runPair(ctx, o, stdout)
+	case "healthcheck":
+		err = app.Healthcheck(ctx, o)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "fibre-recorder:", err)

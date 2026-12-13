@@ -1,0 +1,26 @@
+# Fibre Recorder. Make the two folders before the first start:
+#   mkdir -p config recordings
+# Guide: https://github.com/OWNER/fibre-recorder/blob/main/docs/guide/docker.md
+services:
+  fibre-recorder:
+    image: ghcr.io/OWNER/fibre-recorder:latest   # or a version, like :1.2.3
+    container_name: fibre-recorder
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 45s                  # to end running recordings properly
+    user: "1000:1000"                       # who owns the two folders; run `id` to see yours (Synology e.g. "1026:100")
+    network_mode: host                      # apps find the recorder by themselves; another way: see the guide
+    environment:
+      TZ: Europe/Berlin                     # for the dates in folder names
+      FIBRE_RECORDER_LISTEN: ":8080"        # change the port here if another program has it
+      # FIBRE_RECORDER_NAME: "Living room"  # shown in the app; without it, the host name
+    volumes:
+      - ./config:/config                    # settings, database, backups (Synology e.g. /volume1/docker/fibre-recorder)
+      - ./recordings:/recordings            # Synology e.g. "/volume1/video/Fibre Recorder"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

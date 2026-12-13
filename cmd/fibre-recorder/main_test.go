@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,5 +84,18 @@ func TestPairCommand(t *testing.T) {
 	st.DB().QueryRow(`SELECT count(*) FROM pairing_codes`).Scan(&n)
 	if n != 1 {
 		t.Errorf("%d codes in the database, want 1", n)
+	}
+}
+
+func TestHealthcheckCommand(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	args := []string{"healthcheck", "--config", filepath.Join(t.TempDir(), "none.toml"), "--set", "listen=" + srv.Listener.Addr().String()}
+	if code, _, errOut := runCmd(t, args...); code != 0 {
+		t.Errorf("exit %d: %s", code, errOut)
+	}
+	srv.Close()
+	if code, _, errOut := runCmd(t, args...); code != 1 || errOut == "" {
+		t.Errorf("without a server: exit %d, %q", code, errOut)
 	}
 }

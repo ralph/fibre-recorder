@@ -151,6 +151,20 @@ func TestIdempotency(t *testing.T) {
 	})
 }
 
+// The answer to a booking has the same times as every later one.
+func TestBookedTimes(t *testing.T) {
+	onBench(t, func(b *bench) {
+		time.Sleep(1234567 * time.Nanosecond)
+		r := b.create(Request{ChannelID: b.channels["One"], Start: b.at("10:00"), End: b.at("11:00")})
+		got, _ := b.get(r)
+		for _, at := range [][2]time.Time{{r.CreatedAt, got.CreatedAt}, {r.UpdatedAt, got.UpdatedAt}} {
+			if at[0].Format(time.RFC3339Nano) != at[1].Format(time.RFC3339Nano) {
+				b.Errorf("booked at %s, read %s", at[0], at[1])
+			}
+		}
+	})
+}
+
 // A booking for something that's on already records the rest.
 func TestLateBooking(t *testing.T) {
 	onBench(t, func(b *bench) {
