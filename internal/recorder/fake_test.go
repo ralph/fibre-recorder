@@ -69,6 +69,8 @@ type fakeRunner struct {
 	started  []*fakeProcess
 	slow     time.Duration // to finish
 	startErr error
+	listErrs int
+	atEnd    bool // segments are only listed once it has ended
 }
 
 func (f *fakeRunner) Probe(_ ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error) {
@@ -85,7 +87,7 @@ func (f *fakeRunner) Start(dir string, _ []ffmpeg.Format, _ []ffmpeg.Track) (ffm
 	if f.startErr != nil {
 		return nil, f.startErr
 	}
-	p := &fakeProcess{dir: dir, slow: f.slow, done: make(chan struct{})}
+	p := &fakeProcess{dir: dir, slow: f.slow, listErrs: f.listErrs, atEnd: f.atEnd, done: make(chan struct{})}
 	f.started = append(f.started, p)
 	return p, nil
 }
@@ -99,6 +101,9 @@ type fakeProcess struct {
 	once     sync.Once
 	err      error
 	segments []ffmpeg.Segment
+	seen     int
+	atEnd    bool
+	listErrs int // how often the list can't be read once it's done
 }
 
 func (p *fakeProcess) Write(_ int, data []byte) error {
@@ -150,6 +155,18 @@ func (p *fakeProcess) Err() error {
 func (p *fakeProcess) Segments() ([]ffmpeg.Segment, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	select {
+	case <-p.done:
+		if p.listErrs > 0 {
+			p.listErrs--
+			return p.segments[:p.seen], errors.New("too many open files")
+		}
+	default:
+		if p.atEnd {
+			return nil, nil
+		}
+	}
+	p.seen = len(p.segments)
 	return p.segments, nil
 }
 

@@ -20,6 +20,8 @@ const (
 	giveUp      = 10 * time.Second
 	// settleTime lets the first frames of an MPEG-TS stream come in whole.
 	settleTime = time.Second
+	// maxTries is how often we look for what a process left behind.
+	maxTries = 5
 )
 
 // input is what goes into one of ffmpeg's pipes.
@@ -49,6 +51,7 @@ type run struct {
 	tracks   []ffmpeg.Track
 	skipped  []ffmpeg.Skipped
 	finished bool // proc is gone, and all it wrote is known
+	tries    int  // to find that out
 }
 
 // add hands media to the run.
@@ -154,11 +157,6 @@ func (r *run) update(runner Runner) (changed bool, err error) {
 	default:
 	}
 	segments, err := r.proc.Segments()
-	if len(segments) > 0 && r.Tracks == nil {
-		var err2 error
-		r.Tracks, err2 = r.describe(runner)
-		err = errors.Join(err, err2)
-	}
 	for _, s := range segments[len(r.Segments):] {
 		fi, err2 := os.Stat(filepath.Join(r.Dir, s.Name))
 		if err2 != nil {
@@ -169,12 +167,20 @@ func (r *run) update(runner Runner) (changed bool, err error) {
 		changed = true
 	}
 	if gone {
-		r.finished = true
-		if len(r.Segments) == 0 {
-			err = errors.Join(err, os.RemoveAll(r.Dir))
-		} else {
-			err = errors.Join(err, tidy(r.Dir, r.Segments))
+		r.tries++
+		// What we couldn't read may still be media: look again, and never
+		// delete it.
+		r.finished = err == nil || r.tries >= maxTries
+		if err == nil && len(r.Segments) == 0 {
+			err = os.RemoveAll(r.Dir)
+		} else if err == nil {
+			err = tidy(r.Dir, r.Segments)
 		}
+	}
+	if len(r.Segments) > 0 && r.Tracks == nil {
+		var err2 error
+		r.Tracks, err2 = r.describe(runner)
+		err = errors.Join(err, err2)
 	}
 	return changed, err
 }

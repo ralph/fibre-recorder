@@ -218,3 +218,34 @@ func FuzzSplitter(f *testing.F) {
 		}
 	})
 }
+
+// Two programmes may have their PMTs on the same PID.
+func TestSharedPMTPID(t *testing.T) {
+	ts := streams.Media{Length: 2 * time.Second}.TS(t)
+	var pmtPID int
+	var other, both []byte
+	for p := range slices.Chunk(ts, PacketSize) {
+		pid, payload := Packet(p).PID(), Packet(p).Payload()
+		if pid == 0 {
+			pmtPID = int(payload[11]&0x1f)<<8 | int(payload[12])
+		}
+		both = append(both, p...)
+		if pid != 0 && pid == pmtPID {
+			if other == nil { // another number, another stream
+				other = bytes.Clone(p)
+				section := Packet(other).Payload()[1:]
+				size := 3 + int(section[1]&0x0f)<<8 + int(section[2])
+				section[4]++
+				section[14]++ // a PID that isn't there
+				copy(section[size-4:], []byte{0, 0, 0, 0})
+				crc := CRC32(section[:size-4])
+				copy(section[size-4:], []byte{byte(crc >> 24), byte(crc >> 16), byte(crc >> 8), byte(crc)})
+			}
+			both = append(both, other...)
+		}
+	}
+	var s Splitter
+	if parts := split(&s, both, 7); len(parts) != 1 || frames(t, parts[0]) != 50 {
+		t.Errorf("%d parts", len(parts))
+	}
+}

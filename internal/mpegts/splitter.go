@@ -32,7 +32,9 @@ type Part struct {
 // H.264 PPS don't count: they stay in the media, and some encoders keep
 // changing them. Settle tells which streams count at all.
 type Splitter struct {
-	pmtPID   int // 0: not known yet
+	pmtPID   int  // 0: not known yet
+	number   int  // of the programme
+	matched  bool // a PMT with this number has come
 	pat, pmt section
 	tables   [2][]byte // packets of the last PAT and PMT
 	pids     []int
@@ -193,10 +195,10 @@ func (s *Splitter) packet(p Packet) verdict {
 	switch {
 	case pid == 0:
 		if t, ok := s.pat.add(p); ok {
-			if pmt, ok := parsePAT(t); ok {
+			if number, pid, ok := parsePAT(t); ok {
 				s.tables[0] = s.pat.packets
-				if pmt != s.pmtPID {
-					s.pmtPID = pmt
+				if pid != s.pmtPID || number != s.number {
+					s.pmtPID, s.number, s.matched = pid, number, false
 					s.pmt.drop()
 				}
 			}
@@ -205,7 +207,10 @@ func (s *Splitter) packet(p Packet) verdict {
 	case pid == s.pmtPID:
 		cut := false
 		if t, ok := s.pmt.add(p); ok {
-			if kinds, pids, ok := parsePMT(t); ok {
+			// Programmes can share the PID. But some streams have a PMT that
+			// doesn't match the PAT, so any is better than none.
+			number, kinds, pids, ok := parsePMT(t)
+			if s.matched = s.matched || ok && number == s.number; ok && (number == s.number || !s.matched) {
 				s.tables[1], s.pids = s.pmt.packets, pids
 				cut = s.programme(kinds)
 			}

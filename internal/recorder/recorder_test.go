@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fibre-recorder/internal/source"
+	"fibre-recorder/internal/testutil/streams"
 )
 
 const sec = time.Second
@@ -108,6 +109,66 @@ func TestBackoffStartsOver(t *testing.T) {
 		}
 		if b.events[0] != "started" {
 			t.Errorf("events %v", b.events)
+		}
+	})
+}
+
+// So it does if the runs are too short to show media while they go on.
+func TestStreamThatKeepsBreaking(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		var s []step
+		for range 20 {
+			s = append(s, reopened(media(0)), failure(5*sec))
+			s[len(s)-2].Data = []byte("5s ")
+		}
+		b := newBench(t, dir, 60*sec, s)
+		b.runner.atEnd = true
+		if res := b.run(); res.Duration < 45*sec {
+			t.Errorf("only %v", res.Duration)
+		}
+	})
+}
+
+// Scrambled, or a video PID that stays empty.
+func TestNoKeyframe(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 70*sec, []step{{wait: sec, Chunk: source.Chunk{Data: streams.Packets(0, false, 'A')}}})
+		b.src.repeat = true
+		b.expect(b.run(), Failed, "unsupported_format")
+		if b.src.closed != 4 { // two that were given up, and the last one at the end, twice
+			t.Errorf("closed %d times", b.src.closed)
+		}
+	})
+}
+
+// Media isn't deleted because of an error that passes.
+func TestListUnreadableForAMoment(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 60*sec, steps(media(5*sec), boundary(media(5*sec)), times(20, media(5*sec))))
+		b.runner.atEnd, b.runner.listErrs = true, 2
+		b.expect(b.run(), Completed, "", "started")
+		if runs, _ := LoadRuns(dir); len(runs) != 2 || len(runs[1].Segments) < 10 {
+			t.Errorf("runs %+v", runs)
+		}
+	})
+	bubble(t, func(t *testing.T, dir string) { // nor because of one that stays
+		b := newBench(t, dir, 10*sec, steps(media(5*sec), times(20, media(5*sec))))
+		b.runner.atEnd, b.runner.listErrs = true, 1000
+		b.run()
+		if files, _ := filepath.Glob(filepath.Join(dir, "runs/001/seg-*")); len(files) == 0 {
+			t.Error("the media is gone")
+		}
+	})
+}
+
+// After a reconnect there may be no clock any more to wait for.
+func TestClockGoesAway(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 60*sec, nil)
+		b.src.steps = steps(dated(media(6*sec), b.start), dated(media(6*sec), b.start.Add(6*sec)), failure(0), reopened(media(6*sec)), times(60, media(6*sec)))
+		b.run()
+		if took := time.Since(b.start); took > 62*sec {
+			t.Errorf("ended after %v", took)
 		}
 	})
 }

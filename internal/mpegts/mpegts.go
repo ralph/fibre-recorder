@@ -104,17 +104,17 @@ func crc32(b []byte) uint32 {
 	return crc
 }
 
-// parsePAT returns the PMT's PID of the first programme.
-func parsePAT(s []byte) (int, bool) {
+// parsePAT returns the first programme's number and the PID of its PMT.
+func parsePAT(s []byte) (number, pid int, ok bool) {
 	if s[0] != 0 {
-		return 0, false
+		return 0, 0, false
 	}
 	for e := s[8 : len(s)-4]; len(e) >= 4; e = e[4:] {
 		if e[0] != 0 || e[1] != 0 { // 0 is the network table
-			return int(e[2]&0x1f)<<8 | int(e[3]), true
+			return int(e[0])<<8 | int(e[1]), int(e[2]&0x1f)<<8 | int(e[3]), true
 		}
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 type kind byte
@@ -134,20 +134,20 @@ func (k kind) video() bool { return k == h264 || k == hevc || k == mpeg2 || k ==
 
 // parsePMT lists the audio and video streams of a programme, and the PIDs of
 // all of them.
-func parsePMT(s []byte) (kinds map[int]kind, pids []int, ok bool) {
+func parsePMT(s []byte) (number int, kinds map[int]kind, pids []int, ok bool) {
 	if s[0] != 2 || len(s) < 16 {
-		return nil, nil, false
+		return 0, nil, nil, false
 	}
 	body := s[12 : len(s)-4]
 	skip := int(s[10]&0x0f)<<8 | int(s[11])
 	if skip > len(body) {
-		return nil, nil, false
+		return 0, nil, nil, false
 	}
 	kinds = map[int]kind{}
 	for body = body[skip:]; len(body) >= 5; {
 		n := int(body[3]&0x0f)<<8 | int(body[4])
 		if 5+n > len(body) {
-			return nil, nil, false
+			return 0, nil, nil, false
 		}
 		pid := int(body[1]&0x1f)<<8 | int(body[2])
 		pids = append(pids, pid)
@@ -156,7 +156,7 @@ func parsePMT(s []byte) (kinds map[int]kind, pids []int, ok bool) {
 		}
 		body = body[5+n:]
 	}
-	return kinds, pids, true
+	return int(s[3])<<8 | int(s[4]), kinds, pids, true
 }
 
 func streamKind(streamType byte, descriptors []byte) kind {

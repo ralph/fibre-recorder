@@ -24,6 +24,12 @@ const (
 	// run has media again (spec §6.3).
 	firstWait = time.Second
 	maxWait   = 30 * time.Second
+	// A run this long shows that the stream works: the wait starts over,
+	// even if the run was too short for a segment before it ended.
+	steady = 5 * time.Second
+	// keyframeTime is how long a connection may go without a picture to
+	// start with: it's scrambled, or there is no video where there should be.
+	keyframeTime = 30 * time.Second
 	// A stream with its own clock lags behind ours. Its end is waited for
 	// this long, and a clock further off than that isn't believed.
 	maxLag = 2 * time.Minute
@@ -46,6 +52,7 @@ type loop struct {
 
 	feed     *feed
 	split    *mpegts.Splitter // of the connection; nil for fMP4
+	opened   time.Time        // when split began
 	retry    <-chan time.Time
 	failures int
 
@@ -117,6 +124,9 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 		case <-timer:
 			timer = l.Clock.After(tick)
 			l.startRun()
+			if l.split != nil && l.cur == nil && l.Clock.Now().Sub(l.opened) >= keyframeTime {
+				l.broken(Internal, fmt.Errorf("%w: no keyframe", ffmpeg.ErrNoMedia))
+			}
 			if l.update() {
 				l.publish(false)
 			}
@@ -157,6 +167,7 @@ func (l *loop) connect() {
 	f := &feed{make(chan read), cancel, make(chan struct{})}
 	src := l.job.Source
 	l.feed = f
+	l.judged = false // it may be another server
 	go func() {
 		defer close(f.exited)
 		for {
@@ -199,6 +210,9 @@ func (l *loop) broken(reason Reason, err error) {
 		return
 	}
 	l.note(reason, err)
+	if l.cur != nil && l.cur.proc != nil && l.Clock.Now().Sub(l.cur.since) >= steady {
+		l.failures = 0
+	}
 	// If media came but can't be recorded, that says more than the error.
 	l.endStream()
 	if errors.Is(err, source.ErrUnsupported) {
@@ -215,6 +229,9 @@ func (l *loop) broken(reason Reason, err error) {
 
 // chunk takes media from the source.
 func (l *loop) chunk(c read) error {
+	if c.Time.IsZero() && !l.judged {
+		l.dated = false // unlike the connection before, maybe
+	}
 	if !c.Time.IsZero() {
 		if !l.judged {
 			off := l.Clock.Now().Sub(c.Time)
@@ -247,7 +264,7 @@ func (l *loop) chunk(c read) error {
 		err = l.cur.add(source.Main, c.Init, c.Data)
 	} else {
 		if l.split == nil {
-			l.split = &mpegts.Splitter{}
+			l.split, l.opened = &mpegts.Splitter{}, l.Clock.Now()
 		}
 		err = l.parts(c, l.split.Push(c.Data))
 	}
@@ -449,7 +466,11 @@ func (l *loop) publish(ended bool) {
 		return
 	}
 	l.c.setStatus(s)
-	if err := fsutil.Replace(filepath.Join(l.job.Dir, LiveFile), livePlaylist(list, ended), fileMode); err != nil {
+	replace := fsutil.Replace
+	if ended {
+		replace = fsutil.ReplaceDurably // nobody will write it again
+	}
+	if err := replace(filepath.Join(l.job.Dir, LiveFile), livePlaylist(list, ended), fileMode); err != nil {
 		l.Log.Error("the live playlist can't be written", "dir", l.job.Dir, "error", err)
 		l.note(Internal, err)
 	}
@@ -520,6 +541,10 @@ func (l *loop) finish() Result {
 		}
 	}
 	l.update()
+	for slices.ContainsFunc(l.runs, func(r *run) bool { return !r.finished }) {
+		<-l.Clock.After(tick)
+		l.update()
+	}
 	l.publish(!interrupted)
 	res := Result{Status: l.c.Status(), Interrupted: interrupted, Err: l.lastErr}
 	if !interrupted {
