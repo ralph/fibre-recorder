@@ -189,9 +189,10 @@ paths:
       operationId: addPlaylist
       summary: Add a playlist; its first refresh runs in the background
       description: |
-        A `client_ref` the server already has updates that playlist instead
-        (200), so a client that syncs its playlists to several devices adds
-        each one once.
+        A `client_ref` the server already has replaces that playlist instead
+        (200): the name and URLs are taken from the body, and a `guide_url`
+        or `connection_limit` left out is cleared. So a client that syncs its
+        playlists to several devices adds each one once, with its full state.
       requestBody:
         required: true
         content:

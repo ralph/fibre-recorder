@@ -664,3 +664,25 @@ func TestQueriesUseIndexes(t *testing.T) {
 		}
 	}
 }
+
+func TestBareURLListKeepsIDsWhenEntriesMove(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, "#EXTM3U\nhttp://iptv.example.invalid/a.ts\nhttp://iptv.example.invalid/b.ts\nhttp://iptv.example.invalid/c.ts\n")
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	ids := map[string]string{}
+	for _, c := range f.channels(t, p.ID) {
+		s, _ := f.lib.StreamFor(ctx, c.ID)
+		ids[s.URL] = c.ID
+	}
+	f.net.set(plURL, "#EXTM3U\nhttp://iptv.example.invalid/b.ts\nhttp://iptv.example.invalid/c.ts\n")
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	cs, _ := f.lib.Channels(ctx, p.ID, "", 10)
+	for _, c := range cs {
+		s, _ := f.lib.StreamFor(ctx, c.ID)
+		if c.GoneAt.IsZero() && ids[s.URL] != c.ID {
+			t.Errorf("%s changed its id", s.URL)
+		}
+	}
+}

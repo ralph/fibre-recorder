@@ -44,6 +44,9 @@ type Entry struct {
 	URL       string // the stream, resolved against the playlist's own URL
 	UserAgent string // #EXTVLCOPT:http-user-agent or a user-agent attribute
 	Referrer  string // #EXTVLCOPT:http-referrer
+	// NumberedName is set when Name is the made-up "Channel N": it changes
+	// when entries move, so it must not identify the channel.
+	NumberedName bool
 }
 
 // ErrNotM3U is a body that has neither an #EXTM3U header nor an #EXTINF line:
@@ -98,7 +101,10 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 			cur.URL = absHTTP(line, base)
 			if cur.URL != "" {
 				// A bare URL list has no names: fall back so every channel has one.
-				cur.Name = cmp.Or(cur.Name, cur.TvgName, cur.TvgID, fmt.Sprintf("Channel %d", len(p.Entries)+1))
+				cur.Name = cmp.Or(cur.Name, cur.TvgName, cur.TvgID)
+				if cur.Name == "" {
+					cur.Name, cur.NumberedName = fmt.Sprintf("Channel %d", len(p.Entries)+1), true
+				}
 				p.Entries = append(p.Entries, cur)
 			}
 			cur, inEntry = Entry{}, false

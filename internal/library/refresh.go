@@ -130,13 +130,16 @@ func (l *Library) refresh(ctx context.Context, id, kind string, due time.Time, t
 	if err != nil {
 		l.log.Warn(kind+" refresh failed", "playlist", id, "err", err) // err is redacted: egress errors carry scheme and host only
 	} else {
-		l.log.Info(kind+" refreshed", "playlist", id, "items", n)
+		l.log.Info(kind+" refreshed", "playlist", id, countName[kind], n)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	return l.record(ctx, id, kind, due, interval, err)
 }
+
+// countName labels what a refresh's count counts, in the log.
+var countName = map[string]string{kindPlaylist: "new_channels", kindGuide: "programmes"}
 
 // record stores the outcome of a refresh that was due at due.
 func (l *Library) record(ctx context.Context, id, kind string, due time.Time, interval time.Duration, err error) error {
@@ -219,17 +222,18 @@ type existing struct {
 // matchPass is one round of channel matching.
 type matchPass struct {
 	needsTvgID bool // only entries and channels with a tvg-id take part
+	usesName   bool // entries with a made-up "Channel N" name sit out
 	key        func(tvgID, name, url string) string
 }
 
 // matchPasses go from the strictest match to the loosest, so a channel that
 // matches on everything is never taken by a looser match first.
 var matchPasses = []matchPass{
-	{true, func(t, n, u string) string { return t + "\x00" + n + "\x00" + u }},
-	{true, func(t, n, _ string) string { return t + "\x00" + n }},
-	{true, func(t, _, _ string) string { return t }},
-	{false, func(_, n, _ string) string { return n }},
-	{false, func(_, _, u string) string { return u }},
+	{true, true, func(t, n, u string) string { return t + "\x00" + n + "\x00" + u }},
+	{true, true, func(t, n, _ string) string { return t + "\x00" + n }},
+	{true, false, func(t, _, _ string) string { return t }},
+	{false, true, func(_, n, _ string) string { return n }},
+	{false, false, func(_, _, u string) string { return u }},
 }
 
 // syncChannels matches the playlist's entries to the stored channels so ids
@@ -257,7 +261,7 @@ func syncChannels(ctx context.Context, tx *sql.Tx, playlistID string, entries []
 			}
 		}
 		for i, en := range entries {
-			if match[i] != nil || (pass.needsTvgID && en.TvgID == "") {
+			if match[i] != nil || (pass.needsTvgID && en.TvgID == "") || (pass.usesName && en.NumberedName) {
 				continue
 			}
 			cands := index[pass.key(en.TvgID, en.Name, en.URL)]
@@ -415,7 +419,8 @@ func (l *Library) importGuide(ctx context.Context, p Playlist) (int, error) {
 		Channel: func(c xmltv.Channel) error { match.channel(c); return nil },
 		Wanted:  func(c string) bool { return len(match.channels(c)) > 0 },
 		Programme: func(pr xmltv.Programme) error {
-			if pr.Start.After(to) || (!pr.End.IsZero() && (pr.End.Before(from) || pr.End.Sub(pr.Start) > maxProgramme)) {
+			if pr.Start.After(to) || pr.Start.Before(from.Add(-maxProgramme)) ||
+				(!pr.End.IsZero() && (pr.End.Before(from) || pr.End.Sub(pr.Start) > maxProgramme)) {
 				return nil
 			}
 			for _, ch := range match.channels(pr.Channel) {

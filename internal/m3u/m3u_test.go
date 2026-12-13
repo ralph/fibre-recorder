@@ -90,7 +90,7 @@ func TestNameFallbacks(t *testing.T) {
 	for _, e := range p.Entries {
 		names = append(names, e.Name)
 	}
-	if got := strings.Join(names, "|"); got != "Channel 1|b.example|C" {
+	if got := strings.Join(names, "|"); got != "Channel 1|b.example|C" || !p.Entries[0].NumberedName || p.Entries[1].NumberedName {
 		t.Errorf("names %s", got)
 	}
 }
