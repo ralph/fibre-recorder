@@ -276,9 +276,9 @@ Tarballs for `amd64` and `arm64`. Needs `ffmpeg` and `ffprobe` on `PATH` (checke
 
 GitHub Actions on a protected SemVer tag `vX.Y.Z` on `main`: buildx for the images, GoReleaser for the archives (decision 32). CI gates run first. A prerelease works without the secrets, with its image on GHCR only and an unsigned Mac binary; a stable one needs all of them. Outputs:
 
-- Docker images for both architectures, pushed to **Docker Hub** (`OWNER/fibre-recorder`) and **GHCR** (`ghcr.io/OWNER/fibre-recorder`): tags `X.Y.Z`, `X.Y`, `X`, and `latest` for stable releases only; prereleases get exact tags only. SBOM and provenance attestations.
+- Docker images for both architectures, pushed to **Docker Hub** (`OWNER/fibre-recorder`) and **GHCR** (`ghcr.io/OWNER/fibre-recorder`): tag `X.Y.Z`, and `X.Y`, `X` and `latest` for the highest stable version only. Prereleases get their exact tag, on GHCR only. SBOM and provenance attestations.
 - GitHub Release with Linux `amd64`/`arm64` and macOS universal archives, `checksums.txt`, `compose.yaml`, `openapi.yaml`, and generated release notes with the image's digest.
-- Homebrew tap formula update (stable releases only).
+- Homebrew tap formula update (highest stable version only).
 
 Secrets (GitHub only): Docker Hub user and access token, Developer ID certificate and password, App Store Connect API key for notarisation, a tap deploy key. `OWNER` placeholders stay until the public repository exists; the first public release waits for open-sourcing.
 
