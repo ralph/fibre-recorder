@@ -62,9 +62,9 @@ SQLite in WAL mode with a busy timeout and versioned migrations. Times are store
 
 | Table | Fields | Rules |
 |---|---|---|
-| `playlists` | id, name, `client_ref`, url†, guide_url†, connection_limit, refresh state, last error, timestamps | † never returned in full (API shows `https://host/•••`), never logged. |
-| `channels` | id, playlist_id, name, number, group, logo, tvg_id, stream_url†, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL. Missing from a refresh → `gone_at` set, row kept. |
-| `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day. No XMLTV id: identity is (channel, start, title). |
+| `playlists` | id, name, `client_ref`, url†, guide_url†, the playlist's own `url-tvg`†, connection_limit, refresh state for playlist and guide (last success, next due, last error, failures in a row), timestamps | † never returned in full (API shows `https://host/•••`), never logged. A known `client_ref` updates instead of adding (decision 25). |
+| `channels` | id, playlist_id, position, name, number, group, logo, tvg_id, tvg_name, stream_url†, user agent and referrer from the playlist, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL (five passes, decision 25c). Missing from a refresh → `gone_at` set, row kept; back again → same id. |
+| `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day; 14 days ahead at most. No XMLTV id: identity is (channel, start, title). A guide import stages in `guide_staging`, then swaps in one short transaction (decision 25f). |
 | `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, episode, original start/end), follow_guide, scheduled start/end, padding before/after, effective start/end, status, failure_reason, playback_available, apple_playable, media info (per track codec, language), duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). |
 | `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `moved_by_guide`, `conflict`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `finished`, `failed`. |
 | `devices` | id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
@@ -158,11 +158,11 @@ Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `
 | POST | `/api/v1/pair` | `{code, device_name}` → `{device_id, token}`. The only unauthenticated API call. Rate-limited. |
 | POST | `/api/v1/pairing-codes` | An authenticated client asks for a code to pair another device ("add device"). |
 | GET, DELETE | `/api/v1/devices`, `/api/v1/devices/{id}` | List and revoke. |
-| POST, GET | `/api/v1/playlists` | Add `{name, url, guide_url?, client_ref?, connection_limit?}` → 201, first refresh runs asynchronously. List shows redacted URLs and refresh state. |
+| POST, GET | `/api/v1/playlists` | Add `{name, url, guide_url?, client_ref?, connection_limit?}` → 201, first refresh runs asynchronously; a known `client_ref` → 200, updated. At most 100 (`409 limit_reached`). List shows redacted URLs and refresh state. |
 | GET, PATCH, DELETE | `/api/v1/playlists/{id}` | `DELETE` with scheduled or running recordings on its channels → `409` listing them. |
 | POST | `/api/v1/playlists/{id}/refresh` | 202. |
-| GET | `/api/v1/channels?playlist=`, `/api/v1/channels/{id}` | tvg_id, name, number, group, logo, gone. Never the stream URL. |
-| GET | `/api/v1/guide?channel=&from=&to=` | Programmes, bounded range (≤ 48 h per request). |
+| GET | `/api/v1/channels?playlist=`, `/api/v1/channels/{id}` | tvg_id, name, number, group, logo, position, gone_at. Ordered by id. Never the stream URL. |
+| GET | `/api/v1/guide?channel=&from=&to=` | Programmes overlapping the range, bounded (≤ 48 h per request; default now to +6 h; up to 100 `channel` parameters, none means all). |
 | POST | `/api/v1/recordings` | `Idempotency-Key` header. Body: `channel_id`, and one of: `programme {start, title}` (copies the guide entry; `follow_guide` defaults to true); `start_at`/`end_at` (+ optional `title`); or `now: true` with optional `duration_seconds` or `end_at` (record now, §6.1). Optional padding. 201 with the effective window, or 409 for conflicts and for reused keys with a different payload. |
 | GET | `/api/v1/recordings` | Filters `status`, `channel`; cursor. |
 | GET, PATCH, DELETE | `/api/v1/recordings/{id}` | `GET` includes events, parts, `apple_playable`, `playback_available`. `PATCH`: title, padding, times while `scheduled`; only a later end while `recording`. |
