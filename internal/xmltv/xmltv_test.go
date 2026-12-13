@@ -1,0 +1,150 @@
+package xmltv
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+const sample = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE tv SYSTEM "xmltv.dtd">
+<tv generator-info-name="test">
+  <channel id="one.example">
+    <display-name lang="en">One HD</display-name>
+    <display-name>One</display-name>
+    <icon src="https://img.example.invalid/one.png"/>
+  </channel>
+  <channel id=""><display-name>No id</display-name></channel>
+  <programme start="20261213200000 +0100" stop="20261213211500 +0100" channel="one.example">
+    <title lang="en">News &amp; Weather</title>
+    <title lang="de">Nachrichten</title>
+    <sub-title>Evening</sub-title>
+    <desc>Line one.
+      Line   two.</desc>
+    <category>News</category>
+    <episode-num system="onscreen">Ep. 12</episode-num>
+    <episode-num system="xmltv_ns">2 . 11/20 . 0/1</episode-num>
+    <icon src="relative.png"/>
+    <icon src="https://img.example.invalid/news.jpg"/>
+  </programme>
+  <programme start="20261213211500 +0100" channel="one.example"><title>No stop</title></programme>
+  <programme start="202612132200" stop="202612132300" channel="one.example"><title>Short times, UTC</title><episode-num system="xmltv_ns">.4.</episode-num></programme>
+  <programme start="bad" channel="one.example"><title>Bad start</title></programme>
+  <programme start="20261213230000 +0000" channel="one.example"><title></title></programme>
+  <programme start="20261213230000 +0000" stop="20261213220000 +0000" channel="one.example"><title>Stop before start</title><episode-num system="onscreen">Folge 3</episode-num></programme>
+  <unknown><nested>skipped</nested></unknown>
+</tv>`
+
+func collect(t *testing.T, body string) ([]Channel, []Programme, error) {
+	t.Helper()
+	var cs []Channel
+	var ps []Programme
+	err := Parse(strings.NewReader(body), Handler{
+		Channel:   func(c Channel) error { cs = append(cs, c); return nil },
+		Programme: func(p Programme) error { ps = append(ps, p); return nil },
+	})
+	return cs, ps, err
+}
+
+func TestParse(t *testing.T) {
+	cs, ps, err := collect(t, sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 1 || cs[0].ID != "one.example" || strings.Join(cs[0].Names, "|") != "One HD|One" {
+		t.Errorf("channels %+v", cs)
+	}
+	at := func(s string) time.Time { tm, _ := time.Parse(time.RFC3339, s); return tm }
+	want := []Programme{
+		{Channel: "one.example", Start: at("2026-12-13T19:00:00Z"), End: at("2026-12-13T20:15:00Z"), Title: "News & Weather", Subtitle: "Evening",
+			Description: "Line one. Line two.", Category: "News", Episode: "S03E12", Image: "https://img.example.invalid/news.jpg"},
+		{Channel: "one.example", Start: at("2026-12-13T20:15:00Z"), Title: "No stop"},
+		{Channel: "one.example", Start: at("2026-12-13T22:00:00Z"), End: at("2026-12-13T23:00:00Z"), Title: "Short times, UTC", Episode: "E05"},
+		{Channel: "one.example", Start: at("2026-12-13T23:00:00Z"), Title: "Stop before start", Episode: "Folge 3"},
+	}
+	if len(ps) != len(want) {
+		t.Fatalf("%d programmes, want %d: %+v", len(ps), len(want), ps)
+	}
+	for i := range want {
+		if ps[i] != want[i] {
+			t.Errorf("programme %d:\n got %+v\nwant %+v", i, ps[i], want[i])
+		}
+	}
+}
+
+func TestParseTime(t *testing.T) {
+	cases := map[string]string{
+		"20261213200000 +0100": "2026-12-13T19:00:00Z",
+		"20261213200000 -0530": "2026-12-14T01:30:00Z",
+		"20261213200000":       "2026-12-13T20:00:00Z",
+		"202612132000 +0000":   "2026-12-13T20:00:00Z",
+		"20261213":             "2026-12-13T00:00:00Z",
+		"20261213200000 UTC":   "2026-12-13T20:00:00Z",
+	}
+	for in, want := range cases {
+		got, err := ParseTime(in)
+		if err != nil || got.Format(time.RFC3339) != want {
+			t.Errorf("ParseTime(%q) = %v, %v; want %s", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "2026", "2026121320000", "20261313200000", "20261213200000 +01", "20261213200000 CET", "20261213200000 +9900"} {
+		if _, err := ParseTime(bad); err == nil {
+			t.Errorf("ParseTime(%q): no error", bad)
+		}
+	}
+}
+
+func TestLatin1(t *testing.T) {
+	body := "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><tv><programme start=\"20261213200000\" channel=\"c\"><title>Kr\xfcmel</title></programme></tv>"
+	_, ps, err := collect(t, body)
+	if err != nil || len(ps) != 1 || ps[0].Title != "Krümel" {
+		t.Errorf("%+v, %v", ps, err)
+	}
+}
+
+func TestNotXMLTV(t *testing.T) {
+	for _, body := range []string{"", "<html><body>expired</body></html>", "#EXTM3U\n"} {
+		if _, _, err := collect(t, body); !errors.Is(err, ErrNotXMLTV) && err == nil {
+			t.Errorf("%q: %v, want an error", body, err)
+		}
+	}
+}
+
+func TestHandlerErrorStops(t *testing.T) {
+	stop := errors.New("stop")
+	n := 0
+	err := Parse(strings.NewReader(sample), Handler{Programme: func(Programme) error { n++; return stop }})
+	if !errors.Is(err, stop) || n != 1 {
+		t.Errorf("err %v after %d programmes", err, n)
+	}
+}
+
+func TestNoEntityExpansionBomb(t *testing.T) {
+	body := `<?xml version="1.0"?><!DOCTYPE tv [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>` +
+		`<tv><programme start="20261213200000" channel="c"><title>&b;</title></programme></tv>`
+	_, ps, _ := collect(t, body)
+	for _, p := range ps {
+		if strings.Contains(p.Title, "aaaa") {
+			t.Errorf("a DTD entity was expanded: %q", p.Title)
+		}
+	}
+}
+
+func FuzzParse(f *testing.F) {
+	f.Add(sample)
+	f.Add(`<tv><programme start="20261213" stop="2026121" channel="x"><title>t</title></programme></tv>`)
+	f.Fuzz(func(t *testing.T, body string) {
+		Parse(strings.NewReader(body), Handler{
+			Programme: func(p Programme) error {
+				if p.Channel == "" || p.Title == "" || p.Start.IsZero() {
+					t.Fatalf("incomplete programme %+v", p)
+				}
+				if !p.End.IsZero() && !p.End.After(p.Start) {
+					t.Fatalf("end not after start: %+v", p)
+				}
+				return nil
+			},
+		})
+	})
+}
