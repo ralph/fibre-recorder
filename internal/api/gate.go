@@ -8,10 +8,8 @@ import (
 	"strings"
 
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/netaddr"
 )
-
-// cgnat is 100.64.0.0/10 (RFC 6598): carrier and Tailscale addresses, not public.
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
 type clientKey struct{}
 
@@ -23,7 +21,7 @@ func clientIP(r *http.Request) netip.Addr {
 
 // isPublic reports whether ip is a public address (spec §8.1: refused in LAN mode).
 func isPublic(ip netip.Addr) bool {
-	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !cgnat.Contains(ip)
+	return ip.IsGlobalUnicast() && !netaddr.IsPrivate(ip)
 }
 
 // gate applies the exposure mode (spec §8.1, decision 18) before any route:
