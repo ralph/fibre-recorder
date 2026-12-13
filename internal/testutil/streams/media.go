@@ -1,0 +1,132 @@
+package streams
+
+import (
+	"bytes"
+	"cmp"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"fibre-recorder/internal/hls"
+)
+
+// Media describes a synthetic programme: a test picture and a tone.
+type Media struct {
+	Video  string // an ffmpeg encoder, default libx264; "none": no video
+	Audio  string // an ffmpeg encoder, default aac; "none": no audio
+	Size   string // default 320x180
+	Length time.Duration
+	// Segment is the HLS segment length, default 2 s. Pictures have a
+	// keyframe every second.
+	Segment time.Duration
+	FMP4    bool // HLS segments are fMP4 instead of MPEG-TS
+}
+
+// TS is the programme as one MPEG-TS stream.
+func (m Media) TS(t testing.TB) []byte {
+	return FFmpeg(t, nil, append(m.args(), "-f", "mpegts", "pipe:1")...)
+}
+
+// HLS is the programme as HLS segments.
+func (m Media) HLS(t testing.TB) []Segment {
+	t.Helper()
+	dir := t.TempDir()
+	kind, ext := "mpegts", "ts"
+	if m.FMP4 {
+		kind, ext = "fmp4", "m4s"
+	}
+	list := filepath.Join(dir, "index.m3u8")
+	FFmpeg(t, nil, append(m.args(), "-f", "hls", "-hls_time", seconds(cmp.Or(m.Segment, 2*time.Second)), "-hls_list_size", "0",
+		"-hls_segment_type", kind, "-hls_fmp4_init_filename", "init.mp4",
+		"-hls_segment_filename", filepath.Join(dir, "%d."+ext), list)...)
+	f, err := os.Open(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	p, err := hls.Parse(f, &url.URL{Scheme: "http", Host: Host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var init []byte
+	if m.FMP4 {
+		init = read("init.mp4")
+	}
+	var out []Segment
+	for _, s := range p.Media.Segments {
+		out = append(out, Segment{Data: read(s.URI), Init: init, Duration: s.Duration})
+	}
+	return out
+}
+
+func (m Media) args() []string {
+	video, audio := cmp.Or(m.Video, "libx264"), cmp.Or(m.Audio, "aac")
+	var in, out []string
+	if video != "none" {
+		in = append(in, "-f", "lavfi", "-i", "testsrc2=rate=25:size="+cmp.Or(m.Size, "320x180"))
+		out = append(out, "-c:v", video, "-pix_fmt", "yuv420p", "-g", "25")
+		switch video {
+		case "libx264":
+			out = append(out, "-preset", "ultrafast", "-sc_threshold", "0")
+		case "libx265":
+			out = append(out, "-preset", "ultrafast", "-tag:v", "hvc1", "-x265-params", "keyint=25:min-keyint=25:scenecut=0:log-level=error")
+		}
+	}
+	if audio != "none" {
+		in = append(in, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
+		out = append(out, "-c:a", audio, "-ac", "2", "-b:a", "128k")
+	}
+	return append(append(in, out...), "-t", seconds(m.Length))
+}
+
+func seconds(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), 'f', -1, 64) }
+
+// FFmpeg runs ffmpeg and returns what it writes to pipe:1. Without ffmpeg
+// the test is skipped, except in CI.
+func FFmpeg(t testing.TB, stdin []byte, args ...string) []byte {
+	t.Helper()
+	return run(t, stdin, "ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, args...)...)
+}
+
+// FFprobe runs ffprobe on media and returns its answer.
+func FFprobe(t testing.TB, media []byte, args ...string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "media")
+	if err := os.WriteFile(file, media, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return string(run(t, nil, "ffprobe", append(append([]string{"-hide_banner", "-loglevel", "error"}, args...), file)...))
+}
+
+func run(t testing.TB, stdin []byte, name string, args ...string) []byte {
+	t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("%s is missing", name)
+		}
+		t.Skipf("%s is missing", name)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(t.Context(), path, args...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(fmt.Errorf("%s: %w\n%s", name, err, stderr.Bytes()))
+	}
+	return stdout.Bytes()
+}
