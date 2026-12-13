@@ -103,6 +103,9 @@ func NextDue(newest, now time.Time) time.Duration {
 // Once takes a snapshot now and, if keep > 0, rotates. It returns the path.
 func Once(ctx context.Context, clk clock.Clock, s Snapshotter, dir string, keep int) (string, error) {
 	dest := filepath.Join(dir, Name(clk.Now()))
+	if _, err := os.Stat(dest); err == nil {
+		return dest, nil // taken this second already, e.g. by the server and `fibre-recorder backup` at once
+	}
 	if err := s.Snapshot(ctx, dest); err != nil {
 		return "", err
 	}
@@ -138,6 +141,9 @@ func Run(ctx context.Context, clk clock.Clock, s Snapshotter, dir string, keep f
 		if err != nil {
 			log.Error("backup: snapshot failed", "err", err)
 			wait = retryAfter
+			if path != "" { // the snapshot exists; only rotating failed
+				wait = Interval
+			}
 			continue
 		}
 		log.Info("backup: snapshot written", "file", filepath.Base(path))

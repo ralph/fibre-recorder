@@ -28,18 +28,33 @@ func WriteDefault(path string, d Config) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, fs.ErrExist) {
+	if _, err := os.Stat(path); err == nil {
 		return false, nil
 	}
+	// Write a temporary file and link it into place, so a failed write never
+	// leaves a half file behind and an existing file is never replaced.
+	f, err := os.CreateTemp(filepath.Dir(path), ".fibre-recorder-*.toml")
 	if err != nil {
 		return false, err
 	}
+	defer os.Remove(f.Name())
 	if _, err := f.WriteString(DefaultFile(d)); err != nil {
 		f.Close()
 		return false, err
 	}
-	return true, f.Close()
+	if err := f.Close(); err != nil {
+		return false, err
+	}
+	if err := os.Chmod(f.Name(), 0o600); err != nil {
+		return false, err
+	}
+	if err := os.Link(f.Name(), path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // DefaultPath is where the config file lives when --config is not given:

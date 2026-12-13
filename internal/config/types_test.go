@@ -23,7 +23,7 @@ func TestByteSizeUnmarshal(t *testing.T) {
 			t.Errorf("%q: got %d, %v; want %d", in, s, err, want)
 		}
 	}
-	for _, in := range []string{"2", "GB", "-1GB", "1.5GB", "2GiB"} {
+	for _, in := range []string{"2", "GB", "-1GB", "1.5GB", "2GiB", "10000000TB"} {
 		var s ByteSize
 		if err := s.UnmarshalText([]byte(in)); err == nil {
 			t.Errorf("%q: want error", in)

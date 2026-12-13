@@ -49,6 +49,12 @@ func LoadConfig(o Options) (config.Config, error) {
 // Serve runs the server until ctx ends, then shuts down gracefully. On the
 // first start it writes the commented default config file.
 func Serve(ctx context.Context, o Options) error {
+	// Catch SIGHUP from the start: its default action would end the process
+	// during a long migration.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
 	wrote, err := config.WriteDefault(o.ConfigPath, config.Defaults(o.GOOS, o.Home))
 	if err != nil {
 		return fmt.Errorf("writing default config: %w", err)
@@ -75,8 +81,13 @@ func Serve(ctx context.Context, o Options) error {
 	current.Store(&cfg)
 
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go backup.Run(ctx, clock.Real{}, st, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)
+	backupDone := make(chan struct{})
+	go func() {
+		defer close(backupDone)
+		backup.Run(ctx, clock.Real{}, st, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)
+	}()
+	// Runs before the deferred st.Close: no snapshot may outlive the database.
+	defer func() { cancel(); <-backupDone }()
 
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -99,9 +110,6 @@ func Serve(ctx context.Context, o Options) error {
 		o.Ready(ln.Addr().String())
 	}
 
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
 	for {
 		select {
 		case <-ctx.Done():
@@ -123,6 +131,10 @@ func Serve(ctx context.Context, o Options) error {
 // reload re-reads the config. Settings that need a restart are reported, and
 // the running server keeps their old values.
 func reload(o Options, current *atomic.Pointer[config.Config], log *slog.Logger) {
+	if _, err := os.Stat(o.ConfigPath); err != nil {
+		log.Error("config reload failed; keeping the current settings", "err", err)
+		return
+	}
 	next, err := LoadConfig(o)
 	if err != nil {
 		log.Error("config reload failed; keeping the current settings", "err", err)

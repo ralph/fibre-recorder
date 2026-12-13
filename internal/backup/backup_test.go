@@ -124,3 +124,54 @@ func waitForWaiter(t *testing.T, clk *clock.Fake) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// countingSnapshotter reports success without writing, so tests can make the
+// folder read-only and still reach Rotate.
+type countingSnapshotter struct{ calls chan string }
+
+func (c countingSnapshotter) Snapshot(_ context.Context, dest string) error {
+	c.calls <- filepath.Base(dest)
+	return nil
+}
+
+func TestRunWaitsADayWhenOnlyRotateFails(t *testing.T) {
+	dir := t.TempDir()
+	touch(t, dir, Name(t0.Add(-3*Interval)))
+	touch(t, dir, Name(t0.Add(-2*Interval)))
+	if err := os.Chmod(dir, 0o500); err != nil { // old snapshots can't be removed
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	clk := clock.NewFake(t0)
+	snap := countingSnapshotter{calls: make(chan string, 4)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		Run(ctx, clk, snap, dir, func() int { return 1 }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		close(done)
+	}()
+	<-snap.calls // the first snapshot "succeeds", rotating fails
+	waitForWaiter(t, clk)
+	clk.Advance(retryAfter)
+	if n := clk.Waiters(); n != 1 || len(snap.calls) != 0 {
+		t.Fatalf("an hour after a rotate failure: %d waiters, %d snapshots; want the daily wait, no new snapshot", n, len(snap.calls))
+	}
+	clk.Advance(Interval - retryAfter)
+	<-snap.calls
+	cancel()
+	<-done
+}
+
+func TestOnceSameSecondReturnsExisting(t *testing.T) {
+	dir := t.TempDir()
+	clk := clock.NewFake(t0)
+	snap := fileSnapshotter{made: make(chan string, 2)}
+	first, err := Once(context.Background(), clk, snap, dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Once(context.Background(), clk, snap, dir, 0)
+	if err != nil || second != first {
+		t.Fatalf("second snapshot in the same second: %q, %v; want %q, nil", second, err, first)
+	}
+}

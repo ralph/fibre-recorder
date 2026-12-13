@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -42,7 +43,7 @@ func (s *ByteSize) UnmarshalText(b []byte) error {
 	for _, u := range sizeUnits {
 		if num, ok := strings.CutSuffix(str, u.suffix); ok {
 			n, err := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
-			if err != nil || n < 0 {
+			if err != nil || n < 0 || ByteSize(n) > math.MaxInt64/u.mult {
 				break
 			}
 			*s = ByteSize(n) * u.mult
