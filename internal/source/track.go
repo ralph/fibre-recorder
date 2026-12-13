@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -60,12 +61,13 @@ type track struct {
 	fetch  Fetcher
 	clk    clock.Clock
 	header http.Header
+	dead   *int64 // in Live.dead
 	url    string // after redirects: the original may open a new session each time; secret
 
 	list    *hls.Playlist // the last one that had news
 	queue   []hls.Segment // from list, not downloaded yet
 	at      position      // the last one queued
-	empty   bool          // nothing was published yet: at is where begin goes on from
+	waiting bool          // for a segment to begin with; at is the last of the old connection
 	loaded  time.Time     // when the playlist was last asked for
 	changed bool          // whether that brought news
 	ended   bool
@@ -91,6 +93,7 @@ func (t *track) patience() time.Duration { return max(stallAfter, 3*t.target()) 
 // segments are skipped and counted.
 func (t *track) next(ctx context.Context) (piece, error) {
 	began := t.clk.Now()
+	failed, skip := int64(-1), false
 	for {
 		if len(t.queue) > 0 {
 			s := t.queue[0]
@@ -106,16 +109,21 @@ func (t *track) next(ctx context.Context) (piece, error) {
 					return piece{}, err
 				}
 				t.err = err
+				if failed < 0 {
+					failed = s.Sequence
+				}
+				// What the server doesn't have won't come back, nor what
+				// already ended the last connection: a reconnect would only
+				// start at it again.
+				skip = skip || s.Sequence == *t.dead || answered(err, http.StatusNotFound, http.StatusGone)
 			}
 			t.gap += s.Duration
 			t.jumped = t.jumped || s.Discontinuity
 		} else if t.ended {
 			return piece{}, io.EOF
 		}
-		// Segments that the server doesn't have won't come back: go on with
-		// the next, or a reconnect would only start at them again.
-		gone := len(t.queue) > 0 && answered(t.err, http.StatusNotFound, http.StatusGone)
-		if !gone && t.clk.Now().Sub(began) >= t.patience() {
+		if !(skip && len(t.queue) > 0) && t.clk.Now().Sub(began) >= t.patience() {
+			*t.dead = failed
 			return piece{}, cmp.Or(t.err, ErrStalled)
 		}
 		if len(t.queue) == 0 && !t.ended {
@@ -128,7 +136,7 @@ func (t *track) next(ctx context.Context) (piece, error) {
 
 // load downloads a segment and the init section it needs.
 func (t *track) load(ctx context.Context, s hls.Segment) (piece, error) {
-	if s.Encrypted {
+	if s.Encrypted || s.Map.Encrypted {
 		return piece{}, fmt.Errorf("%w: it is encrypted", ErrUnsupported)
 	}
 	for i := 1; ; i++ {
@@ -172,7 +180,7 @@ func (t *track) loadOnce(ctx context.Context, s hls.Segment) (piece, error) {
 }
 
 // checkSegment makes sure a segment is MPEG-TS, cut to whole packets, or
-// fMP4 with an init section.
+// complete fMP4 with an init section.
 func checkSegment(b []byte, hasInit bool) ([]byte, error) {
 	if at, ok := tsStart(b[:min(len(b), sniffLen)]); ok {
 		b = b[at:]
@@ -184,6 +192,9 @@ func checkSegment(b []byte, hasInit bool) ([]byte, error) {
 			if !hasInit {
 				return nil, fmt.Errorf("%w: fMP4 segments without an init section", ErrUnsupported)
 			}
+			if !complete(b) {
+				return nil, errors.New("a segment is cut short")
+			}
 			return b, nil
 		}
 		// Bare AAC, MP3 or AC-3, usually after an ID3 tag.
@@ -192,6 +203,35 @@ func checkSegment(b []byte, hasInit bool) ([]byte, error) {
 		}
 	}
 	return nil, errors.New("a segment is neither MPEG-TS nor fMP4")
+}
+
+// complete reports whether b is whole fMP4 boxes, with the media data after
+// each fragment's header.
+func complete(b []byte) bool {
+	pending := false
+	for len(b) > 0 {
+		if len(b) < 8 {
+			return false
+		}
+		size := uint64(binary.BigEndian.Uint32(b))
+		switch {
+		case size == 0: // to the end
+			size = uint64(len(b))
+		case size == 1 && len(b) >= 16:
+			size = binary.BigEndian.Uint64(b[8:])
+		}
+		if size < 8 || size > uint64(len(b)) {
+			return false
+		}
+		switch string(b[4:8]) {
+		case "moof":
+			pending = true
+		case "mdat":
+			pending = false
+		}
+		b = b[size:]
+	}
+	return !pending
 }
 
 // get downloads a resource, or a range of it.
@@ -282,7 +322,7 @@ func (t *track) reload(ctx context.Context) error {
 		t.ended = p.Media.Ended
 		return nil
 	}
-	if t.empty {
+	if t.waiting {
 		t.begin(p, t.at)
 		return nil
 	}
@@ -291,7 +331,7 @@ func (t *track) reload(ctx context.Context) error {
 		return nil
 	}
 	t.err = nil
-	if segs[0].Sequence > t.at.seq+1 { // missed some, or numbered anew
+	if segs[0].Sequence > t.at.seq+1 || !t.at.follows(segs, t.clk.Now(), t.patience()) { // missed some, or numbered anew
 		t.begin(p, t.at)
 	} else {
 		t.resume(p, t.at)
@@ -314,7 +354,7 @@ func refused(err error) bool {
 // take queues a playlist's segments from index i on.
 func (t *track) take(p *hls.Playlist, i int) {
 	segs := p.Media.Segments
-	t.list, t.queue, t.changed, t.ended, t.empty = p, segs[i:], true, p.Media.Ended, false
+	t.list, t.queue, t.changed, t.ended, t.waiting = p, segs[i:], true, p.Media.Ended, false
 	t.at = t.positionOf(segs[len(segs)-1])
 }
 
@@ -339,14 +379,15 @@ func (t *track) resume(p *hls.Playlist, last position) {
 // begin picks where to start in the first playlist of a connection: after
 // last, if this is the same stream, else close to the live edge.
 func (t *track) begin(p *hls.Playlist, last position) {
+	wait := func() { t.list, t.changed, t.ended, t.waiting, t.at = p, true, p.Media.Ended, true, last }
 	segs := p.Media.Segments
 	if len(segs) == 0 {
-		t.list, t.changed, t.ended, t.empty, t.at = p, true, p.Media.Ended, true, last
+		wait()
 		return
 	}
 	newest := segs[len(segs)-1]
 	switch {
-	case last.valid && last.follows(segs, t.clk.Now()):
+	case last.valid && last.follows(segs, t.clk.Now(), 2*time.Second):
 		t.resume(p, last)
 	case last.valid && !last.end.IsZero() && !segs[0].Time.IsZero() && newest.End().After(last.end.Add(-staleBy*newest.Duration)):
 		// Numbered anew, but the date-times tell where we were.
@@ -354,10 +395,12 @@ func (t *track) begin(p *hls.Playlist, last position) {
 		for i < len(segs) && segs[i].Time.Before(last.end.Add(-segs[i].Duration/2)) {
 			i++
 		}
-		t.take(p, i)
-		if i < len(segs) {
-			t.gap += max(0, segs[i].Time.Sub(last.end))
+		if i == len(segs) { // an old copy: it has yet to get there
+			wait()
+			return
 		}
+		t.take(p, i)
+		t.gap += max(0, segs[i].Time.Sub(last.end))
 		t.restarted = true
 	default:
 		i := max(0, len(segs)-liveStart)
@@ -369,16 +412,16 @@ func (t *track) begin(p *hls.Playlist, last position) {
 	}
 }
 
-// follows reports whether segs go on with the numbering of p.
-func (p position) follows(segs []hls.Segment, now time.Time) bool {
+// follows reports whether segs go on with the numbering of p. The date-times
+// of a segment may differ by tolerance: some packagers keep changing them.
+func (p position) follows(segs []hls.Segment, now time.Time, tolerance time.Duration) bool {
 	first, newest := segs[0], segs[len(segs)-1]
 	if p.seq < 0 || p.seq > newest.Sequence+staleBy {
 		return false
 	}
-	const sameTime = 2 * time.Second
 	if i := p.seq - first.Sequence; i >= 0 && i < int64(len(segs)) {
 		at := segs[i].Time
-		return p.start.IsZero() || at.IsZero() || at.Sub(p.start).Abs() < sameTime
+		return p.start.IsZero() || at.IsZero() || at.Sub(p.start).Abs() < tolerance
 	}
 	if p.seq < first.Sequence {
 		if p.end.IsZero() || first.Time.IsZero() {
@@ -387,7 +430,7 @@ func (p position) follows(segs []hls.Segment, now time.Time) bool {
 			most := 2*now.Sub(p.seen) + stallAfter
 			return first.Sequence-p.newest-1 <= int64(most/meanDuration(segs))
 		}
-		return first.Time.After(p.end.Add(-sameTime))
+		return first.Time.After(p.end.Add(-tolerance))
 	}
 	return true
 }

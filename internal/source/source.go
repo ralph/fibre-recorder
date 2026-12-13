@@ -60,7 +60,8 @@ type Chunk struct {
 	// section. Only Main chunks carry it. Everything after it, on both
 	// tracks, belongs to the new run.
 	Boundary bool
-	// Gap is how much media is known to be missing before this chunk.
+	// Gap is how much media is known to be missing before this chunk. On
+	// an Audio chunk only audio is missing: the picture, and the run, go on.
 	Gap time.Duration
 	// GapUnknown means that something may be missing and the stream doesn't
 	// tell how much: measure it on the wall clock.
@@ -133,12 +134,13 @@ type Live struct {
 	// What a new connection goes on from.
 	variant hls.Variant // zero: none picked yet
 	last    position    // of the last Main chunk
+	dead    [2]int64    // per track: the segment the last connection failed at, -1 for none
 }
 
 var _ Source = (*Live)(nil)
 
 // New returns a channel's stream. The first Next connects to it.
-func New(o Options) *Live { return &Live{o: o} }
+func New(o Options) *Live { return &Live{o: o, dead: [2]int64{-1, -1}} }
 
 // Info implements Source.
 func (l *Live) Info() Info { return l.info }
@@ -200,7 +202,7 @@ func (l *Live) connect(ctx context.Context) error {
 		}
 		return ErrNotMedia
 	}
-	l.info, l.conn = Info{}, &tsReader{l: l, body: b, r: r}
+	l.conn = &tsReader{l: l, body: b, r: r}
 	return nil
 }
 

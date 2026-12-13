@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"time"
 
 	"fibre-recorder/internal/mediatime"
 )
@@ -16,6 +17,9 @@ const (
 	sniffLen    = packet * (syncPackets + 1)
 	// maxChunk is the most a TS chunk holds, about 64 KiB of whole packets.
 	maxChunk = packet * 348
+	// maxJunk is how much may come, for stallAfter at most, before there
+	// are packets again: a relay may have gone over to an error page.
+	maxJunk = 1_000_000
 )
 
 // tsStart finds the first packet in b: the offset from which every packet
@@ -41,7 +45,9 @@ type tsReader struct {
 	body   *body
 	r      *bufio.Reader
 	synced bool
-	going  bool // a chunk has been handed over
+	junk   int       // dropped since synced was lost
+	lost   time.Time // when that was
+	going  bool      // a chunk has been handed over
 }
 
 func (t *tsReader) next(ctx context.Context) (Chunk, error) {
@@ -52,6 +58,7 @@ func (t *tsReader) next(ctx context.Context) (Chunk, error) {
 	c := Chunk{Data: data}
 	if !t.going {
 		c.Boundary, c.GapUnknown = true, t.l.last.valid
+		t.l.info = Info{}
 		t.going, t.l.last = true, position{valid: true, seq: -1}
 	}
 	return c, nil
@@ -70,7 +77,16 @@ func (t *tsReader) packets() ([]byte, error) {
 				at = packet // no packets here: look further on
 			}
 			t.r.Discard(at)
-			if t.synced = ok; !ok {
+			if t.synced = ok; ok {
+				t.junk = 0
+			} else {
+				now := t.l.o.Clock.Now()
+				if t.junk == 0 {
+					t.lost = now
+				}
+				if t.junk += at; t.junk > maxJunk || now.Sub(t.lost) >= stallAfter {
+					return nil, ErrNotMedia
+				}
 				continue
 			}
 		}

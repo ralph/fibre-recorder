@@ -93,6 +93,13 @@ func (p *Playlist) text() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d\n", (target+time.Second-1)/time.Second, p.First+int64(from))
+	removed := 0
+	for _, s := range p.Segments[:from] {
+		if s.Discontinuity {
+			removed++
+		}
+	}
+	fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", removed)
 	offset, initFrom := 0, -1
 	for i, s := range p.Segments[:p.published] {
 		initAt := offset

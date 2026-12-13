@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -23,7 +24,8 @@ type body struct {
 	io.ReadCloser
 	url     *url.URL // where it came from; secret
 	status  int
-	length  int // Content-Length, 0 when the server doesn't say
+	length  int   // Content-Length, 0 when the server doesn't say
+	from    int64 // where a 206 answer starts (Content-Range), -1 when the server doesn't say
 	clk     clock.Clock
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
@@ -45,7 +47,11 @@ func open(ctx context.Context, f Fetcher, clk clock.Clock, req egress.Request) (
 		return nil, err
 	}
 	length, _ := strconv.Atoi(resp.Header.Get("Content-Length")) // egress checked it against the limit
-	b := &body{ReadCloser: resp.Body, url: resp.URL, status: resp.Status, length: max(0, length), clk: clk, ctx: bctx, cancel: cancel}
+	from := int64(-1)
+	if _, err := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-", &from); err != nil {
+		from = -1
+	}
+	b := &body{ReadCloser: resp.Body, url: resp.URL, status: resp.Status, length: max(0, length), from: from, clk: clk, ctx: bctx, cancel: cancel}
 	go b.watch()
 	return b, nil
 }
@@ -91,6 +97,8 @@ func (b *body) part(r hls.Range) ([]byte, error) {
 		if _, err := io.CopyN(io.Discard, b, r.Offset); err != nil {
 			return nil, noEOF(err)
 		}
+	} else if b.from >= 0 && b.from != r.Offset {
+		return nil, errors.New("the server sent another range than asked for")
 	}
 	data := make([]byte, r.Length)
 	_, err := io.ReadFull(b, data)

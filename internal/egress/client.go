@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -383,6 +384,12 @@ func wrap(redacted string, err error) error {
 	// Go quotes a malformed Location header whole, and it may carry a token.
 	if strings.Contains(err.Error(), "failed to parse Location header") {
 		err = errors.New("the server sent a malformed redirect")
+	}
+	// It quotes other malformed headers too, in answers and in trailers.
+	var pe textproto.ProtocolError
+	var ne net.Error
+	if errors.As(err, &pe) || strings.Contains(err.Error(), "transport connection broken") && !errors.As(err, &ne) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		err = errors.New("the server sent a malformed answer")
 	}
 	return &Error{redacted, err}
 }

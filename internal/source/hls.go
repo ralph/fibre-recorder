@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/hls"
 )
 
@@ -26,8 +27,8 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 	}
 	// follow loads the media playlist at a URI of the master and stays with
 	// the URL that answers.
-	follow := func(uri string) (*track, *hls.Playlist, error) {
-		t := &track{fetch: l.o.Fetch, clk: l.o.Clock, header: header, url: p.URL(uri)}
+	follow := func(which Track, uri string) (*track, *hls.Playlist, error) {
+		t := &track{fetch: l.o.Fetch, clk: l.o.Clock, header: header, dead: &l.dead[which], url: p.URL(uri)}
 		if t.url == "" {
 			return nil, nil, errors.New("the HLS master playlist has no http or https URL for the stream")
 		}
@@ -46,7 +47,7 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 		if l.variant.URI != "" {
 			last.seq = -1 // numbered on its own
 		}
-		r.main = &track{fetch: l.o.Fetch, clk: l.o.Clock, header: header, url: base.String(), loaded: l.o.Clock.Now()}
+		r.main = &track{fetch: l.o.Fetch, clk: l.o.Clock, header: header, dead: &l.dead[Main], url: base.String(), loaded: l.o.Clock.Now()}
 		r.main.begin(p, last)
 	} else {
 		var ok bool
@@ -58,12 +59,12 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 		info.Height, info.Bandwidth = variant.Height, variant.Bandwidth
 		info.SeparateAudio, info.SkippedAudio = audio.URI != "", skipped
 		var media *hls.Playlist
-		if r.main, media, err = follow(variant.URI); err != nil {
+		if r.main, media, err = follow(Main, variant.URI); err != nil {
 			return err
 		}
 		r.main.begin(media, last)
 		if info.SeparateAudio {
-			if r.audio, media, err = follow(audio.URI); err != nil {
+			if r.audio, media, err = follow(Audio, audio.URI); err != nil {
 				return err
 			}
 			r.audio.begin(media, position{})
@@ -72,7 +73,8 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 	if last.valid && info.SeparateAudio != l.info.SeparateAudio {
 		r.main.restarted = true // other tracks than in the last run
 	}
-	l.info, l.variant, l.conn = info, variant, r
+	r.info, r.variant = info, variant
+	l.conn = r
 	return nil
 }
 
@@ -81,8 +83,10 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 // all are taller, the lowest picture. Audio-only variants count only when
 // there is nothing else.
 func pickVariant(vs []hls.Variant, maxHeight int) hls.Variant {
-	maxHeight = (maxHeight + 15) / 16 * 16 // H.264 codes 1080 lines as 1088, and some say so
-	rank := func(v hls.Variant) int {      // the lowest wins
+	if maxHeight == 1080 {
+		maxHeight = 1088 // how H.264 codes 1080 lines, and some say so
+	}
+	rank := func(v hls.Variant) int { // the lowest wins
 		switch {
 		case audioOnly(v):
 			return math.MaxInt
@@ -164,10 +168,12 @@ func pickAudio(rs []hls.Rendition, v hls.Variant) (best hls.Rendition, skipped i
 // hlsReader reads an HLS stream: one media playlist, or two with the audio
 // lined up next to the video.
 type hlsReader struct {
-	l     *Live
-	main  *track
-	audio *track  // nil: the audio is inside main
-	ready []Chunk // to hand over, in order
+	l       *Live
+	info    Info        // these two are l's from the first chunk on
+	variant hls.Variant // zero for a lone media playlist
+	main    *track
+	audio   *track  // nil: the audio is inside main
+	ready   []Chunk // to hand over, in order
 
 	// With separate audio:
 	lined bool   // the audio has been lined up on this connection
@@ -190,7 +196,7 @@ func (h *hlsReader) next(ctx context.Context) (Chunk, error) {
 		} else if h.ready, err = h.line(ctx, v, boundary); err != nil {
 			return Chunk{}, err
 		}
-		h.l.last = v.at
+		h.l.last, h.l.info, h.l.variant = v.at, h.info, h.variant
 	}
 	c := h.ready[0]
 	h.ready[0] = Chunk{} // don't keep its data while waiting for the next
@@ -210,11 +216,24 @@ const slack = 100 * time.Millisecond
 // discontinuity.
 const maxTail = 10
 
+// The most audio that may belong to one video segment. Without a limit,
+// timestamps that don't advance would fill the memory.
+const (
+	maxAudioSegments = 1000
+	maxAudio         = egress.MaxSegment
+)
+
 // line returns v and the audio that starts before v ends. At a run boundary
 // the old run's audio comes first, and the new run's audio starts with the
 // segment that covers the start of v, even if the old run had it already.
 func (h *hlsReader) line(ctx context.Context, v piece, boundary bool) ([]Chunk, error) {
 	var out []Chunk
+	count, size := 0, 0
+	tooMuch := func(a piece) bool {
+		count++
+		size += len(a.data)
+		return count > maxAudioSegments || size > maxAudio
+	}
 	switch {
 	case !h.lined:
 		if err := h.seek(ctx, v); err != nil {
@@ -235,7 +254,7 @@ func (h *hlsReader) line(ctx context.Context, v piece, boundary bool) ([]Chunk, 
 			if a.jumped {
 				break
 			}
-			if n == maxTail {
+			if n == maxTail || tooMuch(a) {
 				return nil, errRealign
 			}
 			out = append(out, a.chunk(Audio, false))
@@ -278,6 +297,9 @@ func (h *hlsReader) line(ctx context.Context, v piece, boundary bool) ([]Chunk, 
 		}
 		if d >= v.Duration-slack {
 			break
+		}
+		if tooMuch(a) {
+			return nil, errRealign
 		}
 		if h.sent == nil && d+a.Duration <= slack {
 			h.held = nil // ends before the run starts
@@ -348,10 +370,39 @@ func (h *hlsReader) seek(ctx context.Context, v piece) error {
 		t.take(t.list, i)
 		return nil
 	}
+	from, to := 0, len(segs) // where to look
+	if t.list.Media.Periods && h.main.list.Media.Periods {
+		// Timestamps compare only within a period.
+		for from < to && segs[from].Period < v.Period {
+			from++
+		}
+		for to > from && segs[to-1].Period > v.Period {
+			to--
+		}
+		if from == to {
+			t.take(t.list, from) // line sorts it out
+			return nil
+		}
+		i = max(i, from)
+		i = min(i, to-1)
+	}
+	missing := map[int]bool{}
 	// Only a download shows a segment's timestamp. Guess from the live
 	// edge, then step by the durations until the guess is right.
-	for range 6 {
+	for tries := 0; tries < 10; tries++ {
+		for i < to && (segs[i].Gap || missing[i]) {
+			missing[i] = true
+			i++
+		}
+		if i == to {
+			t.take(t.list, to)
+			return nil
+		}
 		p, err := t.load(ctx, segs[i])
+		if err != nil && !final(ctx, err) {
+			missing[i] = true
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -360,12 +411,15 @@ func (h *hlsReader) seek(ctx context.Context, v piece) error {
 			return err
 		}
 		next := i
-		for next > 0 && d < -slack {
+		for next > from && d < -slack {
 			next--
 			d += segs[next].Duration
 		}
-		for next+1 < len(segs) && d >= segs[next].Duration-slack {
+		for next+1 < to && d >= segs[next].Duration-slack {
 			d -= segs[next].Duration
+			next++
+		}
+		for next < i && (segs[next].Gap || missing[next]) {
 			next++
 		}
 		if next == i {

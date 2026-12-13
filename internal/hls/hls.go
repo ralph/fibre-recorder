@@ -71,6 +71,7 @@ type Rendition struct {
 type Media struct {
 	Target   time.Duration
 	Ended    bool // EXT-X-ENDLIST: no more segments will come
+	Periods  bool // EXT-X-DISCONTINUITY-SEQUENCE: Segment.Period means the same in all renditions
 	Segments []Segment
 }
 
@@ -82,6 +83,7 @@ type Segment struct {
 	Map           Map   // fMP4 init section; zero: none
 	Duration      time.Duration
 	Discontinuity bool
+	Period        int64     // counts the discontinuities of the stream
 	Time          time.Time // program date-time, carried on from the last tag; zero: unknown
 	Gap           bool      // EXT-X-GAP: announced as missing
 	Encrypted     bool
@@ -100,8 +102,9 @@ type Range struct{ Offset, Length int64 }
 
 // Map is an EXT-X-MAP: where the init section is.
 type Map struct {
-	URI   string
-	Range Range
+	URI       string
+	Range     Range
+	Encrypted bool
 }
 
 // IsPlaylist reports whether a body that starts with head is an HLS
@@ -129,6 +132,8 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 		variant *Variant // from EXT-X-STREAM-INF, waiting for its URI
 		next    Segment  // tags collected for the next segment
 		seq     int64
+		period  int64
+		method  string // of EXT-X-KEY
 		rng     string // EXT-X-BYTERANGE of the next segment
 		prev    Segment
 		pdt     time.Time // explicit date-time of the next segment
@@ -153,7 +158,10 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 			}
 			isMedia = true
 			s := next
-			s.URI, s.Sequence = line, seq
+			if s.Discontinuity {
+				period++
+			}
+			s.URI, s.Sequence, s.Period = line, seq, period
 			if rng != "" {
 				// Without an offset the range follows the previous one.
 				var after int64
@@ -207,6 +215,10 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 && n < math.MaxInt64/2 && len(media.Segments) == 0 {
 				seq = n
 			}
+		case "#EXT-X-DISCONTINUITY-SEQUENCE":
+			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 && n < math.MaxInt64/2 && len(media.Segments) == 0 {
+				period, media.Periods = n, true
+			}
 		case "#EXTINF":
 			d, _, _ := strings.Cut(value, ",")
 			next.Duration = parseSeconds(d)
@@ -219,10 +231,11 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 		case "#EXT-X-PROGRAM-DATE-TIME":
 			pdt = parseTime(value)
 		case "#EXT-X-KEY":
-			next.Encrypted = parseAttrs(value)["METHOD"] != "NONE"
+			method = parseAttrs(value)["METHOD"]
+			next.Encrypted = method != "NONE"
 		case "#EXT-X-MAP":
 			a := parseAttrs(value)
-			next.Map = Map{URI: a["URI"]}
+			next.Map = Map{URI: a["URI"], Encrypted: method == "AES-128"} // SAMPLE-AES leaves it clear
 			if r := a["BYTERANGE"]; r != "" {
 				var ok bool
 				if next.Map.Range, ok = parseRange(r, 0); !ok {

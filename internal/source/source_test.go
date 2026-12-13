@@ -193,6 +193,24 @@ func TestTSDrop(t *testing.T) {
 	})
 }
 
+// A relay that goes over to something else, fast or slowly, must end.
+func TestTSTurnsToJunk(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		data := append(streams.Packets(0, false, 'A'), bytes.Repeat([]byte("<html>"), 500_000)...)
+		s.Handle("/fast", &streams.Relay{Data: data, Chunk: 100_000, Interval: 100 * time.Millisecond})
+		s.Handle("/slow", &streams.Relay{Data: data, Chunk: 2000, Interval: time.Second})
+		for _, path := range []string{"/fast", "/slow"} {
+			began := time.Now()
+			wantScript(t, start(t, options(s, path)), "|A", ErrNotMedia)
+			if d := time.Since(began); d > stallAfter+5*time.Second || path == "/fast" && d > 3*time.Second {
+				t.Errorf("%s: after %v", path, d)
+			}
+		}
+	})
+}
+
 func TestSlowCallerIsNoStall(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -396,6 +414,69 @@ func TestHLSExpiredSession(t *testing.T) {
 	})
 }
 
+// A segment that fails again after a reconnect must not be tried for ever.
+func TestHLSFailingSegmentsAcrossReconnects(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		p := &streams.Playlist{Segments: segments("ABCDEFGHIJKLMNOP", 0, 2*time.Second, false)}
+		p.Publish(16)
+		s.AddHLS("ch1", p)
+		for i := 1; i < 15; i++ {
+			s.Fail(fmt.Sprintf("/ch1/%d.seg", i), slices.Repeat([]int{503}, 100)...)
+		}
+		l := start(t, options(s, "/ch1.m3u8"))
+		var se *egress.StatusError
+		if got, err := script(t, l); got != "|A" || !errors.As(err, &se) {
+			t.Errorf("%q, %v", got, err)
+		}
+		wantScript(t, l, "|(28s)P", io.EOF)
+	})
+}
+
+// The same numbers with other date-times are another stream, also while
+// connected.
+func TestHLSNumbersReused(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		p := &streams.Playlist{Segments: date(segments("ABCDEF", 0, 2*time.Second, false), streams.Start)}
+		p.Publish(3)
+		s.AddHLS("ch1", p)
+		l := start(t, options(s, "/ch1.m3u8"))
+		for range 3 {
+			if _, err := l.Next(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		date(p.Segments, streams.Start.Add(10*time.Minute))
+		p.Publish(3)
+		wantScript(t, l, "|(9m54s)ABCDEF", io.EOF)
+	})
+}
+
+// After a reconnect to a server that lags behind, nothing comes twice.
+func TestHLSReconnectToLaggingServer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		segs := date(segments("ABCDEF", 0, 2*time.Second, false), streams.Start)
+		p := &streams.Playlist{Segments: segs, Endless: true}
+		p.Publish(3)
+		s.AddHLS("ch1", p)
+		q := &streams.Playlist{Segments: segs, First: 1000, PerLoad: 1}
+		q.Publish(1)
+		s.AddHLS("ch2", q)
+		path := "/ch1.m3u8"
+		o := options(s, "")
+		o.Resolve = func(context.Context) (Target, error) { return Target{URL: s.URL(path)}, nil }
+		l := start(t, o)
+		wantScript(t, l, "|ABC", ErrStalled)
+		path = "/ch2.m3u8"
+		wantScript(t, l, "|DEF", io.EOF)
+	})
+}
+
 // Segments that are gone for good must not hold up the rest.
 func TestHLSManyDeadSegments(t *testing.T) {
 	t.Parallel()
@@ -500,7 +581,7 @@ func TestHLSInitSections(t *testing.T) {
 			init1, init2 := box("ftyp", "1"), box("ftyp", "2")
 			var segs []streams.Segment
 			for i, init := range [][]byte{init1, init1, init2, init2} {
-				segs = append(segs, streams.Segment{Data: box("moof", fmt.Sprint(i)), Init: init, Duration: 2 * time.Second})
+				segs = append(segs, streams.Segment{Data: slices.Concat(box("moof", fmt.Sprint(i)), box("mdat", "")), Init: init, Duration: 2 * time.Second})
 			}
 			p := &streams.Playlist{Segments: segs, ByteRange: byteRange}
 			p.Publish(4)
@@ -535,6 +616,34 @@ func TestRangeFromServerWithoutRanges(t *testing.T) {
 	})
 }
 
+func TestWrongRange(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		a := streams.Packets(0, false, 'A')
+		s.Handle("/all", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/*", len(a)-1)) // whatever was asked for
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(a)
+		}))
+		s.Handle("/ch1.m3u8", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-BYTERANGE:%d@0\n#EXTINF:1,\nall\n#EXT-X-BYTERANGE:%d\n#EXTINF:1,\nall\n#EXT-X-ENDLIST\n", len(a), len(a))
+		}))
+		wantScript(t, start(t, options(s, "/ch1.m3u8")), "|A", io.EOF)
+	})
+}
+
+func TestEncryptedInitSection(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		s.Handle("/ch1.m3u8", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXT-X-MAP:URI=\"i\"\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:1,\na.m4s\n")
+		}))
+		wantScript(t, start(t, options(s, "/ch1.m3u8")), "", ErrUnsupported)
+	})
+}
+
 func TestCheckSegment(t *testing.T) {
 	t.Parallel()
 	ts := streams.Packets(0, false, 'A')
@@ -546,7 +655,9 @@ func TestCheckSegment(t *testing.T) {
 	}{
 		"TS":               {ts, false, len(ts), nil},
 		"cut short":        {ts[:len(ts)-1], false, len(ts) - packet, nil},
-		"fMP4":             {box("moof", ""), true, 8, nil},
+		"fMP4":             {slices.Concat(box("moof", ""), box("mdat", "x")), true, 17, nil},
+		"fMP4, no media":   {box("moof", ""), true, 0, nil},
+		"fMP4, cut short":  {slices.Concat(box("moof", ""), box("mdat", "xy")[:9]), true, 0, nil},
 		"fMP4, no init":    {box("moof", ""), false, 0, ErrUnsupported},
 		"fMP4, own init":   {box("ftyp", ""), false, 0, ErrUnsupported},
 		"AAC with ID3":     {[]byte("ID3\x04\x00\x00\x00\x00\x00"), false, 0, ErrUnsupported},
@@ -581,6 +692,7 @@ func TestPickVariant(t *testing.T) {
 		{all, 0, "2160"},
 		{all, 720, "720"},
 		{[]hls.Variant{v("720", 3, 720, ""), v("1088", 6, 1088, "")}, 1080, "1088"},
+		{[]hls.Variant{v("720", 3, 720, ""), v("736", 6, 736, "")}, 721, "720"},
 		{all[3:], 720, "1080"}, // all too tall: the lowest
 		{all[:1], 1080, "audio"},
 		{[]hls.Variant{v("a", 1, 0, ""), v("b", 2, 0, "")}, 1080, "b"},
@@ -660,6 +772,33 @@ func TestVariantIsPinned(t *testing.T) {
 		if h := l.Info().Height; h != 720 {
 			t.Errorf("now %d", h)
 		}
+	})
+}
+
+// Until the new variant has delivered, the old one's numbers must not be
+// taken for its own.
+func TestVariantSwitchFails(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		p := &streams.Playlist{Segments: segments("ABC", 0, 2*time.Second, false), First: 3, Endless: true}
+		p.Publish(3)
+		s.AddHLS("sd", p)
+		q := &streams.Playlist{Segments: segments("TUVWXYZ", 0, 2*time.Second, false), First: 3}
+		q.Publish(7)
+		s.AddHLS("hd", q)
+		for i := 4; i < 7; i++ {
+			s.Fail(fmt.Sprintf("/hd/%d.seg", i), 503, 503, 503)
+		}
+		list := "sd"
+		s.Handle("/ch1.m3u8", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=%d\n%s.m3u8\n", list[0], list)
+		}))
+		l := start(t, options(s, "/ch1.m3u8"))
+		wantScript(t, l, "|ABC", ErrStalled)
+		list = "hd"
+		wantScript(t, l, "", io.EOF)
+		wantScript(t, l, "|(?)XYZ", io.EOF)
 	})
 }
 
@@ -750,6 +889,56 @@ func TestSeparateAudioLost(t *testing.T) {
 		if !strings.HasPrefix(got, "|AaBbCD") || !errors.Is(err, errRealign) {
 			t.Errorf("%q, %v", got, err)
 		}
+	})
+}
+
+// The audio's first segment is announced as missing, and stays so.
+func TestSeparateAudioStartsWithAGap(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for _, announced := range []bool{true, false} {
+			s := streams.NewServer(t)
+			v := &streams.Playlist{Segments: segments("ABC", 0, 2*time.Second, false)}
+			a := &streams.Playlist{Segments: segments("abc", 0, 2*time.Second, true)}
+			a.Segments[0].Gap = announced
+			v.Publish(3)
+			a.Publish(3)
+			master(s, v, a)
+			s.Fail("/audio/0.seg", slices.Repeat([]int{404}, 100)...)
+			wantScript(t, start(t, options(s, "/ch1.m3u8")), "|ABbCc", io.EOF)
+		}
+	})
+}
+
+// The timestamps of two periods overlap: only the discontinuity sequence
+// tells which audio belongs to the video.
+func TestSeparateAudioFromAnotherPeriod(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		v := &streams.Playlist{Segments: segments("ABC|DEF", 0, 2*time.Second, false), Window: 1, PerLoad: 1}
+		a := &streams.Playlist{Segments: segments("abc|def", 1000*time.Second, 2*time.Second, true), PerLoad: 1}
+		v.Publish(4)
+		a.Publish(5)
+		master(s, v, a)
+		wantScript(t, start(t, options(s, "/ch1.m3u8")), "|DdEeFf", io.EOF)
+	})
+}
+
+// Audio whose time stands still must not be collected for ever.
+func TestSeparateAudioStandsStill(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		v := &streams.Playlist{Segments: segments("ABC", 0, 2*time.Second, false)}
+		a := &streams.Playlist{PerLoad: 2 * maxAudioSegments}
+		for range 2 * maxAudioSegments {
+			a.Segments = append(a.Segments, streams.Segment{Data: streams.Packets(0, true, 'a'), Duration: 200 * time.Millisecond})
+		}
+		v.Publish(3)
+		a.Publish(1)
+		master(s, v, a)
+		wantScript(t, start(t, options(s, "/ch1.m3u8")), "", errRealign)
 	})
 }
 
