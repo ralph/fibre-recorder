@@ -27,7 +27,7 @@ func TestJoin(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			dir := filepath.Join(t.TempDir(), "Das Erste - 'Wer weiß?' 100%d")
+			dir := filepath.Join(t.TempDir(), "Kanal 1 - 'Wer weiß?' 100%d")
 			for _, d := range []string{"work", "001", "002"} {
 				if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 					t.Fatal(err)
@@ -54,8 +54,16 @@ func TestJoin(t *testing.T) {
 			// The init section is enough to know the tracks, and to decode
 			// any fragment.
 			got := probe(t, tools, MP4, data[:l.Init])
-			if !slices.EqualFunc(got, tracks, func(s Stream, t Track) bool { return s.Type == t.Type && s.Codec == t.Output().Codec }) {
+			if !slices.EqualFunc(got, tracks, func(s Stream, t Track) bool {
+				return s.Type == t.Type && s.Codec == t.Output().Codec && s.Language == t.Language
+			}) {
 				t.Errorf("tracks %+v", got)
+			}
+			if tags := streams.FFprobe(t, data, "-show_entries", "stream=codec_tag_string", "-of", "default=nw=1:nk=1"); m.Video == "libx265" && !strings.HasPrefix(tags, "hvc1") {
+				t.Errorf("Apple's players don't play HEVC with the tags %q", tags)
+			}
+			if a := tracks[len(tracks)-1]; a.Type == "audio" && a.Language != "deu" {
+				t.Errorf("recorded the language %q", a.Language)
 			}
 			samples := int64(0)
 			for _, r := range runs {

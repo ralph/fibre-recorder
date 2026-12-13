@@ -404,7 +404,7 @@ func TestRecovers(t *testing.T) {
 		leave(".finalize/recording.mp4", ".finalize/run1.m3u8")
 		check("while joining", 1)
 		os.Remove(filepath.Join(dir, IndexFile))
-		leave("part1.mp4", "part2.mp4")
+		leave("part1.mp4", "part2.mp4", ".recording.json.123.tmp")
 		check("before the index", 2)
 		os.Remove(filepath.Join(dir, ThumbnailFile))
 		leave(".thumbnail.jpg")
@@ -429,6 +429,17 @@ func TestThumbnail(t *testing.T) {
 			t.Errorf("files: %s", got)
 		}
 	})
+}
+
+// The picture comes from the parts that have one.
+func TestThumbnailWithoutVideoLater(t *testing.T) {
+	t.Parallel()
+	tools := tools(t)
+	dir := record(t, streams.Media{Length: 4 * time.Second}, streams.Media{Length: 60 * time.Second, Video: "none"})
+	finalize(t, finalizer(t, tools), dir)
+	if got := files(t, dir); got != "index.m3u8 part1.mp4 part2.mp4 recording.json runs thumbnail.jpg" {
+		t.Errorf("files: %s", got)
+	}
 }
 
 // What's on the disk isn't what the manifest says.
@@ -482,6 +493,19 @@ func TestOneAtATime(t *testing.T) {
 	})
 }
 
+// When we shut down, nobody waits until a whole recording is checked.
+func TestStopsWhileChecking(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	r := ctxReader{ctx, strings.NewReader("media")}
+	if n, err := r.ReadAt(make([]byte, 5), 0); n != 5 || err != nil {
+		t.Error(n, err)
+	}
+	cancel()
+	if _, err := r.ReadAt(make([]byte, 5), 0); !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+}
+
 func TestNothingToFinalize(t *testing.T) {
 	dir := t.TempDir()
 	if err := RemoveRuns(dir); err == nil {
@@ -503,7 +527,7 @@ func TestFolder(t *testing.T) {
 	at := time.Date(2026, 12, 13, 20, 15, 0, 0, time.FixedZone("", 3600))
 	const id = "0193c1a2-7b3c-7def-8123-456789abcdef"
 	for _, c := range []struct{ channel, title, want string }{
-		{"Kanal 1", "Tatort", "Kanal 1 - Tatort"},
+		{"Kanal 1", "Krimi", "Kanal 1 - Krimi"},
 		{"A/V: \"x\" <y>|*?\\", "..Was?\n\u202eNun ", "A-V- -x- -y----- - Was- Nun"},
 		{"", " . ", ""},
 		{strings.Repeat("ä", 50), strings.Repeat("日本", 50), strings.Repeat("ä", 20) + " - " + strings.Repeat("日本", 11)},

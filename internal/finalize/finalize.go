@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -208,7 +209,8 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 	return info, fsutil.ReplaceDurably(filepath.Join(job.Dir, IndexFile), index(info.Parts, layouts), fileMode)
 }
 
-var partName = regexp.MustCompile(`^(recording|part[0-9]+)\.mp4$`)
+// restName is a part, or a temporary file of fsutil.
+var restName = regexp.MustCompile(`^(recording|part[0-9]+)\.mp4$|^\..+\.tmp$`)
 
 // removeRest deletes the files of a try that didn't get to the index. The
 // runs are still there, and the files would take up the space for new ones.
@@ -221,7 +223,7 @@ func removeRest(dir, work string) error {
 		return err
 	}
 	for _, e := range entries {
-		if partName.MatchString(e.Name()) {
+		if restName.MatchString(e.Name()) {
 			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
 				return err
 			}
@@ -269,7 +271,7 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 		}
 		run := ffmpeg.Run{Dir: dir}
 		for _, s := range r.Segments {
-			n, err := count(filepath.Join(r.Dir, s.Name), s.Bytes)
+			n, err := count(ctx, filepath.Join(r.Dir, s.Name), s.Bytes)
 			if err != nil {
 				return part, layout, fmt.Errorf("%s in run %d: %w", s.Name, r.Number, err)
 			}
@@ -296,7 +298,7 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 	if err != nil {
 		return part, layout, err
 	}
-	if layout, err = mp4.Read(file, fi.Size()); err != nil {
+	if layout, err = mp4.Read(ctxReader{ctx, file}, fi.Size()); err != nil {
 		return part, layout, err
 	}
 	init := make([]byte, layout.Init)
@@ -323,7 +325,7 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 }
 
 // count returns how many samples a segment has.
-func count(path string, size int64) (int64, error) {
+func count(ctx context.Context, path string, size int64) (int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
@@ -336,7 +338,20 @@ func count(path string, size int64) (int64, error) {
 	if fi.Size() != size {
 		return 0, fmt.Errorf("it has %d bytes instead of %d", fi.Size(), size)
 	}
-	return mp4.Samples(f, size)
+	return mp4.Samples(ctxReader{ctx, f}, size)
+}
+
+// ctxReader stops reading once ctx ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.ReaderAt
+}
+
+func (c ctxReader) ReadAt(b []byte, at int64) (int, error) {
+	if c.ctx.Err() != nil {
+		return 0, context.Cause(c.ctx)
+	}
+	return c.r.ReadAt(b, at)
 }
 
 func hasVideo(tracks []recorder.Track) bool {
@@ -344,7 +359,7 @@ func hasVideo(tracks []recorder.Track) bool {
 }
 
 // Thumbnail makes the picture of a finalized recording, from a tenth into
-// it: by then the end of what was on before is over. If there is one
+// its video: by then the end of what was on before is over. If there is one
 // already, or no video, it does nothing.
 func (f *Finalizer) Thumbnail(ctx context.Context, dir string) error {
 	path := filepath.Join(dir, ThumbnailFile)
@@ -358,13 +373,11 @@ func (f *Finalizer) Thumbnail(ctx context.Context, dir string) error {
 	if !ok {
 		return errors.New("the recording isn't finalized")
 	}
+	info.Parts = slices.DeleteFunc(info.Parts, func(p Part) bool { return !hasVideo(p.Tracks) })
 	at := info.Duration() / 10
 	for _, p := range info.Parts {
 		if at > p.duration() {
 			at -= p.duration()
-			continue
-		}
-		if !hasVideo(p.Tracks) {
 			continue
 		}
 		tmp := filepath.Join(dir, "."+ThumbnailFile)
