@@ -46,5 +46,16 @@ func write(path string, data []byte, mode os.FileMode, sync bool, place func(fro
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return place(f.Name(), path)
+	if err := place(f.Name(), path); err != nil {
+		return err
+	}
+	if sync {
+		// The new name has to get to the disk, too. Not every file system
+		// can do that for a folder, and the file is there either way.
+		if d, err := os.Open(filepath.Dir(path)); err == nil {
+			d.Sync()
+			d.Close()
+		}
+	}
+	return nil
 }

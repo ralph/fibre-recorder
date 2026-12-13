@@ -298,6 +298,22 @@ func TestHLSFollows(t *testing.T) {
 	})
 }
 
+func TestHLSBehindTheLiveEdge(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		p := &streams.Playlist{Segments: segments("ABCDEFG", 0, 2*time.Second, false)}
+		p.Publish(5)
+		s.AddHLS("ch1", p)
+		l := start(t, options(s, "/ch1.m3u8"))
+		for i, want := range []time.Duration{4, 2, 0} {
+			if c, err := l.Next(t.Context()); err != nil || c.Behind != want*time.Second {
+				t.Errorf("segment %d: %v behind, %v", i, c.Behind, err)
+			}
+		}
+	})
+}
+
 func TestHLSFinishedStreamIsReadFromTheStart(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

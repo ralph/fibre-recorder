@@ -67,10 +67,12 @@ func (s *fakeSource) Close() error      { s.closed++; return nil }
 type fakeRunner struct {
 	mu       sync.Mutex
 	started  []*fakeProcess
+	inputs   []int         // of each
 	slow     time.Duration // to finish
 	startErr error
 	listErrs int
 	atEnd    bool // segments are only listed once it has ended
+	jam      int  // the write that gets stuck, from 1, in the first process
 }
 
 func (f *fakeRunner) Probe(_ ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error) {
@@ -81,14 +83,17 @@ func (f *fakeRunner) Probe(_ ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, e
 	return []ffmpeg.Stream{s}, nil
 }
 
-func (f *fakeRunner) Start(dir string, _ []ffmpeg.Format, _ []ffmpeg.Track) (ffmpeg.Process, error) {
+func (f *fakeRunner) Start(dir string, inputs []ffmpeg.Format, _ []ffmpeg.Track) (ffmpeg.Process, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.startErr != nil {
 		return nil, f.startErr
 	}
 	p := &fakeProcess{dir: dir, slow: f.slow, listErrs: f.listErrs, atEnd: f.atEnd, done: make(chan struct{})}
-	f.started = append(f.started, p)
+	if len(f.started) == 0 {
+		p.jam = f.jam
+	}
+	f.started, f.inputs = append(f.started, p), append(f.inputs, len(inputs))
 	return p, nil
 }
 
@@ -103,6 +108,7 @@ type fakeProcess struct {
 	segments []ffmpeg.Segment
 	seen     int
 	atEnd    bool
+	jam      int
 	listErrs int // how often the list can't be read once it's done
 }
 
@@ -113,6 +119,10 @@ func (p *fakeProcess) Write(_ int, data []byte) error {
 	case <-p.done:
 		return p.err
 	default:
+	}
+	if p.jam--; p.jam == 0 {
+		time.Sleep(10 * time.Second)
+		return ffmpeg.ErrSlow
 	}
 	text := string(data)
 	if init, rest, ok := strings.Cut(text, ";"); ok {

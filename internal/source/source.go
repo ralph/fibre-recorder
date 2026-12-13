@@ -71,6 +71,9 @@ type Chunk struct {
 	Time time.Time
 	// Duration is the segment's length, zero for MPEG-TS.
 	Duration time.Duration
+	// Behind is how much media the server already had after this chunk, as
+	// far as it's known: a stream starts a few segments behind its live edge.
+	Behind time.Duration
 }
 
 // Source is a live stream. It isn't safe for concurrent use.
@@ -110,7 +113,8 @@ type Options struct {
 	Clock clock.Clock
 	// Resolve returns the channel's current stream. It's called for every
 	// connection, since stream URLs expire. failed means that the last
-	// connection delivered nothing, so the URL may be out of date.
+	// connection delivered nothing, so the URL may be out of date. Errors
+	// end up in logs and events: they mustn't contain the URL.
 	Resolve func(ctx context.Context, failed bool) (Target, error)
 	// MaxHeight limits the HLS variant that's picked; 0 means no limit.
 	MaxHeight int

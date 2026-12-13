@@ -20,6 +20,8 @@ const (
 	giveUp      = 10 * time.Second
 	// settleTime lets the first frames of an MPEG-TS stream come in whole.
 	settleTime = time.Second
+	// maxSample is how much media is collected: no use waiting for more.
+	maxSample = 64 << 20
 	// maxTries is how often we look for what a process left behind.
 	maxTries = 5
 )
@@ -28,6 +30,7 @@ const (
 type input struct {
 	format ffmpeg.Format // "": nothing has come yet
 	sample [][]byte      // held back until ffmpeg runs
+	size   int           // of sample
 }
 
 // lead is what is known about the time before a run.
@@ -50,6 +53,7 @@ type run struct {
 	proc     ffmpeg.Process // nil: still collecting, or from before a restart
 	tracks   []ffmpeg.Track
 	skipped  []ffmpeg.Skipped
+	steady   bool // it went on for a while before it broke
 	finished bool // proc is gone, and all it wrote is known
 	tries    int  // to find that out
 }
@@ -69,7 +73,7 @@ func (r *run) add(track source.Track, init, data []byte) error {
 			in.format, in.sample = ffmpeg.MP4, [][]byte{init}
 		}
 	}
-	in.sample = append(in.sample, data)
+	in.sample, in.size = append(in.sample, data), in.size+len(data)
 	return nil
 }
 
@@ -78,7 +82,7 @@ func (r *run) add(track source.Track, init, data []byte) error {
 func (r *run) ready(now time.Time, split *mpegts.Splitter) bool {
 	waited := now.Sub(r.since)
 	switch {
-	case waited >= giveUp:
+	case waited >= giveUp, r.inputs[source.Main].size+r.inputs[source.Audio].size >= maxSample:
 		return true
 	case r.info.SeparateAudio && r.inputs[source.Audio].format == "":
 		return false
@@ -148,7 +152,11 @@ func (r *run) settle(split *mpegts.Splitter) {
 	split.Settle(copied, ignored)
 }
 
-// update looks for new segments and reports whether there are any.
+// deaf reports whether the run had to start without the separate audio.
+func (r *run) deaf() bool { return r.proc != nil && r.inputs[source.Audio].format == "" }
+
+// update looks for new segments and reports whether there are any. They
+// count once the manifest on the disk has them.
 func (r *run) update(runner Runner) (changed bool, err error) {
 	gone := false
 	select {
@@ -157,14 +165,25 @@ func (r *run) update(runner Runner) (changed bool, err error) {
 	default:
 	}
 	segments, err := r.proc.Segments()
-	for _, s := range segments[len(r.Segments):] {
+	known := len(r.Segments)
+	for _, s := range segments[known:] {
 		fi, err2 := os.Stat(filepath.Join(r.Dir, s.Name))
 		if err2 != nil {
 			err = errors.Join(err, err2)
 			break
 		}
 		r.Segments = append(r.Segments, Segment{s.Name, s.Duration.Seconds(), fi.Size()})
-		changed = true
+	}
+	var unclear error // which loses nothing
+	if len(r.Segments) > 0 && r.Tracks == nil {
+		r.Tracks, unclear = r.describe(runner)
+	}
+	if len(r.Segments) > known {
+		if err2 := r.save(); err2 != nil {
+			r.Segments = r.Segments[:known]
+			err = errors.Join(err, fmt.Errorf("the manifest can't be written: %w", err2))
+		}
+		changed = len(r.Segments) > known
 	}
 	if gone {
 		r.tries++
@@ -177,12 +196,7 @@ func (r *run) update(runner Runner) (changed bool, err error) {
 			err = tidy(r.Dir, r.Segments)
 		}
 	}
-	if len(r.Segments) > 0 && r.Tracks == nil {
-		var err2 error
-		r.Tracks, err2 = r.describe(runner)
-		err = errors.Join(err, err2)
-	}
-	return changed, err
+	return changed, errors.Join(err, unclear)
 }
 
 // describe reads the format of the run's tracks from its init section. If
