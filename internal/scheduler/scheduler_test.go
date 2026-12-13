@@ -12,6 +12,7 @@ import (
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/recorder"
+	"fibre-recorder/internal/store"
 )
 
 func TestProgramme(t *testing.T) {
@@ -538,7 +539,7 @@ func TestLockedDatabase(t *testing.T) {
 // A guide that can't be read doesn't keep anything from being recorded.
 func TestUnreadableGuide(t *testing.T) {
 	onBench(t, func(b *bench) {
-		b.guide("one 01:00 02:00 Film", "two 01:00 02:00 Show")
+		b.guide("one 01:00 02:00 Film", "two 01:00 02:00 Show", "one 03:00 04:00 Late")
 		film, show := b.book("One 01:00 Film"), b.book("Two 01:00 Show")
 		b.stop()
 		if _, err := b.st.DB().ExecContext(b.Context(), `UPDATE programmes SET end = 'soon' WHERE title = 'Film'`); err != nil {
@@ -548,8 +549,20 @@ func TestUnreadableGuide(t *testing.T) {
 		b.goTo("01:10")
 		b.expect(film, "recording", "scheduled started")
 		b.expect(show, "recording", "scheduled started")
-		b.guide("one 01:00 02:30 Film", "two 01:00 02:00 Show")
+		// It's looked at again until that works, not only once it changes.
+		late := b.create(Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("03:00"), "Late"}})
+		end := func(s string) {
+			b.Helper()
+			if _, err := b.st.DB().ExecContext(b.Context(), `UPDATE programmes SET end = ? WHERE title = 'Late'`, s); err != nil {
+				b.Fatal(err)
+			}
+		}
+		end("soon")
+		b.stop()
+		b.start()
 		b.goTo("01:11")
-		b.expect(film, "recording", "scheduled started moved_by_guide")
+		end(store.Time(b.at("04:30")))
+		b.goTo("01:12")
+		b.expect(late, "scheduled", "scheduled moved_by_guide")
 	})
 }

@@ -108,6 +108,16 @@ func TestIdempotency(t *testing.T) {
 		if _, _, err := b.s.Create(b.Context(), req, strings.Repeat("a", MaxKey+1)); !errors.Is(err, ErrInvalid) {
 			b.Error(err)
 		}
+		// The same moment in another time zone is the same.
+		at := Request{ChannelID: b.channels["Two"], Start: b.at("10:00"), End: b.at("11:00")}
+		if _, _, err := b.s.Create(b.Context(), at, "z"); err != nil {
+			b.Fatal(err)
+		}
+		zone := time.FixedZone("", 3600)
+		at.Start, at.End = at.Start.In(zone), at.End.In(zone)
+		if _, created, err := b.s.Create(b.Context(), at, "z"); err != nil || created {
+			b.Error(created, err)
+		}
 		// A booking that was refused can be sent again.
 		b.cfg.Recording.MaxConcurrent = 1
 		var conflict *ConflictError
