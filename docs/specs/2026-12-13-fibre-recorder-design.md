@@ -182,7 +182,7 @@ Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `
 
 ### 7.2 Discovery
 
-Bonjour service `_fibre-recorder._tcp`, TXT `v=1`, `id=<server id>`, `name=<name>`. No secrets. In Docker with bridge networking multicast usually doesn't reach the LAN; the docs cover `network_mode: host` and the manual address.
+Bonjour service `_fibre-recorder._tcp`, TXT `v=1`, `id=<server id>`, `name=<name>`, and `tls=1` if the server has its own certificate. No secrets. The instance is named `<name> [<last 8 of the id>]` and thereby unique; clients show `name`. IPv4 only, with `exposure = "lan"` only, and not if the server listens on loopback only (decision 31). Announced by the recorder itself, next to the system's own service on port 5353; if that's impossible, the recorder runs without. In Docker with bridge networking multicast usually doesn't reach the LAN; the docs cover `network_mode: host` and the manual address.
 
 ## 8. Security
 
