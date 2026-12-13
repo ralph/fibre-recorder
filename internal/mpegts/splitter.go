@@ -10,7 +10,9 @@ import (
 type Part struct {
 	Data []byte
 	// Changed means that the format isn't the one of the part before. Data
-	// then starts with the programme's tables, so it can be read on its own.
+	// then starts with the programme's tables and a keyframe, so it can be
+	// read on its own. The first part that can be is Changed too: what
+	// comes before it is the rest of a picture group whose start we missed.
 	Changed bool
 }
 
@@ -30,7 +32,9 @@ type Splitter struct {
 	pat, pmt section
 	tables   [2][]byte // packets of the last PAT and PMT
 	entries  []entry
+	pids     []int
 	streams  map[int]*stream
+	started  bool // a part has
 	settled  bool
 	pending  bool // the format has changed, and the next keyframe starts a new part
 
@@ -109,7 +113,7 @@ func (s *Splitter) newPart() {
 		st.shown = st.kind.video() && st.shown // the keyframe belongs to the new part
 		st.fresh = false
 	}
-	s.changed, s.pending, s.settled = true, false, false
+	s.changed, s.started, s.pending, s.settled = true, true, false, false
 }
 
 // Ready reports whether every stream of the programme has shown its format
@@ -137,6 +141,9 @@ func (s *Splitter) VideoReady() bool {
 func (s *Splitter) hasVideo() bool {
 	return slices.ContainsFunc(s.entries, func(e entry) bool { return e.kind.video() })
 }
+
+// Programme lists the PIDs of the programme's streams, of any kind.
+func (s *Splitter) Programme() []int { return s.pids }
 
 // Settle means that a run starts with the streams that have shown up by now:
 // another one that does is a change.
@@ -169,8 +176,8 @@ func (s *Splitter) packet(p Packet) verdict {
 	case pid == s.pmtPID:
 		cut := false
 		if t, ok := s.pmt.add(p); ok {
-			if entries, ok := parsePMT(t); ok {
-				s.tables[1] = s.pmt.packets
+			if entries, pids, ok := parsePMT(t); ok {
+				s.tables[1], s.pids = s.pmt.packets, pids
 				cut = s.programme(entries)
 			}
 		}
@@ -270,7 +277,7 @@ func (s *Splitter) audio(st *stream, es []byte) bool {
 func (s *Splitter) set(st *stream, config string) bool {
 	old := st.config
 	st.config, st.shown = config, true
-	return old != config && (old != "" || s.settled)
+	return old != config && (old != "" || s.settled || !s.started)
 }
 
 // videoConfig finds what a decoder has to know in the start of an access

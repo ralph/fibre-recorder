@@ -13,7 +13,8 @@ import (
 	"fibre-recorder/internal/testutil/streams"
 )
 
-// split pushes data in pieces of n packets and puts the parts together.
+// split pushes data in pieces of n packets and puts the parts together,
+// without what comes before the first one that starts cleanly.
 func split(s *Splitter, data []byte, n int) [][]byte {
 	out := [][]byte{nil}
 	for piece := range slices.Chunk(data, n*PacketSize) {
@@ -25,7 +26,7 @@ func split(s *Splitter, data []byte, n int) [][]byte {
 		}
 	}
 	out[len(out)-1] = append(out[len(out)-1], s.Rest()...)
-	return out
+	return out[1:]
 }
 
 func frames(t *testing.T, ts []byte) int {
@@ -74,7 +75,7 @@ func TestSplitOnFormatChange(t *testing.T) {
 					t.Error("not ready at the end")
 				}
 				if c.parts == 1 {
-					if !bytes.Equal(parts[0], data) {
+					if !bytes.HasSuffix(data, parts[0][2*PacketSize:]) || frames(t, parts[0]) != 100 {
 						t.Error("changed the data")
 					}
 					continue
@@ -112,8 +113,22 @@ func TestLateTrack(t *testing.T) {
 		t.Fatalf("%d parts, ready %v, video %v", len(got), s.Ready(), s.VideoReady())
 	}
 	s.Settle()
-	if got := split(&s, ts, 10); len(got) != 2 {
-		t.Errorf("%d parts after the audio came", len(got))
+	if got := split(&s, ts, 10); len(got) != 1 {
+		t.Errorf("%d new parts after the audio came", len(got))
+	}
+}
+
+// Whoever joins a running stream lands in the middle of a picture group.
+func TestStartsAtKeyframe(t *testing.T) {
+	ts := streams.Media{Length: 3 * time.Second}.TS(t)
+	var s Splitter
+	parts := split(&s, ts[200*PacketSize:], 7)
+	if len(parts) != 1 || frames(t, parts[0]) != 50 || !slices.Equal(s.Programme(), []int{0x100, 0x101}) {
+		t.Errorf("%d parts, programme %v", len(parts), s.Programme())
+	}
+	s = Splitter{}
+	if parts = split(&s, streams.Media{Video: "none", Length: time.Second}.TS(t), 7); len(parts) != 1 || !s.Ready() || s.VideoReady() {
+		t.Errorf("radio: %d parts", len(parts))
 	}
 }
 

@@ -139,30 +139,31 @@ type entry struct {
 	kind kind
 }
 
-// parsePMT lists the audio and video streams of a programme.
-func parsePMT(s []byte) ([]entry, bool) {
+// parsePMT lists the audio and video streams of a programme, and the PIDs of
+// all of them.
+func parsePMT(s []byte) (out []entry, pids []int, ok bool) {
 	if s[0] != 2 || len(s) < 16 {
-		return nil, false
+		return nil, nil, false
 	}
 	body := s[12 : len(s)-4]
 	skip := int(s[10]&0x0f)<<8 | int(s[11])
 	if skip > len(body) {
-		return nil, false
+		return nil, nil, false
 	}
-	var out []entry
 	for body = body[skip:]; len(body) >= 5; {
 		n := int(body[3]&0x0f)<<8 | int(body[4])
 		if 5+n > len(body) {
-			return nil, false
+			return nil, nil, false
 		}
 		e := entry{int(body[1]&0x1f)<<8 | int(body[2]), streamKind(body[0], body[5:5+n])}
+		pids = append(pids, e.pid)
 		if e.kind != other {
 			out = append(out, e)
 		}
 		body = body[5+n:]
 	}
 	slices.SortFunc(out, func(a, b entry) int { return a.pid - b.pid })
-	return out, true
+	return out, pids, true
 }
 
 func streamKind(streamType byte, descriptors []byte) kind {
