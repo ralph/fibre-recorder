@@ -1,11 +1,13 @@
 package recorder
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"fibre-recorder/internal/ffmpeg"
@@ -25,9 +27,6 @@ const (
 	// A stream with its own clock lags behind ours. Its end is waited for
 	// this long, and a clock further off than that isn't believed.
 	maxLag = 2 * time.Minute
-	// refreshEvery limits how often an unreachable stream makes us load the
-	// playlist again.
-	refreshEvery = 15 * time.Minute
 	// minGap is the shortest gap worth an event.
 	minGap = time.Second
 )
@@ -42,17 +41,13 @@ type loop struct {
 
 	runs []*run // in order, with those from before a restart
 	cur  *run   // what media goes to; in runs once ffmpeg runs
-	next int    // number of the next run
+	next int    // number of the next run; each is used once
+	lead lead   // to the next run
 
 	feed     *feed
-	split    *mpegts.Splitter
+	split    *mpegts.Splitter // of the connection; nil for fMP4
 	retry    <-chan time.Time
 	failures int
-	idle     bool      // the connection hasn't delivered anything yet
-	refresh  time.Time // the last time
-	again    error     // why the stream is opened again; nil: it isn't
-	gap      time.Duration
-	unknown  bool // gap isn't known
 
 	dated   bool // the stream has a clock we believe
 	judged  bool // we know whether it has
@@ -60,8 +55,9 @@ type loop struct {
 
 	started  bool
 	told     map[string]bool // events that are sent once
-	lastErr  error
-	fatal    error
+	lastErr  error           // the last thing that went wrong,
+	reason   Reason          // and what that means for a recording without media
+	fatal    bool            // trying again won't help
 	diskFull bool
 	diskNext time.Time
 }
@@ -69,21 +65,26 @@ type loop struct {
 // capture runs a job to its end.
 func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 	l := &loop{Recorder: r, ctx: ctx, job: job, c: c, next: 1, told: map[string]bool{}}
-	defer job.Source.Close()
+	if job.Source != nil {
+		defer job.Source.Close()
+	}
 	err := os.MkdirAll(filepath.Join(job.Dir, runsDir), dirMode)
 	var before []Run
 	if err == nil {
-		before, err = LoadRuns(job.Dir)
+		before, err = Reconcile(job.Dir)
 	}
 	if err != nil {
 		return Result{Outcome: Failed, Reasons: []Reason{Internal}, Err: err}
 	}
 	for _, b := range before {
-		l.runs = append(l.runs, &run{Run: b, finished: true, settled: true})
+		l.runs = append(l.runs, &run{Run: b, finished: true})
 		l.next = b.Number + 1
-		l.started, l.unknown, l.again = true, true, errors.New("the recorder was restarted")
+		l.started, l.lead.again = true, errors.New("the recorder was restarted")
 	}
-	l.checkDisk()
+	l.publish(false)
+	if !l.over() {
+		l.checkDisk()
+	}
 	if !l.over() {
 		l.connect()
 	}
@@ -107,16 +108,18 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 				break
 			}
 			if got.err != nil {
-				l.broken(got.err)
+				l.broken(SourceUnavailable, got.err)
 			} else if err := l.chunk(got); err != nil {
-				l.broken(err)
+				l.broken(Internal, err)
 			}
 		case <-gone:
-			l.broken(fmt.Errorf("%w: %w", errInternal, l.cur.proc.Err()))
+			l.broken(Internal, l.cur.proc.Err())
 		case <-timer:
 			timer = l.Clock.After(tick)
 			l.startRun()
-			l.update(false)
+			if l.update() {
+				l.publish(false)
+			}
 			l.checkDisk()
 		}
 	}
@@ -133,7 +136,7 @@ func (l *loop) complete() bool {
 	if l.dated {
 		end = end.Add(maxLag)
 	}
-	return stopped || l.fatal != nil || l.diskFull || l.reached || !now.Before(end)
+	return stopped || l.fatal || l.diskFull || l.reached || !now.Before(end)
 }
 
 // A feed reads one connection of the source.
@@ -152,19 +155,10 @@ type read struct {
 func (l *loop) connect() {
 	ctx, cancel := context.WithCancel(l.ctx)
 	f := &feed{make(chan read), cancel, make(chan struct{})}
-	var refresh func(context.Context) error
-	if now := l.Clock.Now(); l.idle && l.failures > 0 && l.job.Refresh != nil && now.Sub(l.refresh) >= refreshEvery {
-		refresh, l.refresh = l.job.Refresh, now
-	}
-	src, log := l.job.Source, l.Log
-	l.feed, l.idle = f, true
+	src := l.job.Source
+	l.feed = f
 	go func() {
 		defer close(f.exited)
-		if refresh != nil {
-			if err := refresh(ctx); err != nil {
-				log.Warn("the playlist of the stream couldn't be loaded again", "error", err)
-			}
-		}
 		for {
 			c, err := src.Next(ctx)
 			select {
@@ -189,38 +183,44 @@ func (l *loop) disconnect() {
 	l.feed = nil
 }
 
+// note keeps what went wrong, for the verdict.
+func (l *loop) note(reason Reason, err error) {
+	if errors.Is(err, ffmpeg.ErrNoMedia) || errors.Is(err, source.ErrUnsupported) {
+		reason = UnsupportedFormat
+	}
+	l.reason, l.lastErr = reason, err
+}
+
 // broken ends the run and the connection after an error, and tries again
 // later.
-func (l *loop) broken(err error) {
+func (l *loop) broken(reason Reason, err error) {
 	l.disconnect()
-	l.endStream()
 	if l.ctx.Err() != nil {
 		return
 	}
-	l.lastErr = err
+	l.note(reason, err)
+	// If media came but can't be recorded, that says more than the error.
+	l.endStream()
 	if errors.Is(err, source.ErrUnsupported) {
-		l.fatal = err
+		l.note(reason, err)
+		l.fatal = true
 		return
 	}
 	wait := min(firstWait<<min(l.failures, 10), maxWait)
 	l.failures++
 	l.Log.Warn("the recording is interrupted", "dir", l.job.Dir, "error", err, "retry_in", wait)
-	if l.again == nil {
-		l.again = err
-	}
-	l.unknown = true
+	l.lead.unknown, l.lead.again = true, cmp.Or(l.lead.again, err)
 	l.retry = l.Clock.After(wait)
 }
 
 // chunk takes media from the source.
 func (l *loop) chunk(c read) error {
-	l.idle = false
-	now := l.Clock.Now()
 	if !c.Time.IsZero() {
 		if !l.judged {
-			l.judged, l.dated = true, now.Sub(c.Time).Abs() <= maxLag
+			off := l.Clock.Now().Sub(c.Time)
+			l.judged, l.dated = true, off.Abs() <= maxLag
 			if !l.dated {
-				l.Log.Warn("the stream's clock is off, using ours", "dir", l.job.Dir, "by", now.Sub(c.Time).Round(time.Second))
+				l.Log.Warn("the stream's clock is off, using ours", "dir", l.job.Dir, "by", off.Round(time.Second))
 			}
 		}
 		if end, _ := l.c.target(); l.dated && !c.Time.Before(end) {
@@ -232,105 +232,117 @@ func (l *loop) chunk(c read) error {
 		if l.cur == nil {
 			return nil
 		}
-		return l.cur.add(source.Audio, c.Chunk, c.Data)
+		return l.cur.add(source.Audio, c.Init, c.Data)
 	}
 	if c.Boundary {
 		l.endStream()
-		if !l.unknown { // else there's more missing than the source knows of
-			l.gap, l.unknown = l.gap+c.Gap, c.GapUnknown
-		}
+		l.lead.gap += c.Gap
+		l.lead.unknown = l.lead.unknown || c.GapUnknown
 	}
+	var err error
 	if c.Init != nil {
 		if l.cur == nil {
-			l.newRun(c, l.start(c, 0))
+			l.newRun(c, 0, nil)
 		}
-		err := l.cur.add(source.Main, c.Chunk, c.Data)
+		err = l.cur.add(source.Main, c.Init, c.Data)
+	} else {
+		if l.split == nil {
+			l.split = &mpegts.Splitter{}
+		}
+		err = l.parts(c, l.split.Push(c.Data))
+	}
+	if err == nil {
 		l.startRun()
-		return err
 	}
-	if l.split == nil {
-		l.split = &mpegts.Splitter{}
-	}
-	for _, part := range l.split.Push(c.Data) {
+	return err
+}
+
+// parts hands MPEG-TS to the current run, and to a new one wherever the
+// format changes.
+func (l *loop) parts(c read, parts []mpegts.Part) error {
+	for _, part := range parts {
 		if part.Changed {
 			l.endRun()
-			offset := time.Duration(0)
-			if a, ok := mediatime.First(nil, c.Data); ok {
-				if b, ok := mediatime.First(nil, part.Data); ok {
-					offset = min(max(b.Sub(a), 0), c.Duration)
-				}
-			}
-			l.newRun(c, l.start(c, offset))
-			l.cur.splitter, l.cur.programme = l.split, part.Programme
+			l.newRun(c, offsetIn(c.Data, part.Data), part.Programme)
 		}
 		if l.cur == nil {
 			continue // before the first keyframe
 		}
-		if err := l.cur.add(source.Main, c.Chunk, part.Data); err != nil {
+		if err := l.cur.add(source.Main, nil, part.Data); err != nil {
 			return err
 		}
 	}
-	l.startRun()
 	return nil
 }
 
-// start is when the media at an offset in a chunk was on air.
-func (l *loop) start(c read, offset time.Duration) time.Time {
-	if l.dated && !c.Time.IsZero() {
-		return c.Time.Add(offset)
+// offsetIn is how long after the start of data a part of it starts.
+func offsetIn(data, part []byte) time.Duration {
+	a, ok1 := mediatime.First(nil, data)
+	b, ok2 := mediatime.First(nil, part)
+	if !ok1 || !ok2 {
+		return 0
 	}
-	return l.Clock.Now().Add(offset - c.Duration) // it arrived once it was over
+	return max(b.Sub(a), 0)
 }
 
-func (l *loop) newRun(c read, start time.Time) {
-	r := &run{
-		Run:      Run{Number: l.next, Manifest: Manifest{Version: 1, StartedAt: start, Dated: l.dated && !c.Time.IsZero()}},
-		since:    l.Clock.Now(),
-		separate: c.info.SeparateAudio,
-		whole:    c.Duration > 0,
-		again:    l.again,
+// newRun begins a run with the media at an offset in c.
+func (l *loop) newRun(c read, offset time.Duration, programme []int) {
+	now := l.Clock.Now()
+	offset = min(offset, c.Duration)
+	dated := l.dated && !c.Time.IsZero()
+	start := now.Add(offset - c.Duration) // a segment comes once it's over
+	if dated {
+		start = c.Time.Add(offset)
 	}
-	r.Gap, r.gapUnknown = l.gap.Seconds(), l.unknown
-	l.gap, l.unknown, l.again = 0, false, nil
+	l.cur = &run{
+		Run: Run{
+			Number:   l.next,
+			Dir:      filepath.Join(l.job.Dir, runsDir, runName(l.next)),
+			Manifest: Manifest{Version: 1, StartedAt: start, Dated: dated},
+		},
+		lead: l.lead, since: now, info: c.info, programme: programme,
+	}
+	l.lead = lead{}
 	l.next++
-	l.cur = r
 }
 
 // startRun starts ffmpeg once it's clear what there is to record.
 func (l *loop) startRun() {
-	if l.cur == nil || l.cur.proc != nil || !l.cur.ready(l.Clock.Now()) {
+	if l.cur == nil || l.cur.proc != nil || !l.cur.ready(l.Clock.Now(), l.split) {
 		return
 	}
 	if err := l.launch(); err != nil {
-		l.broken(err)
-	} else if l.cur.splitter != nil {
-		l.cur.splitter.Settle()
+		l.broken(Internal, err)
+	} else if l.split != nil {
+		l.cur.settle(l.split)
 	}
 }
 
+// launch starts ffmpeg for the current run, which is gone if that fails.
 func (l *loop) launch() error {
 	r := l.cur
-	skipped, err := r.start(context.WithoutCancel(l.ctx), l.Runner, l.job.Dir)
-	if r.proc != nil {
-		l.runs = append(l.runs, r)
-	}
-	if err != nil {
-		r.failed = true
+	err := r.start(l.Runner)
+	if r.proc == nil {
+		l.cur, l.lead.again = nil, r.lead.again
 		return err
 	}
-	l.Log.Info("recording", "dir", l.job.Dir, "run", r.name(), "tracks", len(r.tracks))
+	l.runs = append(l.runs, r)
+	if err != nil {
+		return err
+	}
+	l.Log.Info("recording", "dir", l.job.Dir, "run", r.Number, "tracks", len(r.tracks))
 	if !l.started {
 		l.started = true
 		l.event(Started, nil)
-	} else if r.again != nil {
-		l.event(Reconnected, map[string]any{"after": r.again.Error()})
+	} else if r.lead.again != nil {
+		l.event(Reconnected, map[string]any{"after": r.lead.again.Error()})
 	}
 	for _, t := range r.tracks {
 		if t.Convert {
 			l.once(AudioConverted, describeStream(t.Stream))
 		}
 	}
-	for _, s := range skipped {
+	for _, s := range r.skipped {
 		d := describeStream(s.Stream)
 		d["why"] = s.Why
 		l.once(TrackSkipped, d)
@@ -340,40 +352,28 @@ func (l *loop) launch() error {
 
 // endStream ends the current run along with the stream it came from.
 func (l *loop) endStream() {
-	if l.cur != nil && l.cur.splitter != nil {
-		if rest := l.cur.splitter.Rest(); len(rest) > 0 {
-			l.cur.add(source.Main, source.Chunk{}, rest)
+	if l.split != nil {
+		if l.cur != nil {
+			for _, part := range l.split.Flush() {
+				l.cur.add(source.Main, nil, part.Data)
+			}
 		}
+		l.split = nil
 	}
 	l.endRun()
-	l.split = nil
 }
 
 // endRun lets ffmpeg finish the current run. What was collected for one that
 // hasn't started yet is recorded if it can be.
 func (l *loop) endRun() {
-	r := l.cur
-	if r == nil {
-		return
-	}
-	if r.proc == nil && !r.failed {
+	if l.cur != nil && l.cur.proc == nil {
 		if err := l.launch(); err != nil {
-			l.lastErr = err
+			l.note(Internal, err)
 		}
 	}
-	if r.proc != nil {
-		r.proc.Finish()
-	} else {
-		l.lose(r)
-	}
-	l.cur = nil
-}
-
-// lose notes that a run came to nothing, so what it had is missing too.
-func (l *loop) lose(r *run) {
-	l.unknown = true
-	if l.again == nil {
-		l.again = r.again
+	if l.cur != nil {
+		l.cur.proc.Finish()
+		l.cur = nil
 	}
 }
 
@@ -385,98 +385,80 @@ func (l *loop) event(kind EventKind, detail map[string]any) {
 
 // once sends an event unless the same one was sent before.
 func (l *loop) once(kind EventKind, detail map[string]any) {
-	key := string(kind)
-	if detail != nil {
-		key = fmt.Sprint(kind, detail) // fmt sorts maps
-	}
+	key := fmt.Sprint(kind, detail) // fmt sorts maps
 	if !l.told[key] {
 		l.told[key] = true
 		l.event(kind, detail)
 	}
 }
 
-// update looks at what the runs have written. ended is whether the playlist
-// is complete after that.
-func (l *loop) update(ended bool) {
-	changed := ended
-	for i := 0; i < len(l.runs); i++ {
-		r := l.runs[i]
+// update looks at what the runs have written and reports whether there's
+// anything new.
+func (l *loop) update() (changed bool) {
+	for _, r := range l.runs {
 		if r.finished {
 			continue
 		}
-		more, err := r.update(context.WithoutCancel(l.ctx), l.Runner, l.job.Dir)
+		more, err := r.update(l.Runner)
 		if err != nil {
-			l.Log.Error("a run can't be recorded", "dir", l.job.Dir, "run", r.name(), "error", err)
-			l.lastErr = err
+			l.Log.Error("a run can't be recorded as it should", "dir", l.job.Dir, "run", r.Number, "error", err)
+			l.note(Internal, err)
 		}
-		if r.finished {
-			if err := r.proc.Err(); err != nil && r != l.cur {
-				l.Log.Warn("a run didn't end cleanly", "dir", l.job.Dir, "run", r.name(), "error", err)
-			}
-			if len(r.Segments) == 0 {
-				// The next run is the one after the run before.
-				l.runs = append(l.runs[:i], l.runs[i+1:]...)
-				i--
-				if i+1 < len(l.runs) {
-					l.runs[i+1].gapUnknown = true
-				} else if l.cur != nil && l.cur != r {
-					l.cur.gapUnknown = true
-				} else {
-					l.lose(r)
-				}
-				continue
+		if more && r == l.cur {
+			l.failures = 0
+		}
+		if r.finished && r != l.cur {
+			if err := r.proc.Err(); err != nil {
+				l.Log.Warn("a run didn't end cleanly", "dir", l.job.Dir, "run", r.Number, "error", err)
 			}
 		}
 		if more {
-			changed = true
-			if r == l.cur {
-				l.failures = 0
-			}
-		}
-		if more || r.finished {
 			l.save(r)
 		}
+		changed = changed || more || r.finished
 	}
+	l.runs = slices.DeleteFunc(l.runs, func(r *run) bool { return r.finished && len(r.Segments) == 0 })
 	l.settleGaps()
-	if !changed {
-		return
-	}
+	return changed
+}
+
+// publish writes the playlist. ended is whether it's complete.
+func (l *loop) publish(ended bool) {
 	// Runs overlap while one finishes, but the playlist only ever grows at
 	// its end.
 	var list []Run
-	var s Status
-	s.ApplePlayable = true
-	open := false
+	s := Status{ApplePlayable: true}
 	for _, r := range l.runs {
 		if len(r.Segments) == 0 {
 			break
 		}
-		if !open {
-			list = append(list, r.Run)
-		}
-		open = open || !r.finished
+		list = append(list, r.Run)
 		s.Duration += r.Duration()
+		s.Tracks = r.Tracks
 		for _, seg := range r.Segments {
 			s.Bytes += seg.Bytes
 		}
 		for _, t := range r.Tracks {
 			s.ApplePlayable = s.ApplePlayable && ffmpeg.ApplePlays(t.Type, t.Codec)
 		}
+		if !r.finished {
+			break
+		}
 	}
-	l.c.setStatus(s)
 	if len(list) == 0 {
 		return
 	}
+	l.c.setStatus(s)
 	if err := fsutil.Replace(filepath.Join(l.job.Dir, LiveFile), livePlaylist(list, ended), fileMode); err != nil {
 		l.Log.Error("the live playlist can't be written", "dir", l.job.Dir, "error", err)
-		l.lastErr = err
+		l.note(Internal, err)
 	}
 }
 
 func (l *loop) save(r *run) {
-	if err := r.save(l.job.Dir); err != nil {
-		l.Log.Error("a run's manifest can't be written", "dir", l.job.Dir, "run", r.name(), "error", err)
-		l.lastErr = err
+	if err := r.save(); err != nil {
+		l.Log.Error("a run's manifest can't be written", "dir", l.job.Dir, "run", r.Number, "error", err)
+		l.note(Internal, err)
 	}
 }
 
@@ -484,25 +466,28 @@ func (l *loop) save(r *run) {
 // it has ended, and tells about new parts.
 func (l *loop) settleGaps() {
 	for i, r := range l.runs {
-		if r.settled || len(r.Segments) == 0 || i > 0 && !l.runs[i-1].finished {
+		if r.Gap != nil || len(r.Segments) == 0 || i > 0 && !l.runs[i-1].finished {
 			continue
 		}
-		r.settled = true
-		was := r.Gap
-		if i == 0 {
-			r.Gap = 0 // that's a late start
-		} else if before := l.runs[i-1]; r.gapUnknown || before.proc != nil && before.proc.Err() != nil {
-			r.Gap = max(0, r.StartedAt.Sub(before.end()).Seconds())
+		gap := time.Duration(0) // before the first one, that's a late start
+		if i > 0 {
+			before := l.runs[i-1]
+			gap = r.lead.gap
+			// The source knows better than the clock, but only about what
+			// it delivered: not if that didn't make it to the disk.
+			if r.lead.unknown || r.Number != before.Number+1 || before.proc == nil || before.proc.Err() != nil {
+				gap = max(0, r.StartedAt.Sub(before.end()))
+			}
+			if gap >= minGap {
+				l.event(Gap, map[string]any{"seconds": int(gap.Seconds() + 0.5)})
+			}
+			if !SameFormat(before.Tracks, r.Tracks) {
+				l.event(PartStarted, nil)
+			}
 		}
-		if r.Gap != was {
-			l.save(r)
-		}
-		if seconds(r.Gap) >= minGap {
-			l.event(Gap, map[string]any{"seconds": int(r.Gap + 0.5)})
-		}
-		if i > 0 && !SameFormat(l.runs[i-1].Tracks, r.Tracks) {
-			l.event(PartStarted, nil)
-		}
+		s := gap.Seconds()
+		r.Gap = &s
+		l.save(r)
 	}
 }
 
@@ -534,45 +519,38 @@ func (l *loop) finish() Result {
 			<-r.proc.Done()
 		}
 	}
-	l.update(!interrupted)
+	l.update()
+	l.publish(!interrupted)
 	res := Result{Status: l.c.Status(), Interrupted: interrupted, Err: l.lastErr}
-	if interrupted {
-		return res
+	if !interrupted {
+		l.judge(&res, stopped)
 	}
-	l.judge(&res, stopped)
 	return res
 }
 
 // judge decides what became of the recording, from the media there is.
 func (l *loop) judge(res *Result, stopped bool) {
-	all := l.runs
-	if l.fatal != nil {
-		res.Err = l.fatal
-	}
-	if len(all) == 0 {
+	if len(l.runs) == 0 {
 		res.Outcome = Failed
-		reason := SourceUnavailable
-		switch {
-		case l.diskFull:
+		reason := cmp.Or(l.reason, SourceUnavailable)
+		if l.diskFull {
 			reason = DiskFull
-		case stopped:
+		} else if stopped {
 			reason = StoppedByUser
-		case errors.Is(res.Err, source.ErrUnsupported), errors.Is(res.Err, errNoMedia):
-			reason = UnsupportedFormat
-		case errors.Is(res.Err, errInternal):
-			reason = Internal
 		}
 		res.Reasons = []Reason{reason}
 		return
 	}
 	end, _ := l.c.target()
-	late := max(0, all[0].StartedAt.Sub(l.job.Start))
+	late := max(0, l.runs[0].StartedAt.Sub(l.job.Start))
 	gaps := time.Duration(0)
-	for _, r := range all {
-		gaps += seconds(r.Gap)
+	for _, r := range l.runs {
+		if r.Gap != nil {
+			gaps += seconds(*r.Gap)
+		}
 	}
 	if !stopped && !l.diskFull {
-		gaps += max(0, end.Sub(all[len(all)-1].end()))
+		gaps += max(0, end.Sub(l.runs[len(l.runs)-1].end()))
 	}
 	res.Missing = late + gaps
 	if stopped {
@@ -590,7 +568,7 @@ func (l *loop) judge(res *Result, stopped bool) {
 			res.Reasons = append(res.Reasons, Gaps)
 		}
 	}
-	if l.fatal != nil {
+	if l.fatal {
 		res.Reasons = append(res.Reasons, UnsupportedFormat)
 	}
 	res.Outcome = Completed

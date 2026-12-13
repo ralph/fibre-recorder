@@ -1,6 +1,7 @@
 package ffmpeg
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 )
@@ -14,6 +15,7 @@ type Track struct {
 
 // Skipped is a stream that a run leaves out.
 type Skipped struct {
+	Input int
 	Stream
 	Why string
 }
@@ -34,8 +36,9 @@ const (
 //
 // inputs are the streams of the run's inputs: one, or the video and the
 // separate audio. programme are the PIDs that belong together in the first
-// one, nil for all.
-func Tracks(inputs [][]Stream, programme []int) (tracks []Track, skipped []Skipped) {
+// one, nil for all. The error wraps ErrNoMedia.
+func Tracks(inputs [][]Stream, programme []int) (tracks []Track, skipped []Skipped, err error) {
+	unclear := false // video without a size
 	var video *Stream
 	for i, s := range inputs[0] {
 		if usableVideo(s) && belongs(s, programme) && (video == nil || s.Width*s.Height > video.Width*video.Height) {
@@ -55,7 +58,7 @@ func Tracks(inputs [][]Stream, programme []int) (tracks []Track, skipped []Skipp
 				why = WhyOther
 			case s.Type == "video" && input == 0:
 				if why = WhySecond; !s.Cover && !usableVideo(s) {
-					why = WhySilent
+					why, unclear = WhySilent, true
 				}
 			case s.Type != "audio":
 				why = WhyKind
@@ -65,13 +68,19 @@ func Tracks(inputs [][]Stream, programme []int) (tracks []Track, skipped []Skipp
 				why = WhySilent
 			}
 			if why != "" {
-				skipped = append(skipped, Skipped{s, why})
+				skipped = append(skipped, Skipped{input, s, why})
 				continue
 			}
 			tracks = append(tracks, Track{input, s, !slices.Contains([]string{"aac", "ac3", "eac3"}, s.Codec)})
 		}
 	}
-	return tracks, skipped
+	if video == nil && unclear { // rather than a recording of the sound alone
+		return nil, nil, fmt.Errorf("%w: the video's format isn't clear", ErrNoMedia)
+	}
+	if len(tracks) == 0 {
+		return nil, nil, ErrNoMedia
+	}
+	return tracks, skipped, nil
 }
 
 func usableVideo(s Stream) bool { return s.Type == "video" && !s.Cover && s.Width > 0 && s.Height > 0 }

@@ -37,14 +37,24 @@ type Manifest struct {
 	// Dated, else by ours when it arrived.
 	StartedAt time.Time `json:"started_at"`
 	Dated     bool      `json:"dated,omitempty"`
-	// Gap is how many seconds are missing between the run before and this one.
-	Gap      float64   `json:"gap,omitempty"`
+	// Gap is how many seconds are missing between the run before and this
+	// one, null while the one before is still being finished.
+	Gap      *float64  `json:"gap"`
 	Tracks   []Track   `json:"tracks"`
 	Segments []Segment `json:"segments"`
 }
 
-// Track is the format of a recorded track, as the run's init section has it.
+// Track is a recorded track.
 type Track struct {
+	Format
+	Profile   string `json:"profile,omitempty"` // of the source
+	Level     int    `json:"level,omitempty"`
+	Language  string `json:"language,omitempty"`
+	Converted bool   `json:"converted,omitempty"`
+}
+
+// Format is the format of a track, as the run's init section has it.
+type Format struct {
 	Type       string `json:"type"`
 	Codec      string `json:"codec"`
 	Width      int    `json:"width,omitempty"`
@@ -54,11 +64,6 @@ type Track struct {
 	Layout     string `json:"channel_layout,omitempty"`
 	TimeBase   string `json:"time_base"`
 	Config     string `json:"config,omitempty"` // a hash of the decoder configuration
-	// The rest says nothing about whether two runs fit together.
-	Profile   string `json:"profile,omitempty"` // of the source
-	Level     int    `json:"level,omitempty"`
-	Language  string `json:"language,omitempty"`
-	Converted bool   `json:"converted,omitempty"`
 }
 
 // Segment is a piece of a run.
@@ -71,11 +76,7 @@ type Segment struct {
 // SameFormat reports whether two runs can be joined into one file: the same
 // tracks, set up the same way (spec §6.4).
 func SameFormat(a, b []Track) bool {
-	plain := func(t Track) Track {
-		t.Profile, t.Level, t.Language, t.Converted = "", 0, "", false
-		return t
-	}
-	return slices.EqualFunc(a, b, func(a, b Track) bool { return plain(a) == plain(b) })
+	return slices.EqualFunc(a, b, func(a, b Track) bool { return a.Format == b.Format })
 }
 
 // Duration is how much media the run has.
@@ -94,53 +95,80 @@ func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Se
 // Run is a captured run on the disk.
 type Run struct {
 	Number int
+	Dir    string // has ffmpeg.InitFile and the segments
 	Manifest
 }
 
-func runDir(dir string, n int) string { return filepath.Join(dir, runsDir, fmt.Sprintf("%03d", n)) }
+func runName(n int) string { return fmt.Sprintf("%03d", n) }
 
-// LoadRuns reads the runs in a recording's folder, in order, and cleans up
-// what a crash left behind: whatever no manifest lists is deleted.
+// LoadRuns reads the runs in a recording's folder, in order. It changes
+// nothing, so it's safe while the recording is captured.
 func LoadRuns(dir string) ([]Run, error) {
+	runs, _, err := scan(dir)
+	return runs, err
+}
+
+// scan returns the runs that have a manifest, and the folders of those that
+// don't.
+func scan(dir string) (runs []Run, others []string, err error) {
 	entries, err := os.ReadDir(filepath.Join(dir, runsDir))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, err
 	}
-	if err != nil {
-		return nil, err
-	}
-	var runs []Run
 	for _, e := range entries {
 		n, err := strconv.Atoi(e.Name())
 		if err != nil || !e.IsDir() || n <= 0 {
 			continue
 		}
-		path := filepath.Join(dir, runsDir, e.Name())
-		run := Run{Number: n}
-		b, err := os.ReadFile(filepath.Join(path, manifestFile))
-		if err == nil {
-			err = json.Unmarshal(b, &run.Manifest)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
+		run := Run{Number: n, Dir: filepath.Join(dir, runsDir, e.Name())}
+		b, err := os.ReadFile(filepath.Join(run.Dir, manifestFile))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, err
 		}
-		if err == nil {
-			run.Segments, err = present(path, run.Segments)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if err != nil || len(run.Segments) == 0 {
-			if err := os.RemoveAll(path); err != nil {
-				return nil, err
-			}
+		if err != nil || json.Unmarshal(b, &run.Manifest) != nil {
+			others = append(others, run.Dir)
 			continue
-		}
-		if err := tidy(path, run.Segments); err != nil {
-			return nil, err
 		}
 		runs = append(runs, run)
 	}
 	slices.SortFunc(runs, func(a, b Run) int { return a.Number - b.Number })
+	return runs, others, nil
+}
+
+// Reconcile is LoadRuns after a crash: whatever no manifest lists is
+// deleted, and whatever isn't on the disk is taken off the manifests (spec
+// §6.6). Don't call it while the recording is captured.
+func Reconcile(dir string) ([]Run, error) {
+	found, others, err := scan(dir)
+	if err != nil {
+		return nil, err
+	}
+	var runs []Run
+	for _, run := range found {
+		segments, err := present(run.Dir, run.Segments)
+		if err != nil {
+			return nil, err
+		}
+		if len(segments) == 0 {
+			others = append(others, run.Dir)
+			continue
+		}
+		if len(segments) < len(run.Segments) {
+			run.Segments = segments
+			if err := run.save(); err != nil {
+				return nil, err
+			}
+		}
+		if err := tidy(run.Dir, segments); err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	for _, dir := range others {
+		if err := os.RemoveAll(dir); err != nil {
+			return nil, err
+		}
+	}
 	return runs, nil
 }
 
@@ -180,12 +208,12 @@ func tidy(dir string, segments []Segment) error {
 	return err
 }
 
-func (r *Run) save(dir string) error {
+func (r *Run) save() error {
 	b, err := json.Marshal(r.Manifest)
 	if err != nil {
 		return err
 	}
-	return fsutil.Replace(filepath.Join(runDir(dir, r.Number), manifestFile), b, fileMode)
+	return fsutil.ReplaceDurably(filepath.Join(r.Dir, manifestFile), b, fileMode)
 }
 
 // minTarget is the playlist's target duration. It mustn't change while a
@@ -207,9 +235,9 @@ func livePlaylist(runs []Run, ended bool) []byte {
 		if i > 0 {
 			b.WriteString("#EXT-X-DISCONTINUITY\n")
 		}
-		fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%03d/%s\"\n#EXT-X-PROGRAM-DATE-TIME:%s\n", r.Number, ffmpeg.InitFile, r.StartedAt.UTC().Format("2006-01-02T15:04:05.000Z"))
+		fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s/%s\"\n#EXT-X-PROGRAM-DATE-TIME:%s\n", runName(r.Number), ffmpeg.InitFile, r.StartedAt.UTC().Format("2006-01-02T15:04:05.000Z"))
 		for _, s := range r.Segments {
-			fmt.Fprintf(&b, "#EXTINF:%.6f,\n%03d/%s\n", s.Duration, r.Number, s.Name)
+			fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s/%s\n", s.Duration, runName(r.Number), s.Name)
 		}
 	}
 	if ended {

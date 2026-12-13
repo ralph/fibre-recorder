@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,19 +22,17 @@ import (
 // and clock.
 func captureLive(t *testing.T, s *streams.Server, path string, window time.Duration) (dir string, res Result, events []EventKind) {
 	t.Helper()
+	streams.NeedFFmpeg(t)
 	tools, err := ffmpeg.Find(clock.Real{})
 	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal(err)
-		}
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	dir = t.TempDir()
 	r := &Recorder{Runner: tools, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(t.Output(), nil)), Free: fsutil.Free, Tolerance: 10 * time.Second}
 	now := time.Now()
 	c := r.Start(t.Context(), Job{
 		Dir: dir, Start: now, End: now.Add(window),
-		Source: source.New(source.Options{Fetch: s.Client(), Clock: clock.Real{}, Resolve: func(context.Context) (source.Target, error) {
+		Source: source.New(source.Options{Fetch: s.Client(), Clock: clock.Real{}, Resolve: func(context.Context, bool) (source.Target, error) {
 			return source.Target{URL: s.URL(path), Header: http.Header{}}, nil
 		}}),
 		Event: func(e Event) { events = append(events, e.Kind) },
@@ -47,23 +43,20 @@ func captureLive(t *testing.T, s *streams.Server, path string, window time.Durat
 
 // probeRun decodes a run and returns its video frames, and codec and size or
 // channels per track.
-func probeRun(t *testing.T, dir string, r Run) (frames int, tracks string) {
+func probeRun(t *testing.T, r Run) (frames int, tracks string) {
 	t.Helper()
-	media, err := os.ReadFile(filepath.Join(runDir(dir, r.Number), ffmpeg.InitFile))
+	media, err := os.ReadFile(filepath.Join(r.Dir, ffmpeg.InitFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range r.Segments {
-		b, err := os.ReadFile(filepath.Join(runDir(dir, r.Number), s.Name))
+		b, err := os.ReadFile(filepath.Join(r.Dir, s.Name))
 		if err != nil {
 			t.Fatal(err)
 		}
 		media = append(media, b...)
 	}
-	n := streams.FFprobe(t, media, "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "default=nw=1:nk=1")
-	frames, _ = strconv.Atoi(strings.TrimSpace(n))
-	tracks = streams.FFprobe(t, media, "-show_entries", "stream=codec_name,width,channels", "-of", "default=nw=1:nk=1")
-	return frames, strings.Join(strings.Fields(tracks), " ")
+	return streams.Frames(t, media), streams.Tracks(t, media)
 }
 
 func TestLiveTS(t *testing.T) {
@@ -91,7 +84,7 @@ func TestLiveTS(t *testing.T) {
 	}
 	total := 0
 	for i, want := range []string{"h264 320 aac 2", "h264 320 aac 2", "h264 640 aac 2"} {
-		frames, tracks := probeRun(t, dir, runs[i])
+		frames, tracks := probeRun(t, runs[i])
 		total += frames
 		if tracks != want {
 			t.Errorf("run %d: %s, want %s", i+1, tracks, want)
@@ -127,7 +120,7 @@ func TestLiveHLSWithSeparateAudio(t *testing.T) {
 			if err != nil || len(runs) != 1 {
 				t.Fatalf("%d runs, %v", len(runs), err)
 			}
-			frames, tracks := probeRun(t, dir, runs[0])
+			frames, tracks := probeRun(t, runs[0])
 			if want := runs[0].Duration().Seconds() * 25; math.Abs(float64(frames)-want) > 2 || tracks != "h264 320 aac 2" {
 				t.Errorf("%d frames, want %v; %s", frames, want, tracks)
 			}

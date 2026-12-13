@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,19 +19,17 @@ import (
 
 func tools(t *testing.T) *Tools {
 	t.Helper()
+	streams.NeedFFmpeg(t)
 	tools, err := Find(clock.Real{})
 	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal(err)
-		}
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	return tools
 }
 
 func probe(t *testing.T, tools *Tools, f Format, data []byte) []Stream {
 	t.Helper()
-	s, err := tools.Probe(t.Context(), f, data)
+	s, err := tools.Probe(f, data[:len(data)/2], data[len(data)/2:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +43,10 @@ func record(t *testing.T, tools *Tools, formats []Format, data ...[]byte) ([]byt
 	for i := range data {
 		inputs = append(inputs, probe(t, tools, formats[i], data[i]))
 	}
-	tracks, _ := Tracks(inputs, nil)
+	tracks, _, err := Tracks(inputs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	p, err := tools.Start(dir, formats, tracks)
 	if err != nil {
@@ -184,8 +186,11 @@ func TestProbe(t *testing.T) {
 	if a.ID != 0x101 || a.Type != "audio" || a.Codec != "aac" || a.SampleRate != 48000 || a.Channels != 2 {
 		t.Errorf("audio %+v", a)
 	}
-	if _, err := tools.Probe(t.Context(), MP4, []byte("not a movie")); err == nil || !strings.Contains(err.Error(), "ffprobe") {
+	if _, err := tools.Probe(MP4, []byte("not a movie")); !errors.Is(err, ErrNoMedia) {
 		t.Errorf("junk: %v", err)
+	}
+	if _, err := (&Tools{ffprobe: "/none"}).Probe(MP4, nil); err == nil || errors.Is(err, ErrNoMedia) {
+		t.Errorf("a missing program: %v", err)
 	}
 }
 
@@ -214,7 +219,10 @@ func TestTracks(t *testing.T) {
 		"programme":          {[][]Stream{{v(0, 1920), v(1, 720), a(2, "aac"), a(3, "aac")}}, []int{0x101, 0x103}, "0:1 0:3", "0 other programme, 2 other programme"},
 		"separate audio":     {[][]Stream{{v(0, 720), a(1, "aac")}, {v(0, 720), a(1, "mp2")}}, nil, "0:0 1:1*", "1 audio comes separately, 0 not recorded"},
 	} {
-		tracks, skipped := Tracks(c.inputs, c.programme)
+		tracks, skipped, err := Tracks(c.inputs, c.programme)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 		var got, left []string
 		for _, tr := range tracks {
 			s := fmt.Sprintf("%d:%d", tr.Input, tr.Index)
@@ -228,6 +236,19 @@ func TestTracks(t *testing.T) {
 		}
 		if g, l := strings.Join(got, " "), strings.Join(left, ", "); g != c.tracks || l != c.skipped {
 			t.Errorf("%s: %q, skipped %q", name, g, l)
+		}
+	}
+}
+
+func TestNothingToRecord(t *testing.T) {
+	a := Stream{Index: 1, Type: "audio", Codec: "aac", SampleRate: 48000, Channels: 2}
+	for name, s := range map[string][]Stream{
+		"nothing":         nil,
+		"subtitles":       {{Type: "subtitle"}},
+		"video not clear": {{Type: "video", Codec: "h264"}, a},
+	} {
+		if _, _, err := Tracks([][]Stream{s}, nil); !errors.Is(err, ErrNoMedia) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
@@ -346,6 +367,30 @@ func TestSlow(t *testing.T) {
 	wait(t, "the first step", func() bool { return c.Waiters() > 0 })
 	c.Advance(finishTime)
 	<-p.Done()
+}
+
+// What waits for a process that is gone would stay in memory for as long as
+// the recording runs.
+func TestQueueLetsGo(t *testing.T) {
+	q := &queue{wake: make(chan struct{}, 1), room: make(chan struct{}, 1)}
+	for range 4 {
+		q.add(make([]byte, maxQueue/4))
+	}
+	if q.add([]byte("x")) {
+		t.Error("takes more than it should")
+	}
+	r, w := io.Pipe()
+	exited := make(chan struct{})
+	go func() { q.copyTo(w, nil); close(exited) }()
+	io.ReadFull(r, make([]byte, maxQueue/8))
+	if q.add([]byte("x")) {
+		t.Error("half a part is out, and it counts as a whole one")
+	}
+	r.Close()
+	<-exited
+	if q.parts != nil || q.size != 0 || !q.add([]byte("x")) || q.parts != nil {
+		t.Errorf("%d parts, %d bytes", len(q.parts), q.size)
+	}
 }
 
 func TestTail(t *testing.T) {

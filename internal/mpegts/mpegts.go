@@ -3,8 +3,6 @@
 // changes.
 package mpegts
 
-import "slices"
-
 // PacketSize is the size of a packet, SyncByte its first byte.
 const (
 	PacketSize = 188
@@ -129,19 +127,14 @@ const (
 	adts
 	dolby      // AC-3, E-AC-3
 	otherVideo // we don't look inside
-	otherAudio // nor here: these are converted, whatever they change to
+	otherAudio // nor here
 )
 
 func (k kind) video() bool { return k == h264 || k == hevc || k == mpeg2 || k == otherVideo }
 
-type entry struct {
-	pid  int
-	kind kind
-}
-
 // parsePMT lists the audio and video streams of a programme, and the PIDs of
 // all of them.
-func parsePMT(s []byte) (out []entry, pids []int, ok bool) {
+func parsePMT(s []byte) (kinds map[int]kind, pids []int, ok bool) {
 	if s[0] != 2 || len(s) < 16 {
 		return nil, nil, false
 	}
@@ -150,20 +143,20 @@ func parsePMT(s []byte) (out []entry, pids []int, ok bool) {
 	if skip > len(body) {
 		return nil, nil, false
 	}
+	kinds = map[int]kind{}
 	for body = body[skip:]; len(body) >= 5; {
 		n := int(body[3]&0x0f)<<8 | int(body[4])
 		if 5+n > len(body) {
 			return nil, nil, false
 		}
-		e := entry{int(body[1]&0x1f)<<8 | int(body[2]), streamKind(body[0], body[5:5+n])}
-		pids = append(pids, e.pid)
-		if e.kind != other {
-			out = append(out, e)
+		pid := int(body[1]&0x1f)<<8 | int(body[2])
+		pids = append(pids, pid)
+		if k := streamKind(body[0], body[5:5+n]); k != other {
+			kinds[pid] = k
 		}
 		body = body[5+n:]
 	}
-	slices.SortFunc(out, func(a, b entry) int { return a.pid - b.pid })
-	return out, pids, true
+	return kinds, pids, true
 }
 
 func streamKind(streamType byte, descriptors []byte) kind {

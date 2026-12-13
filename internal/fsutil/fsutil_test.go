@@ -31,8 +31,8 @@ func TestWriteNew(t *testing.T) {
 func TestReplace(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "file")
-	for _, want := range []string{"one", "two"} {
-		if err := Replace(path, []byte(want), 0o644); err != nil {
+	for want, replace := range map[string]func(string, []byte, os.FileMode) error{"one": Replace, "two": ReplaceDurably} {
+		if err := replace(path, []byte(want), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if b, _ := os.ReadFile(path); string(b) != want {

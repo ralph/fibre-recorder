@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,19 +23,14 @@ func split(s *Splitter, data []byte, n int) [][]byte {
 			out[len(out)-1] = append(out[len(out)-1], p.Data...)
 		}
 	}
-	out[len(out)-1] = append(out[len(out)-1], s.Rest()...)
+	for _, p := range s.Flush() {
+		out[len(out)-1] = append(out[len(out)-1], p.Data...)
+	}
 	return out[1:]
 }
 
-func frames(t *testing.T, ts []byte) int {
-	out := streams.FFprobe(t, ts, "-f", "mpegts", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "default=nw=1:nk=1")
-	n, _ := strconv.Atoi(strings.Fields(out)[0])
-	return n
-}
-
-func format(t *testing.T, ts []byte) string {
-	return streams.FFprobe(t, ts, "-f", "mpegts", "-show_entries", "stream=codec_name,width,channels", "-of", "default=nw=1:nk=1")
-}
+func frames(t *testing.T, ts []byte) int    { return streams.Frames(t, ts, "-f", "mpegts") }
+func format(t *testing.T, ts []byte) string { return streams.Tracks(t, ts, "-f", "mpegts") }
 
 func TestSplitOnFormatChange(t *testing.T) {
 	media := func(m streams.Media) []byte {
@@ -112,9 +105,35 @@ func TestLateTrack(t *testing.T) {
 	if got := split(&s, silent, 10); len(got) != 1 || s.Ready() || !s.VideoReady() {
 		t.Fatalf("%d parts, ready %v, video %v", len(got), s.Ready(), s.VideoReady())
 	}
-	s.Settle()
+	s.Settle([]int{0x100}, nil)
 	if got := split(&s, ts, 10); len(got) != 1 {
 		t.Errorf("%d new parts after the audio came", len(got))
+	}
+	// It plays, falls silent, is left out of the next run, and comes back.
+	s = Splitter{}
+	split(&s, ts, 10)
+	if got := split(&s, silent, 10); len(got) != 0 {
+		t.Fatalf("%d new parts in silence", len(got))
+	}
+	split(&s, streams.Media{Audio: "none", Size: "640x360", Length: time.Second}.TS(t), 10)
+	split(&s, silent, 10)
+	s.Settle([]int{0x100}, nil)
+	if got := split(&s, ts, 10); len(got) != 1 {
+		t.Errorf("%d new parts after the audio came back", len(got))
+	}
+}
+
+// What isn't copied may change without a new part.
+func TestIgnoredTrack(t *testing.T) {
+	a := streams.Media{Length: 2 * time.Second}.TS(t)
+	b := streams.Media{Length: 2 * time.Second, Channels: 1}.TS(t)
+	for _, ignored := range [][]int{nil, {0x101}} {
+		var s Splitter
+		split(&s, a, 7)
+		s.Settle([]int{0x100, 0x101}[:2-len(ignored)], ignored)
+		if got := split(&s, b, 7); len(got) != 1-len(ignored) {
+			t.Errorf("ignored %v: %d new parts", ignored, len(got))
+		}
 	}
 }
 

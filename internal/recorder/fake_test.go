@@ -71,10 +71,10 @@ type fakeRunner struct {
 	startErr error
 }
 
-func (f *fakeRunner) Probe(_ context.Context, format ffmpeg.Format, data []byte) ([]ffmpeg.Stream, error) {
+func (f *fakeRunner) Probe(_ ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error) {
 	s := ffmpeg.Stream{Type: "video", Height: 720, TimeBase: "1/90000"}
-	if _, err := fmt.Sscan(string(data), &s.Codec, &s.Width); err != nil {
-		return nil, errors.New("invalid data")
+	if _, err := fmt.Sscan(strings.Trim(string(parts[0]), ";"), &s.Codec, &s.Width); err != nil {
+		return nil, ffmpeg.ErrNoMedia
 	}
 	return []ffmpeg.Stream{s}, nil
 }

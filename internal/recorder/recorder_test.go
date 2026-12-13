@@ -85,11 +85,6 @@ func TestUnavailable(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
 		b := newBench(t, dir, 100*sec, []step{failure(0)})
 		b.src.repeat = true
-		var refreshed []time.Duration
-		b.job.Refresh = func(context.Context) error {
-			refreshed = append(refreshed, time.Since(b.start))
-			return errors.New("no")
-		}
 		b.expect(b.run(), Failed, "source_unavailable")
 		var at []int
 		for _, c := range b.src.calls {
@@ -97,9 +92,6 @@ func TestUnavailable(t *testing.T) {
 		}
 		if got := fmt.Sprint(at); got != "[0 1 3 7 15 31 61 91]" {
 			t.Errorf("tried at %s", got)
-		}
-		if len(refreshed) != 1 || refreshed[0] != sec {
-			t.Errorf("refreshed at %v", refreshed)
 		}
 	})
 }
@@ -131,6 +123,12 @@ func TestUnsupported(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) { // nothing ffmpeg understands
 		b := newBench(t, dir, 60*sec, []step{boundary(format("", 6*sec))})
 		b.src.repeat = true
+		b.expect(b.run(), Failed, "unsupported_format")
+	})
+	bubble(t, func(t *testing.T, dir string) { // that says more than how the connection ended
+		late := boundary(format("", 6*sec))
+		b := newBench(t, dir, 7*sec, steps(late, failure(0)))
+		b.src.info = source.Info{SeparateAudio: true} // so it isn't looked at before
 		b.expect(b.run(), Failed, "unsupported_format")
 	})
 	bubble(t, func(t *testing.T, dir string) { // ffmpeg doesn't run
@@ -289,6 +287,34 @@ func TestRestart(t *testing.T) {
 	})
 }
 
+// The recorder comes back after the window is over.
+func TestJudgedAfterRestart(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 60*sec, steps(times(3, media(6*sec)), boundary(media(6*sec)), times(9, media(6*sec))))
+		ctx, cancel := context.WithCancel(t.Context())
+		c := b.rec.Start(ctx, b.job)
+		time.Sleep(31 * sec)
+		cancel()
+		<-c.Done()
+		// As if it had crashed before the gap was worked out.
+		path := filepath.Join(dir, "runs/002/run.json")
+		m, _ := os.ReadFile(path)
+		os.WriteFile(path, []byte(strings.Replace(string(m), `"gap":0`, `"gap":null`, 1)), 0o644)
+		time.Sleep(time.Hour)
+		again := newBench(t, dir, 0, nil)
+		again.job.Start, again.job.End, again.job.Source = b.job.Start, b.job.End, nil
+		again.free = 0 // doesn't matter any more
+		res := again.run()
+		again.expect(res, Partial, "gaps")
+		if res.Duration != 30*sec || len(res.Tracks) != 1 || !strings.HasSuffix(again.playlist(), "ENDLIST\n") {
+			t.Errorf("result %+v", res)
+		}
+		if runs, _ := LoadRuns(dir); len(runs) != 2 || runs[1].Gap == nil {
+			t.Errorf("runs %+v", runs)
+		}
+	})
+}
+
 func TestFormatChange(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
 		b := newBench(t, dir, 48*sec, steps(times(3, media(6*sec)),
@@ -333,7 +359,7 @@ func TestFFmpegCrashes(t *testing.T) {
 		synctest.Wait()
 		b.runner.started[0].crash(errors.New("signal: killed"))
 		<-c.Done()
-		b.expect(c.Result(), Completed, "", "started", "reconnected [after:the recorder has a problem: signal: killed]", "gap [seconds:2]")
+		b.expect(c.Result(), Completed, "", "started", "reconnected [after:signal: killed]", "gap [seconds:2]")
 		if len(b.runner.started) != 2 {
 			t.Errorf("%d processes", len(b.runner.started))
 		}
@@ -354,8 +380,8 @@ func TestEmptyRun(t *testing.T) {
 }
 
 func TestSameFormat(t *testing.T) {
-	a := []Track{{Type: "video", Codec: "h264", Width: 1280, Config: "x", Language: "deu", Profile: "Main"}, {Type: "audio", Codec: "aac"}}
-	b := []Track{{Type: "video", Codec: "h264", Width: 1280, Config: "x"}, {Type: "audio", Codec: "aac"}}
+	a := []Track{{Format: Format{Type: "video", Codec: "h264", Width: 1280, Config: "x"}, Language: "deu", Profile: "Main"}, {Format: Format{Type: "audio", Codec: "aac"}}}
+	b := []Track{{Format: Format{Type: "video", Codec: "h264", Width: 1280, Config: "x"}}, {Format: Format{Type: "audio", Codec: "aac"}}}
 	if !SameFormat(a, b) || SameFormat(a, b[:1]) {
 		t.Error("tracks that differ in name only fit together")
 	}
@@ -366,27 +392,32 @@ func TestSameFormat(t *testing.T) {
 }
 
 // After a power cut the manifest can know more than the disk has.
-func TestLoadRunsTrustsTheDisk(t *testing.T) {
+func TestReconcile(t *testing.T) {
 	dir := t.TempDir()
 	for n := 1; n <= 2; n++ {
-		path := runDir(dir, n)
+		path := filepath.Join(dir, runsDir, runName(n))
 		os.MkdirAll(path, 0o755)
-		r := Run{Number: n}
+		r := Run{Number: n, Dir: path}
 		for i := range 3 {
 			name := fmt.Sprintf("seg-%05d.m4s", i)
 			r.Segments = append(r.Segments, Segment{name, 6, 4})
 			os.WriteFile(filepath.Join(path, name), []byte("data"), 0o644)
 		}
 		os.WriteFile(filepath.Join(path, "init.mp4"), []byte("init"), 0o644)
-		if err := r.save(dir); err != nil {
+		if err := r.save(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	os.WriteFile(filepath.Join(runDir(dir, 1), "seg-00001.m4s"), nil, 0o644)
-	os.Remove(filepath.Join(runDir(dir, 2), "init.mp4"))
-	runs, err := LoadRuns(dir)
-	if err != nil || len(runs) != 1 || len(runs[0].Segments) != 1 {
+	os.WriteFile(filepath.Join(dir, "runs/001", "seg-00001.m4s"), nil, 0o644)
+	os.Remove(filepath.Join(dir, "runs/002", "init.mp4"))
+	if runs, err := LoadRuns(dir); err != nil || len(runs) != 2 || len(runs[0].Segments) != 3 {
 		t.Fatalf("runs %+v, %v", runs, err)
+	}
+	if runs, err := Reconcile(dir); err != nil || len(runs) != 1 || len(runs[0].Segments) != 1 {
+		t.Fatalf("runs %+v, %v", runs, err)
+	}
+	if runs, _ := LoadRuns(dir); len(runs) != 1 || len(runs[0].Segments) != 1 {
+		t.Errorf("the manifests still say %+v", runs)
 	}
 	left, _ := filepath.Glob(filepath.Join(dir, "runs", "*", "*"))
 	if len(left) != 3 {

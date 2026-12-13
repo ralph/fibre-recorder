@@ -223,19 +223,23 @@ func (p *process) Segments() ([]Segment, error) {
 // block for good: ffmpeg may be waiting for the other input.
 type queue struct {
 	mu    sync.Mutex
-	parts [][]byte
+	parts [][]byte // the first one may be on its way
 	size  int
 	ended bool
 	wake  chan struct{} // there is something new in it
 	room  chan struct{} // something was taken out
 }
 
-// add reports false if the queue is full. One part always fits in an empty one.
+// add reports false if the queue is full. One part always fits in an empty
+// one, and anything in one that has ended: it's dropped.
 func (q *queue) add(data []byte) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.ended || q.size > 0 && q.size+len(data) > maxQueue {
-		return q.ended
+	if q.ended {
+		return true
+	}
+	if q.size > 0 && q.size+len(data) > maxQueue {
+		return false
 	}
 	q.parts, q.size = append(q.parts, data), q.size+len(data)
 	signal(q.wake)
@@ -249,12 +253,32 @@ func (q *queue) end() {
 	signal(q.wake)
 }
 
-func (q *queue) take() (parts [][]byte, ended bool) {
+// first is the next part to write.
+func (q *queue) first() (part []byte, ok, ended bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	parts, q.parts, q.size = q.parts, nil, 0
+	if len(q.parts) == 0 {
+		return nil, false, q.ended
+	}
+	return q.parts[0], true, q.ended
+}
+
+// drop takes the first part out once it's written.
+func (q *queue) drop() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.size -= len(q.parts[0])
+	q.parts[0] = nil
+	q.parts = q.parts[1:]
 	signal(q.room)
-	return parts, q.ended
+}
+
+// clear lets go of everything, since nobody will read it.
+func (q *queue) clear() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.parts, q.size, q.ended = nil, 0, true
+	signal(q.room)
 }
 
 func signal(c chan struct{}) {
@@ -266,15 +290,15 @@ func signal(c chan struct{}) {
 
 // copyTo feeds w until the queue has ended and is empty, or ffmpeg is gone.
 func (q *queue) copyTo(w io.WriteCloser, done <-chan struct{}) {
+	defer q.clear()
 	defer w.Close()
 	for {
-		parts, ended := q.take()
-		for _, b := range parts {
-			if _, err := w.Write(b); err != nil {
+		part, ok, ended := q.first()
+		if ok {
+			if _, err := w.Write(part); err != nil {
 				return // it stopped reading, and Done tells why
 			}
-		}
-		if len(parts) > 0 {
+			q.drop()
 			continue
 		}
 		if ended {

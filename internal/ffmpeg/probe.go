@@ -2,12 +2,19 @@ package ffmpeg
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strconv"
+	"time"
 )
+
+// ErrNoMedia is input with nothing in it that can be recorded.
+var ErrNoMedia = errors.New("there is nothing in the stream that can be recorded")
 
 // Format is how media is packed, by ffmpeg's name.
 type Format string
@@ -39,22 +46,32 @@ type Stream struct {
 	Language string
 }
 
-// Probe describes the streams in data, the start of some media.
-func (t *Tools) Probe(ctx context.Context, format Format, data []byte) ([]Stream, error) {
-	var stdout bytes.Buffer
+// probeTime bounds a probe (spec §6.2).
+const probeTime = 10 * time.Second
+
+// Probe describes the streams in the start of some media, which may come in
+// parts. The error wraps ErrNoMedia if ffprobe can't make sense of it.
+func (t *Tools) Probe(format Format, parts ...[]byte) ([]Stream, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTime)
+	defer cancel()
+	readers := make([]io.Reader, len(parts))
+	for i, p := range parts {
+		readers[i] = bytes.NewReader(p)
+	}
 	var stderr tail
 	cmd := exec.CommandContext(ctx, t.ffprobe, "-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "pipe", "-f", string(format),
 		"-show_data_hash", "sha256", "-show_streams", "-of", "json", "-i", "pipe:0")
 	cmd.Env = t.env
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(data), &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	cmd.Stdin, cmd.Stderr = io.MultiReader(readers...), &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if exit := (*exec.ExitError)(nil); ctx.Err() == nil && errors.As(err, &exit) && exit.Exited() {
+			return nil, fmt.Errorf("%w: ffprobe: %s", ErrNoMedia, &stderr)
 		}
-		return nil, fmt.Errorf("ffprobe: %w: %s", err, &stderr)
+		return nil, fmt.Errorf("ffprobe: %w", cmp.Or(ctx.Err(), err))
 	}
-	return parseProbe(stdout.Bytes())
+	return parseProbe(out)
 }
 
 func parseProbe(b []byte) ([]Stream, error) {

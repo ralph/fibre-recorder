@@ -16,7 +16,7 @@ import (
 
 // Runner is ffmpeg: *ffmpeg.Tools.
 type Runner interface {
-	Probe(ctx context.Context, format ffmpeg.Format, data []byte) ([]ffmpeg.Stream, error)
+	Probe(format ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error)
 	Start(dir string, inputs []ffmpeg.Format, tracks []ffmpeg.Track) (ffmpeg.Process, error)
 }
 
@@ -36,16 +36,15 @@ type Recorder struct {
 // Job is a recording to capture.
 type Job struct {
 	// Dir is the recording's folder. If it has runs already, from before a
-	// restart, capture goes on after them.
+	// restart, capture goes on after them. If End has passed meanwhile, it
+	// only ends the playlist and judges what is there.
 	Dir string
 	// Start and End are the effective ones, with padding. Capture begins
 	// at once, so call Start up to half a minute early: what arrives
 	// before Start is kept.
 	Start, End time.Time
-	Source     source.Source // closed at the end
-	// Refresh loads the playlist again, since stream URLs expire. It's
-	// called when the stream can't be reached. Optional.
-	Refresh func(ctx context.Context) error
+	// Source is closed at the end. It may be nil once End has passed.
+	Source source.Source
 	// Event hears what happens, in order, and mustn't block. Optional.
 	Event func(Event)
 }
@@ -93,9 +92,11 @@ const (
 
 // Status is what has been captured so far.
 type Status struct {
-	Duration      time.Duration
-	Bytes         int64
-	ApplePlayable bool // meaningful once there is media
+	Duration time.Duration
+	Bytes    int64
+	Tracks   []Track // of the last run; nil: there is no media yet
+	// ApplePlayable means that Apple's players can play all of it.
+	ApplePlayable bool
 }
 
 // Result is what a capture came to.

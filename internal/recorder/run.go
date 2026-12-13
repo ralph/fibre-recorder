@@ -1,13 +1,10 @@
 package recorder
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"time"
 
 	"fibre-recorder/internal/ffmpeg"
@@ -18,147 +15,152 @@ import (
 const (
 	// A run starts once every track of the programme has shown its format.
 	// Some announce audio that stays silent: after silentAfter the run goes
-	// without it. probeTime bounds everything before the start (spec §6.2).
+	// without it, and after giveUp with whatever there is.
 	silentAfter = 3 * time.Second
-	probeTime   = 10 * time.Second
+	giveUp      = 10 * time.Second
 	// settleTime lets the first frames of an MPEG-TS stream come in whole.
 	settleTime = time.Second
 )
 
-var (
-	// errNoMedia is a stream that ffmpeg finds no video or audio in.
-	errNoMedia = errors.New("there is nothing in the stream that can be recorded")
-	// errInternal is trouble on our side.
-	errInternal = errors.New("the recorder has a problem")
-)
-
 // input is what goes into one of ffmpeg's pipes.
 type input struct {
-	format ffmpeg.Format
-	sample [][]byte // held back until ffmpeg runs
+	format ffmpeg.Format // "": nothing has come yet
+	sample [][]byte      // held back until ffmpeg runs
+}
+
+// lead is what is known about the time before a run.
+type lead struct {
+	gap     time.Duration // media missing, as far as the source knows
+	unknown bool          // it doesn't know
+	again   error         // why the stream had to be opened again, if it was
 }
 
 // run is one ffmpeg process and the media it writes. First it collects media
 // until it's clear what's in there.
 type run struct {
 	Run
-	since     time.Time        // when its first media came
-	splitter  *mpegts.Splitter // nil: fMP4
-	programme []int            // the PIDs that belong to it; nil: all
-	inputs    [2]input         // by source.Track; Audio only with a format
-	separate  bool             // audio comes separately
-	whole     bool             // media comes in whole segments
-
-	// gapUnknown means that Gap has to be measured, once it's known where
-	// the run before ended.
-	gapUnknown bool
-	settled    bool  // Gap is final
-	again      error // why the stream had to be opened again, if it was
+	lead      lead
+	since     time.Time   // when its first media came
+	info      source.Info // of the stream it comes from
+	programme []int       // the PIDs that belong to it; nil: all
+	inputs    [2]input    // by source.Track
 
 	proc     ffmpeg.Process // nil: still collecting, or from before a restart
-	failed   bool           // ffmpeg couldn't be started
 	tracks   []ffmpeg.Track
-	finished bool // proc is gone
+	skipped  []ffmpeg.Skipped
+	finished bool // proc is gone, and all it wrote is known
 }
 
 // add hands media to the run.
-func (r *run) add(track source.Track, c source.Chunk, data []byte) error {
+func (r *run) add(track source.Track, init, data []byte) error {
+	in := &r.inputs[track]
 	if r.proc != nil {
-		if track == source.Audio && r.inputs[track].format == "" {
-			return nil // it came too late for this run
+		if in.format == "" {
+			return nil // separate audio that came too late for this run
 		}
 		return r.proc.Write(int(track), data)
 	}
-	in := &r.inputs[track]
 	if in.format == "" {
 		in.format = ffmpeg.TS
-		if c.Init != nil {
-			in.format = ffmpeg.MP4
-			in.sample = append(in.sample, c.Init)
+		if init != nil {
+			in.format, in.sample = ffmpeg.MP4, [][]byte{init}
 		}
 	}
 	in.sample = append(in.sample, data)
 	return nil
 }
 
-// ready reports whether the run can start.
-func (r *run) ready(now time.Time) bool {
+// ready reports whether the run can start. split is where its media comes
+// through, nil for fMP4.
+func (r *run) ready(now time.Time, split *mpegts.Splitter) bool {
 	waited := now.Sub(r.since)
-	if waited >= probeTime {
+	switch {
+	case waited >= giveUp:
 		return true
-	}
-	if r.separate && r.inputs[source.Audio].format == "" {
+	case r.info.SeparateAudio && r.inputs[source.Audio].format == "":
 		return false
-	}
-	if r.splitter == nil {
+	case split == nil:
 		return true
 	}
-	return r.splitter.Ready() && (r.whole || waited >= settleTime) || r.splitter.VideoReady() && waited >= silentAfter
+	// HLS segments come whole.
+	return split.Ready() && (r.info.HLS || waited >= settleTime) || split.VideoReady() && waited >= silentAfter
 }
 
 // start looks at the collected media and starts ffmpeg.
-func (r *run) start(ctx context.Context, runner Runner, dir string) (skipped []ffmpeg.Skipped, err error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTime)
-	defer cancel()
+func (r *run) start(runner Runner) error {
 	var formats []ffmpeg.Format
 	var streams [][]ffmpeg.Stream
-	var samples [][]byte
 	for _, in := range r.inputs {
 		if in.format == "" {
 			continue
 		}
-		sample := slices.Concat(in.sample...)
-		found, err := runner.Probe(ctx, in.format, sample)
+		found, err := runner.Probe(in.format, in.sample...)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errNoMedia, err)
+			return err
 		}
-		formats, streams, samples = append(formats, in.format), append(streams, found), append(samples, sample)
+		formats, streams = append(formats, in.format), append(streams, found)
 	}
-	r.tracks, skipped = ffmpeg.Tracks(streams, r.programme)
-	if len(r.tracks) == 0 {
-		return nil, errNoMedia
+	var err error
+	if r.tracks, r.skipped, err = ffmpeg.Tracks(streams, r.programme); err != nil {
+		return err
 	}
-	if r.tracks[0].Type != "video" && slices.ContainsFunc(skipped, func(s ffmpeg.Skipped) bool { return s.Type == "video" && s.Why == ffmpeg.WhySilent }) {
-		return nil, fmt.Errorf("%w: the video's format isn't clear", errNoMedia) // rather than a recording of the sound
+	if err := os.MkdirAll(r.Dir, dirMode); err != nil {
+		return err
 	}
-	path := runDir(dir, r.Number)
-	if err := os.MkdirAll(path, dirMode); err != nil {
-		return nil, fmt.Errorf("%w: %w", errInternal, err)
-	}
-	proc, err := runner.Start(path, formats, r.tracks)
+	proc, err := runner.Start(r.Dir, formats, r.tracks)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("%w: %w", errInternal, err), os.Remove(path))
+		return errors.Join(err, os.Remove(r.Dir))
 	}
 	r.proc = proc
 	for i := range r.inputs {
+		sample := r.inputs[i].sample
 		r.inputs[i].sample = nil
-	}
-	for i, sample := range samples {
-		if err := r.proc.Write(i, sample); err != nil {
-			return nil, err
+		for _, b := range sample {
+			if err := r.proc.Write(i, b); err != nil {
+				return err
+			}
 		}
 	}
-	return skipped, nil
+	return nil
 }
 
-// update looks for new segments and reports whether there are any. It must
-// be called once more after the process is gone.
-func (r *run) update(ctx context.Context, runner Runner, dir string) (changed bool, err error) {
+// settle tells split how the run is recorded.
+func (r *run) settle(split *mpegts.Splitter) {
+	var copied, ignored []int
+	for _, t := range r.tracks {
+		if t.Input != int(source.Main) {
+			continue
+		}
+		if t.Convert {
+			ignored = append(ignored, t.ID)
+		} else {
+			copied = append(copied, t.ID)
+		}
+	}
+	for _, s := range r.skipped {
+		if s.Input == int(source.Main) && s.Why != ffmpeg.WhySilent {
+			ignored = append(ignored, s.ID)
+		}
+	}
+	split.Settle(copied, ignored)
+}
+
+// update looks for new segments and reports whether there are any.
+func (r *run) update(runner Runner) (changed bool, err error) {
 	gone := false
 	select {
 	case <-r.proc.Done():
 		gone = true
 	default:
 	}
-	path := runDir(dir, r.Number)
 	segments, err := r.proc.Segments()
 	if len(segments) > 0 && r.Tracks == nil {
 		var err2 error
-		r.Tracks, err2 = r.describe(ctx, runner, filepath.Join(path, ffmpeg.InitFile))
+		r.Tracks, err2 = r.describe(runner)
 		err = errors.Join(err, err2)
 	}
 	for _, s := range segments[len(r.Segments):] {
-		fi, err2 := os.Stat(filepath.Join(path, s.Name))
+		fi, err2 := os.Stat(filepath.Join(r.Dir, s.Name))
 		if err2 != nil {
 			err = errors.Join(err, err2)
 			break
@@ -169,9 +171,10 @@ func (r *run) update(ctx context.Context, runner Runner, dir string) (changed bo
 	if gone {
 		r.finished = true
 		if len(r.Segments) == 0 {
-			return changed, errors.Join(err, os.RemoveAll(path))
+			err = errors.Join(err, os.RemoveAll(r.Dir))
+		} else {
+			err = errors.Join(err, tidy(r.Dir, r.Segments))
 		}
-		return changed, errors.Join(err, tidy(path, r.Segments))
 	}
 	return changed, err
 }
@@ -179,13 +182,11 @@ func (r *run) update(ctx context.Context, runner Runner, dir string) (changed bo
 // describe reads the format of the run's tracks from its init section. If
 // that fails, the media is still good: then the tracks are described by
 // what went in, as a format of their own.
-func (r *run) describe(ctx context.Context, runner Runner, path string) ([]Track, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTime)
-	defer cancel()
+func (r *run) describe(runner Runner) ([]Track, error) {
 	var streams []ffmpeg.Stream
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(filepath.Join(r.Dir, ffmpeg.InitFile))
 	if err == nil {
-		streams, err = runner.Probe(ctx, ffmpeg.MP4, b)
+		streams, err = runner.Probe(ffmpeg.MP4, b)
 	}
 	if err == nil && len(streams) != len(r.tracks) {
 		err = fmt.Errorf("ffmpeg wrote %d tracks instead of %d", len(streams), len(r.tracks))
@@ -196,11 +197,13 @@ func (r *run) describe(ctx context.Context, runner Runner, path string) ([]Track
 		if err == nil {
 			s = streams[i]
 		} else {
-			s.Config = "unknown in run " + r.name()
+			s.Config = "unknown in run " + runName(r.Number)
 		}
 		out[i] = Track{
-			Type: s.Type, Codec: s.Codec, Width: s.Width, Height: s.Height,
-			SampleRate: s.SampleRate, Channels: s.Channels, Layout: s.Layout, TimeBase: s.TimeBase, Config: s.Config,
+			Format: Format{
+				Type: s.Type, Codec: s.Codec, Width: s.Width, Height: s.Height,
+				SampleRate: s.SampleRate, Channels: s.Channels, Layout: s.Layout, TimeBase: s.TimeBase, Config: s.Config,
+			},
 			Language: from.Language, Converted: from.Convert,
 		}
 		if !from.Convert {
@@ -216,9 +219,4 @@ func describeStream(s ffmpeg.Stream) map[string]any {
 		d["language"] = s.Language
 	}
 	return d
-}
-
-// name is for the log.
-func (r *run) name() string {
-	return strings.TrimPrefix(runDir("", r.Number), runsDir+string(filepath.Separator))
 }

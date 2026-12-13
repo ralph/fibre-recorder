@@ -109,8 +109,9 @@ type Options struct {
 	Fetch Fetcher
 	Clock clock.Clock
 	// Resolve returns the channel's current stream. It's called for every
-	// connection, since stream URLs expire.
-	Resolve func(ctx context.Context) (Target, error)
+	// connection, since stream URLs expire. failed means that the last
+	// connection delivered nothing, so the URL may be out of date.
+	Resolve func(ctx context.Context, failed bool) (Target, error)
 	// MaxHeight limits the HLS variant that's picked; 0 means no limit.
 	MaxHeight int
 }
@@ -131,6 +132,8 @@ type Live struct {
 	o    Options
 	conn reader // nil: the next call connects
 	info Info
+	// failed means that there has been nothing since the last connect.
+	failed bool
 	// What a new connection goes on from.
 	variant hls.Variant // zero: none picked yet
 	last    position    // of the last Main chunk
@@ -155,6 +158,8 @@ func (l *Live) Next(ctx context.Context) (Chunk, error) {
 	c, err := l.conn.next(ctx)
 	if err != nil {
 		l.Close()
+	} else {
+		l.failed = false
 	}
 	return c, err
 }
@@ -171,7 +176,9 @@ func (l *Live) Close() error {
 // connect opens the stream with one request, since some providers count
 // connections, and looks at what comes back: content types can't be trusted.
 func (l *Live) connect(ctx context.Context) error {
-	target, err := l.o.Resolve(ctx)
+	failed := l.failed
+	l.failed = true
+	target, err := l.o.Resolve(ctx, failed)
 	if err != nil {
 		return err
 	}

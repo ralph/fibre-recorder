@@ -24,7 +24,7 @@ func options(s *streams.Server, path string) Options {
 	return Options{
 		Fetch: s.Client(),
 		Clock: clock.Real{}, // fake in a synctest bubble
-		Resolve: func(context.Context) (Target, error) {
+		Resolve: func(context.Context, bool) (Target, error) {
 			return Target{URL: s.URL(path), Header: http.Header{"User-Agent": {"channel-ua"}}}, nil
 		},
 		MaxHeight: 1080,
@@ -469,7 +469,7 @@ func TestHLSReconnectToLaggingServer(t *testing.T) {
 		s.AddHLS("ch2", q)
 		path := "/ch1.m3u8"
 		o := options(s, "")
-		o.Resolve = func(context.Context) (Target, error) { return Target{URL: s.URL(path)}, nil }
+		o.Resolve = func(context.Context, bool) (Target, error) { return Target{URL: s.URL(path)}, nil }
 		l := start(t, o)
 		wantScript(t, l, "|ABC", ErrStalled)
 		path = "/ch2.m3u8"
@@ -727,6 +727,29 @@ func TestPickAudio(t *testing.T) {
 			t.Errorf("%s: %q, %d skipped", name, got.URI, skipped)
 		}
 	}
+}
+
+// The caller hears when the URL it gave may be out of date.
+func TestResolveHearsOfFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		s.Fail("/ch1", 403, 403)
+		s.Handle("/ch1", &streams.Relay{Data: streams.Packets(0, false, 'A')})
+		o := options(s, "/ch1")
+		var heard []bool
+		o.Resolve = func(_ context.Context, failed bool) (Target, error) {
+			heard = append(heard, failed)
+			return Target{URL: s.URL("/ch1")}, nil
+		}
+		l := start(t, o)
+		for len(heard) < 4 {
+			l.Next(t.Context())
+		}
+		if want := []bool{false, true, true, false}; !slices.Equal(heard, want) {
+			t.Errorf("heard %v, want %v", heard, want)
+		}
+	})
 }
 
 // master serves a master playlist with one variant and separate audio.
@@ -1001,7 +1024,7 @@ func TestChannelChangesKind(t *testing.T) {
 		s.Handle("/inside", list(variant+`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",DEFAULT=YES`))
 		path := "/separate"
 		o := options(s, "")
-		o.Resolve = func(context.Context) (Target, error) { return Target{URL: s.URL(path)}, nil }
+		o.Resolve = func(context.Context, bool) (Target, error) { return Target{URL: s.URL(path)}, nil }
 		l := start(t, o)
 		wantScript(t, l, "|AaBbCc", ErrStalled)
 		path = "/inside"

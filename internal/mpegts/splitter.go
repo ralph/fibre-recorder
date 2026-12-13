@@ -2,6 +2,7 @@ package mpegts
 
 import (
 	"bytes"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -29,23 +30,19 @@ type Part struct {
 // the old part goes on, without the packets that are in the new format.
 //
 // H.264 PPS don't count: they stay in the media, and some encoders keep
-// changing them. The same goes for audio that is converted anyway.
+// changing them. Settle tells which streams count at all.
 type Splitter struct {
 	pmtPID   int // 0: not known yet
 	pat, pmt section
 	tables   [2][]byte // packets of the last PAT and PMT
-	entries  []entry
 	pids     []int
-	partPIDs []int // pids when the current part started
-	streams  map[int]*stream
-	started  bool // a part has
-	settled  bool
-	pending  bool // the format has changed, and the next keyframe starts a new part
+	streams  map[int]*stream // audio and video; nil: not known yet
+	started  bool            // a part has
+	pending  bool            // the format has changed, and the next keyframe starts a new part
 
 	// What arrived since a video access unit began is held back until it's
 	// clear whether that starts a new part.
 	held    []byte
-	changed bool // the next part starts a new format
 	looking *stream
 }
 
@@ -57,6 +54,8 @@ type stream struct {
 	fresh  bool   // its format is only in the part to come
 	next   string // an audio configuration seen once
 	es     []byte // the start of a video access unit
+	// What Settle said, for this part.
+	ignored, silent bool
 }
 
 const (
@@ -67,38 +66,42 @@ const (
 // Push takes whole packets and returns what is clear so far.
 func (s *Splitter) Push(data []byte) []Part {
 	var out []Part
-	clear := make([]byte, 0, len(s.held)+len(data))
+	part := Part{Data: make([]byte, 0, len(s.held)+len(data))}
 	emit := func() {
-		if len(clear) > 0 {
-			part := Part{Data: clear, Changed: s.changed}
-			if s.changed {
-				part.Programme = s.partPIDs
-			}
+		if len(part.Data) > 0 {
 			out = append(out, part)
-			clear, s.changed = nil, false
 		}
 	}
 	for ; len(data) >= PacketSize; data = data[PacketSize:] {
 		p := Packet(data[:PacketSize])
 		v := s.packet(p)
 		if v.unitStart {
-			clear = s.release(clear)
+			part.Data = s.release(part.Data)
 		}
 		if v.cut {
 			emit()
 			s.newPart()
-			clear = slices.Concat(s.tables[0], s.tables[1])
+			part = Part{make([]byte, 0, len(s.tables[0])+len(s.tables[1])+len(s.held)+len(data)), true, s.pids}
+			part.Data = append(append(part.Data, s.tables[0]...), s.tables[1]...)
 		}
-		if !v.drop || v.cut {
+		if !v.drop {
 			s.held = append(s.held, p...)
 		}
 		if s.looking == nil || len(s.held) > maxHeld {
 			s.looking = nil
-			clear = s.release(clear)
+			part.Data = s.release(part.Data)
 		}
 	}
 	emit()
 	return out
+}
+
+// Flush returns what is still held back, at the end of the stream.
+func (s *Splitter) Flush() []Part {
+	if rest := s.release(nil); len(rest) > 0 {
+		return []Part{{Data: rest}}
+	}
+	return nil
 }
 
 // release adds what was held back to the running part, except for the packets
@@ -113,16 +116,15 @@ func (s *Splitter) release(to []byte) []byte {
 	return to
 }
 
-// Rest returns what is still held back, at the end of the stream.
-func (s *Splitter) Rest() []byte { return s.held }
-
 func (s *Splitter) newPart() {
 	for _, st := range s.streams {
+		if st.ignored {
+			st.config, st.shown = "", false // not followed lately
+		}
 		st.shown = st.kind.video() && st.shown // the keyframe belongs to the new part
-		st.fresh = false
+		st.fresh, st.ignored, st.silent = false, false, false
 	}
-	s.partPIDs = s.pids
-	s.changed, s.started, s.pending, s.settled = true, true, false, false
+	s.started, s.pending = true, false
 }
 
 // Ready reports whether every stream of the programme has shown its format
@@ -147,13 +149,34 @@ func (s *Splitter) VideoReady() bool {
 	return false
 }
 
+// hasVideo reports whether there is video whose keyframes count.
 func (s *Splitter) hasVideo() bool {
-	return slices.ContainsFunc(s.entries, func(e entry) bool { return e.kind.video() })
+	for _, st := range s.streams {
+		if st.kind.video() && !st.ignored {
+			return true
+		}
+	}
+	return false
 }
 
-// Settle means that a run starts with the streams that have shown up by now:
-// another one that does is a change.
-func (s *Splitter) Settle() { s.settled = true }
+// Settle tells how the current part is recorded. Changes count in the
+// streams that are copied. Those in ignored may change as they like: they're
+// left out or converted. Any other one is announced but hasn't shown up yet:
+// once it does, that's a change.
+func (s *Splitter) Settle(copied, ignored []int) {
+	for pid, st := range s.streams {
+		switch {
+		case slices.Contains(copied, pid):
+		case slices.Contains(ignored, pid):
+			st.ignored, st.fresh = true, false
+		default:
+			st.silent = true
+			if !st.shown {
+				st.config = "" // from an earlier part
+			}
+		}
+	}
+}
 
 // verdict is what a packet means.
 type verdict struct {
@@ -182,15 +205,15 @@ func (s *Splitter) packet(p Packet) verdict {
 	case pid == s.pmtPID:
 		cut := false
 		if t, ok := s.pmt.add(p); ok {
-			if entries, pids, ok := parsePMT(t); ok {
+			if kinds, pids, ok := parsePMT(t); ok {
 				s.tables[1], s.pids = s.pmt.packets, pids
-				cut = s.programme(entries)
+				cut = s.programme(kinds)
 			}
 		}
 		return verdict{cut: cut, drop: s.pending}
 	}
 	st := s.streams[pid]
-	if st == nil {
+	if st == nil || st.ignored {
 		return verdict{}
 	}
 	payload, start, cut := p.Payload(), p.UnitStart(), false
@@ -207,21 +230,25 @@ func (s *Splitter) packet(p Packet) verdict {
 }
 
 // programme takes the list of streams.
-func (s *Splitter) programme(entries []entry) (cut bool) {
-	if slices.Equal(entries, s.entries) {
+func (s *Splitter) programme(kinds map[int]kind) (cut bool) {
+	old := s.streams
+	if old != nil && maps.EqualFunc(kinds, old, func(k kind, st *stream) bool { return k == st.kind }) {
 		return false
 	}
-	first, old := s.entries == nil, s.streams
-	s.entries, s.looking = entries, nil
-	s.streams = map[int]*stream{}
-	for _, e := range entries {
-		if st := old[e.pid]; st != nil && st.kind == e.kind {
-			s.streams[e.pid] = st
+	s.streams, s.looking = map[int]*stream{}, nil
+	for pid, k := range kinds {
+		if st := old[pid]; st != nil && st.kind == k {
+			s.streams[pid] = st
 		} else {
-			s.streams[e.pid] = &stream{kind: e.kind, fresh: !first}
+			s.streams[pid] = &stream{kind: k, fresh: old != nil}
 		}
 	}
-	return !first && s.change(nil)
+	if !s.hasVideo() {
+		for _, st := range s.streams {
+			st.ignored = false // a video left out so far may be the one now
+		}
+	}
+	return old != nil && s.change(nil)
 }
 
 func (s *Splitter) video(st *stream, payload []byte, unitStart bool) bool {
@@ -283,7 +310,10 @@ func (s *Splitter) audio(st *stream, es []byte) bool {
 func (s *Splitter) set(st *stream, config string) bool {
 	old := st.config
 	st.config, st.shown = config, true
-	return old != config && (old != "" || s.settled || !s.started)
+	if old == "" {
+		return !s.started || st.silent
+	}
+	return old != config
 }
 
 // videoConfig finds what a decoder has to know in the start of an access
