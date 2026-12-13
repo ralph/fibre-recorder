@@ -48,8 +48,9 @@ One Go process. Packages under `internal/`:
 | `m3u`, `xmltv` | Lenient, size-limited parsers (fuzzed). |
 | `library` | Stores playlists, channels and programmes; refreshes them (playlist daily, guide every 6 h by default); resolves a channel to its current stream URL. |
 | `source` | `ts`: HTTP byte stream. `hls`: our HLS client (pin one variant, follow the media sequence, fetch segments in order, line up a separate audio rendition). Both hand over chunks with run boundaries and known gaps, and go on after an error when asked again (decision 26). Uses `hls` (playlist parser) and `mediatime` (first timestamp of a segment). |
+| `mpegts` | Packets and programme tables; finds where the format of a transport stream changes and cuts it there. |
 | `ffmpeg` | Process supervisor: argument arrays, own process group, bounded stderr capture, EOF-then-SIGTERM-then-SIGKILL stop, probing, track map. `-protocol_whitelist pipe,file`. |
-| `recorder` | One job per recording: runs, reconnect backoff, wall-clock deadline, gap accounting, progress in the store. |
+| `recorder` | One job per recording: runs and their manifests, live playlist, reconnect backoff, end, disk reserve, gap accounting, verdict. Knows no database: events and the result go to its caller (decision 27). |
 | `finalize` | Join runs into MP4 parts, validate, write the byte-range index, thumbnail. Idempotent. |
 | `scheduler` | Timers, concurrency and per-playlist limits, conflicts, guide-follow, restart reconciliation. |
 | `api`, `auth`, `media`, `discovery`, `store`, `clock` | HTTP handlers from the OpenAPI contract; tokens, pairing, rate limits; media serving; Bonjour; SQLite; time source. |
@@ -109,7 +110,7 @@ scheduled ──start──► recording ──end / stop──► finalizing �
 
 ### 6.2 Start
 
-At effective start minus 30 s: resolve the channel's stream URL from the stored playlist. If the request fails, refresh the playlist once and retry. Open the source, then let ffmpeg probe it (bounded, 10 s).
+At effective start minus 30 s: resolve the channel's stream URL from the stored playlist. If the request fails, refresh the playlist once and retry. Open the source, then let ffmpeg probe it (bounded, 10 s). What arrives before the effective start is kept: cutting it off would cost a picture group.
 
 **Track map** (deterministic): the first video stream (if several, the highest resolution); every audio stream. AAC, AC-3 and E-AC-3 are copied (copied AAC from TS needs `-bsf:a aac_adtstoasc`, M0); MP2 is converted to AAC (128 kbit/s per stereo pair, event `audio_converted`). Subtitles and data streams are skipped in M1 (event `track_skipped`). Video is always copied; MPEG-2 or any video codec not in {H.264, HEVC} sets `apple_playable = false`. For HLS sources, one variant is pinned for the whole recording (the highest bandwidth with video ≤ 1080p; `sources.max_height` changes the limit, 0 removes it).
 
@@ -118,11 +119,12 @@ At effective start minus 30 s: resolve the channel's stream URL from the stored 
 ### 6.3 Runs
 
 - ffmpeg reads from `pipe:0` (plus `pipe:3` for a separate audio rendition) and writes `runs/NNN/init.mp4` and `runs/NNN/seg-NNNNN.m4s`, about 6 s each, cut at keyframes.
-- **Run boundaries without a reconnect:** a source discontinuity, an init change, or a format change that Go sees in the stream (TS: new PMT version, changed H.264/HEVC SPS or PPS, changed audio configuration; HLS: the boundaries from §6.2) ends the current run and starts a new ffmpeg process on the same connection. So a mid-broadcast switch (ads in another resolution, an added Dolby track) never ends up inside one init segment. Each run records its format fingerprint (§6.4) in its manifest.
-- **Run manifest:** `runs/NNN/run.json` (format fingerprint, wall-clock start, first and last media timestamps, program date-time if known, segment list) is rewritten atomically after each segment. It's the durable record of what a run contains; segments not listed in it don't exist for playback or finalize.
-- Go publishes the served playlist atomically (write temporary file, rename): an `EVENT` playlist over all runs with `EXT-X-DISCONTINUITY` and a fresh `EXT-X-MAP` at each run boundary.
+- **Run boundaries without a reconnect:** a source discontinuity, an init change, or a format change that Go sees in the stream (TS: other streams in the PMT, changed H.264 or HEVC SPS, HEVC PPS or MPEG-2 picture size, changed AAC, AC-3 or E-AC-3 configuration; HLS: the boundaries from §6.2) ends the current run and starts a new ffmpeg process on the same connection. Every run starts at a keyframe, so a change between two keyframes takes effect at the next one. So a mid-broadcast switch (ads in another resolution, an added Dolby track) never ends up inside one init segment. Each run records its format fingerprint (§6.4) in its manifest.
+- **Run manifest:** `runs/NNN/run.json` (format fingerprint, start by the stream's program date-time or our clock, seconds missing before the run, segments with duration and size) is rewritten atomically after each segment. It's the durable record of what a run contains; segments not listed in it don't exist for playback or finalize.
+- Go publishes the served playlist `runs/live.m3u8` atomically (write temporary file, rename): an `EVENT` playlist over all runs with `EXT-X-DISCONTINUITY` and a fresh `EXT-X-MAP` at each run boundary.
 - **Errors:** source error, stall (no data for 15 s; for HLS no new segment for 15 s or three target durations, whichever is longer) or ffmpeg exit → new run after backoff (1 s, doubling, max 30 s) until the window ends. Gaps are measured on the wall clock and recorded as events. No busy loops.
 - **End:** at effective end Go closes the pipe; ffmpeg finishes on EOF. For HLS sources with `EXT-X-PROGRAM-DATE-TIME`, capture continues until a segment's date-time passes the effective end (bounded: at most 2 minutes past it), because a live edge lags behind the wall clock. Without date-time the wall clock decides. `completed` is judged on media coverage (date-time where known, else wall clock minus gaps), with the tolerance below. After 10 s: SIGTERM to the process group; after 5 s more: SIGKILL.
+- **Verdict:** missing media is a late start, plus the gaps, plus what's missing at the end. Up to `gap_tolerance` (10 s) in total the recording is `completed`.
 - **Disk:** free space under `/recordings` is checked before start and every 10 s. Below `disk_reserve` (default 2 GB) every capture stops cleanly and becomes `partial`/`failed` with `disk_full`. Nothing is deleted automatically.
 
 ### 6.4 Finalize
