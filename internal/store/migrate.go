@@ -46,6 +46,45 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 	return out, nil
 }
 
+// newest is the highest migration version in fsys.
+func newest(all []migration) int {
+	if len(all) == 0 {
+		return 0
+	}
+	return all[len(all)-1].version
+}
+
+// appliedVersions reads the migration ledger. A database without one gives
+// (nil, false) when it is empty and an error when it holds other tables.
+func (s *Store) appliedVersions(ctx context.Context) (map[int]bool, bool, error) {
+	var hasLedger bool
+	var objects int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FILTER (WHERE name = 'schema_migrations'), count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'`).Scan(&hasLedger, &objects); err != nil {
+		return nil, false, err
+	}
+	if !hasLedger {
+		if objects > 0 {
+			return nil, false, fmt.Errorf("the database has tables but no fibre-recorder migration history: is it another program's file?")
+		}
+		return nil, false, nil
+	}
+	applied := map[int]bool{}
+	rows, err := s.db.QueryContext(ctx, `SELECT version FROM schema_migrations`)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			return nil, false, err
+		}
+		applied[v] = true
+	}
+	return applied, true, rows.Err()
+}
+
 func (s *Store) migrate(ctx context.Context, fsys fs.FS, backupDir string) error {
 	all, err := loadMigrations(fsys)
 	if err != nil {
@@ -53,40 +92,14 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, backupDir string) error
 	}
 	// Nothing is written before the snapshot below: the ledger is created in
 	// the migration transaction.
-	var hasLedger bool
-	var objects int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT count(*) FILTER (WHERE name = 'schema_migrations'), count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'`).Scan(&hasLedger, &objects); err != nil {
-		return err
-	}
-	applied := map[int]bool{}
-	if !hasLedger {
-		if objects > 0 {
-			return fmt.Errorf("the database has tables but no fibre-recorder migration history: is it another program's file?")
-		}
-		return s.apply(ctx, all)
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT version FROM schema_migrations`)
+	applied, hasLedger, err := s.appliedVersions(ctx)
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
-		var v int
-		if err := rows.Scan(&v); err != nil {
-			rows.Close()
-			return err
-		}
-		applied[v] = true
+	if !hasLedger {
+		return s.apply(ctx, all)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	known := 0
-	if len(all) > 0 {
-		known = all[len(all)-1].version
-	}
+	known := newest(all)
 	for v := range applied {
 		if v > known {
 			return fmt.Errorf("database schema version %d is newer than this fibre-recorder knows (%d): use a newer release or restore a snapshot", v, known)
@@ -102,13 +115,33 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, backupDir string) error
 	if len(pending) == 0 {
 		return nil
 	}
-	{ // an existing database: keep a copy before changing it
-		name := fmt.Sprintf("pre-migration-%03d-%s.db", pending[0].version, time.Now().UTC().Format("20060102T150405Z"))
-		if err := s.Snapshot(ctx, filepath.Join(backupDir, name)); err != nil {
-			return fmt.Errorf("snapshot before migration: %w", err)
-		}
+	// An existing database: keep a copy before changing it.
+	name := fmt.Sprintf("pre-migration-%03d-%s.db", pending[0].version, time.Now().UTC().Format("20060102T150405Z"))
+	if err := s.Snapshot(ctx, filepath.Join(backupDir, name)); err != nil {
+		return fmt.Errorf("snapshot before migration: %w", err)
 	}
 	return s.apply(ctx, pending)
+}
+
+// checkCurrent fails unless every migration in fsys is applied and no newer
+// one is: tools that write must not run against another version's schema.
+func (s *Store) checkCurrent(ctx context.Context, fsys fs.FS) error {
+	all, err := loadMigrations(fsys)
+	if err != nil {
+		return err
+	}
+	applied, _, err := s.appliedVersions(ctx)
+	if err != nil {
+		return err
+	}
+	have := 0
+	for v := range applied {
+		have = max(have, v)
+	}
+	if want := newest(all); have != want || len(applied) != len(all) {
+		return fmt.Errorf("database schema version %d, but this fibre-recorder needs %d: start the matching server once, then retry", have, want)
+	}
+	return nil
 }
 
 // apply runs all pending migrations in one transaction, so a failed upgrade

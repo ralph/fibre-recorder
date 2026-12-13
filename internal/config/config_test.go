@@ -130,3 +130,14 @@ func TestLoadRefusesNonRegularFile(t *testing.T) {
 		t.Fatalf("got %v, want a refusal without blocking", err)
 	}
 }
+
+func TestAdminTokenPath(t *testing.T) {
+	cfg := Defaults("linux", "")
+	if got := cfg.AdminTokenPath(); got != "/config/admin-token" {
+		t.Errorf("default: %q", got)
+	}
+	cfg.AdminTokenFile = "/run/secrets/fr-admin"
+	if got := cfg.AdminTokenPath(); got != "/run/secrets/fr-admin" {
+		t.Errorf("configured: %q", got)
+	}
+}

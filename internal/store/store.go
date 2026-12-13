@@ -49,6 +49,36 @@ func OpenExisting(ctx context.Context, path string) (*Store, error) {
 	return connect(ctx, path, "mode=ro&_pragma=busy_timeout(5000)")
 }
 
+// OpenCurrent opens the existing database at path for writing, without
+// migrating it, and only if its schema is exactly this binary's: for
+// commands such as `fibre-recorder pair` that run next to the server.
+func OpenCurrent(ctx context.Context, path string) (*Store, error) {
+	sub, err := fs.Sub(migrations, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	return openCurrent(ctx, path, sub)
+}
+
+func openCurrent(ctx context.Context, path string, fsys fs.FS) (*Store, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("no database at %s (start the server once first): %w", path, err)
+	}
+	s, err := connect(ctx, path, serverParams)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkCurrent(ctx, fsys); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
 func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, error) {
 	// The driver takes a file: URI, where a relative path would read as a host name.
 	path, err := filepath.Abs(path)
