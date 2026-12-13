@@ -6,12 +6,8 @@ import (
 	"encoding/binary"
 	"math"
 	"time"
-)
 
-// PacketSize is the size of an MPEG-TS packet, SyncByte its first byte.
-const (
-	PacketSize = 188
-	SyncByte   = 0x47
+	"fibre-recorder/internal/mpegts"
 )
 
 // Stamp is a media timestamp. Stamps of one stream can be subtracted.
@@ -39,29 +35,21 @@ func (s Stamp) Sub(b Stamp) time.Duration {
 // First is the first timestamp in data: of its video if it has any, else of
 // its first track. data is MPEG-TS packets, or fMP4 fragments for init.
 func First(init, data []byte) (Stamp, bool) {
-	if len(data) > 0 && data[0] == SyncByte {
+	if len(data) > 0 && data[0] == mpegts.SyncByte {
 		return firstTS(data)
 	}
 	return firstMP4(init, data)
 }
 
 func firstTS(data []byte) (first Stamp, found bool) {
-	for ; len(data) >= PacketSize; data = data[PacketSize:] {
-		p := data[:PacketSize]
-		const hasPayload, hasAdaptation, unitStart = 0x10, 0x20, 0x40
-		if p[0] != SyncByte || p[1]&unitStart == 0 || p[3]&hasPayload == 0 {
-			continue
-		}
-		at := 4
-		if p[3]&hasAdaptation != 0 {
-			at += 1 + int(p[4])
-		}
+	for ; len(data) >= mpegts.PacketSize; data = data[mpegts.PacketSize:] {
+		p := mpegts.Packet(data[:mpegts.PacketSize])
 		// PES header: 00 00 01, stream id, length (2), flags (2), header
 		// length, then the PTS.
-		if at+14 > PacketSize {
+		h := p.Payload()
+		if !p.UnitStart() || len(h) < 14 {
 			continue
 		}
-		h := p[at:]
 		id := h[3]
 		video, audio := id&0xf0 == 0xe0, id&0xe0 == 0xc0 || id == 0xbd // 0xbd: AC-3, E-AC-3
 		if h[0] != 0 || h[1] != 0 || h[2] != 1 || !(video || audio) || h[7]&0x80 == 0 {

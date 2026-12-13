@@ -17,10 +17,12 @@ import (
 
 // Media describes a synthetic programme: a test picture and a tone.
 type Media struct {
-	Video  string // an ffmpeg encoder, default libx264; "none": no video
-	Audio  string // an ffmpeg encoder, default aac; "none": no audio
-	Size   string // default 320x180
-	Length time.Duration
+	Video string // an ffmpeg encoder, default libx264; "none": no video
+	Audio string // an ffmpeg encoder, default aac; "none": no audio
+	Size  string // default 320x180
+	// Channels of the audio, default 2.
+	Channels int
+	Length   time.Duration
 	// Segment is the HLS segment length, default 2 s. Pictures have a
 	// keyframe every second.
 	Segment time.Duration
@@ -86,7 +88,7 @@ func (m Media) args() []string {
 	}
 	if audio != "none" {
 		in = append(in, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
-		out = append(out, "-c:a", audio, "-ac", "2", "-b:a", "128k")
+		out = append(out, "-c:a", audio, "-ac", strconv.Itoa(cmp.Or(m.Channels, 2)), "-b:a", "128k")
 	}
 	return append(append(in, out...), "-t", seconds(m.Length))
 }

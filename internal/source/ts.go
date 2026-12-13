@@ -6,11 +6,11 @@ import (
 	"io"
 	"time"
 
-	"fibre-recorder/internal/mediatime"
+	"fibre-recorder/internal/mpegts"
 )
 
 const (
-	packet = mediatime.PacketSize
+	packet = mpegts.PacketSize
 	// syncPackets in a row have to start with a sync byte before we trust
 	// that they are packets.
 	syncPackets = 4
@@ -27,7 +27,7 @@ const (
 func tsStart(b []byte) (int, bool) {
 	for at := range min(packet, len(b)) {
 		n := 0
-		for i := at; i < len(b) && b[i] == mediatime.SyncByte; i += packet {
+		for i := at; i < len(b) && b[i] == mpegts.SyncByte; i += packet {
 			n++
 			if i+packet >= len(b) && n >= syncPackets {
 				return at, true
@@ -95,7 +95,7 @@ func (t *tsReader) packets() ([]byte, error) {
 		}
 		b, _ := t.r.Peek(t.r.Buffered() / packet * packet)
 		n := 0
-		for n < len(b) && b[n] == mediatime.SyncByte {
+		for n < len(b) && b[n] == mpegts.SyncByte {
 			n += packet
 		}
 		if n == 0 {

@@ -16,7 +16,7 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/hls"
-	"fibre-recorder/internal/mediatime"
+	"fibre-recorder/internal/mpegts"
 	"fibre-recorder/internal/testutil/streams"
 )
 
@@ -135,7 +135,7 @@ func TestTSResync(t *testing.T) {
 		media, _ := record(t, l)
 		got := media[Main]
 		for i := 0; i < len(got); i += packet {
-			if got[i] != mediatime.SyncByte {
+			if got[i] != mpegts.SyncByte {
 				t.Fatalf("no sync byte at %d", i)
 			}
 		}
@@ -664,7 +664,7 @@ func TestCheckSegment(t *testing.T) {
 		"ADTS":             {[]byte{0xff, 0xf1, 0, 0, 0, 0, 0, 0}, false, 0, ErrUnsupported},
 		"error page":       {[]byte("<html>hunter2</html>"), false, 0, nil},
 		"nothing":          {nil, false, 0, nil},
-		"one sync byte on": {[]byte{mediatime.SyncByte}, false, 0, nil},
+		"one sync byte on": {[]byte{mpegts.SyncByte}, false, 0, nil},
 	} {
 		got, err := checkSegment(c.in, c.init)
 		if len(got) != c.len || (err == nil) != (c.len > 0) || c.err != nil && !errors.Is(err, c.err) || c.err == nil && errors.Is(err, ErrUnsupported) {

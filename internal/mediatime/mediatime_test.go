@@ -4,12 +4,14 @@ import (
 	"encoding/binary"
 	"testing"
 	"time"
+
+	"fibre-recorder/internal/mpegts"
 )
 
 // pes is one TS packet that starts a PES packet with a PTS.
 func pes(streamID byte, pts int64, adaptation int) []byte {
-	p := make([]byte, PacketSize)
-	p[0], p[1], p[2], p[3] = SyncByte, 0x41, 0, 0x10
+	p := make([]byte, mpegts.PacketSize)
+	p[0], p[1], p[2], p[3] = mpegts.SyncByte, 0x41, 0, 0x10
 	at := 4
 	if adaptation >= 0 {
 		p[3], p[4] = 0x30, byte(adaptation)
