@@ -146,7 +146,7 @@ func TestAdminTokenPath(t *testing.T) {
 
 func TestDisplayName(t *testing.T) {
 	cfg := Defaults("linux", "")
-	if h, _ := os.Hostname(); h != "" && cfg.DisplayName() != h {
+	if h, _ := os.Hostname(); h != "" && cfg.DisplayName() != strings.TrimSuffix(h, ".local") {
 		t.Errorf("empty name: %q, want the host name %q", cfg.DisplayName(), h)
 	}
 	cfg.Name = "Recorder 2"

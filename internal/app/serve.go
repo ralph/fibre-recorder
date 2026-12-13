@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"fibre-recorder/internal/buildinfo"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/discovery"
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/ffmpeg"
 	"fibre-recorder/internal/finalize"
@@ -200,6 +202,11 @@ func Serve(ctx context.Context, o Options) error {
 			errc <- srv.Serve(ln)
 		}
 	}()
+	if s, ok := announced(cfg, ln.Addr(), serverID, func() string { return current.Load().DisplayName() }); ok {
+		done := make(chan struct{})
+		go func() { defer close(done); discovery.Run(ctx, s, clock.Real{}, log) }()
+		defer func() { cancel(); <-done }()
+	}
 	log.Info("listening", "addr", ln.Addr().String(), "version", buildinfo.Version, "exposure", cfg.Exposure)
 	if o.Ready != nil {
 		o.Ready(ln.Addr().String())
@@ -225,6 +232,19 @@ func Serve(ctx context.Context, o Options) error {
 			reload(o, &current, log)
 		}
 	}
+}
+
+// announced is what Bonjour says about the server. It's false if apps on the
+// local network couldn't use what they find: on the internet the server is
+// reached by its public name, for which its certificate or its proxy is made.
+func announced(cfg config.Config, listen net.Addr, serverID string, name func() string) (discovery.Service, bool) {
+	a := netip.MustParseAddrPort(listen.String())
+	s := discovery.Service{ID: serverID, Name: name, Port: int(a.Port()), TLS: cfg.TLS.CertFile != ""}
+	ip := a.Addr().Unmap()
+	if !ip.IsUnspecified() {
+		s.Addr = ip
+	}
+	return s, cfg.Exposure == "lan" && !ip.IsLoopback()
 }
 
 // firstPairingCode logs a pairing code while no device is paired, so the

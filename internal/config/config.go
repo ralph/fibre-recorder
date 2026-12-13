@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"fibre-recorder/internal/weburl"
@@ -75,7 +76,7 @@ func (c Config) DisplayName() string {
 		return c.Name
 	}
 	if h, err := os.Hostname(); err == nil && h != "" {
-		return h
+		return strings.TrimSuffix(h, ".local") // as macOS has it
 	}
 	return "Fibre Recorder"
 }
