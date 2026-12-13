@@ -30,6 +30,7 @@ const (
 	codeTooManyFailures      problemCode = "too_many_failures"
 	codePairingCodeInvalid   problemCode = "pairing_code_invalid"
 	codeNotFound             problemCode = "not_found"
+	codeLimitReached         problemCode = "limit_reached"
 	codePublicAddressRefused problemCode = "public_address_refused"
 	codeProxyRequired        problemCode = "proxy_required"
 	codeHTTPSRequired        problemCode = "https_required"
@@ -38,7 +39,7 @@ const (
 
 var problemCodes = []problemCode{
 	codeInvalidRequest, codeBodyTooLarge, codeUnauthorized, codeTokenInvalid, codeTooManyFailures,
-	codePairingCodeInvalid, codeNotFound, codePublicAddressRefused, codeProxyRequired,
+	codePairingCodeInvalid, codeNotFound, codeLimitReached, codePublicAddressRefused, codeProxyRequired,
 	codeHTTPSRequired, codeInternal,
 }
 

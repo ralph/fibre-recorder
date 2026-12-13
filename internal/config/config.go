@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"time"
+
+	"fibre-recorder/internal/weburl"
 )
 
 // FileName is the config file's name inside the data folder.
@@ -153,8 +154,7 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.PublicURL != "" {
-		u, err := url.Parse(c.PublicURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if weburl.Abs(c.PublicURL, nil, 2048) == "" {
 			bad("public_url: %q is not an http or https address", c.PublicURL)
 		}
 	}

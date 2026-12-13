@@ -3,9 +3,11 @@ package api
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,8 @@ import (
 	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/egress"
+	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/store"
 )
 
@@ -30,6 +34,20 @@ type fixture struct {
 	clk   *clock.Fake
 	cfg   config.Config
 	logs  bytes.Buffer
+	lib   *library.Library
+	net   fakeNet
+}
+
+// fakeNet serves bodies by URL to the library; a missing URL is a 404.
+type fakeNet map[string]string
+
+func (n fakeNet) Fetch(_ context.Context, req egress.Request) (*egress.Response, error) {
+	body, ok := n[req.URL]
+	if !ok {
+		return nil, &egress.Error{URL: "http://iptv.example.invalid/•••", Err: &egress.StatusError{Code: 404}}
+	}
+	u, _ := url.Parse(req.URL)
+	return &egress.Response{Body: io.NopCloser(strings.NewReader(body)), URL: u, Status: 200}, nil
 }
 
 // newFixture is a full handler on a real database. change adjusts the settings.
@@ -54,14 +72,19 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 		change(&f.cfg)
 	}
 	f.auth = auth.New(st.DB(), f.clk)
+	log := slog.New(slog.NewTextHandler(&f.logs, nil))
+	f.net = fakeNet{}
+	f.lib = library.New(st.DB(), f.clk, f.net, func() *config.Config { return &f.cfg }, log)
 	f.h = NewHandler(Deps{
 		DB:       st,
 		Auth:     f.auth,
+		Library:  f.lib,
+		Clock:    f.clk,
 		Admin:    admin,
 		Limiter:  auth.NewLimiter(f.clk),
 		Config:   func() *config.Config { return &f.cfg },
 		ServerID: "test-server-id",
-		Log:      slog.New(slog.NewTextHandler(&f.logs, nil)),
+		Log:      log,
 	})
 	return f
 }

@@ -23,6 +23,8 @@ import (
 	"fibre-recorder/internal/buildinfo"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/egress"
+	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/logging"
 	"fibre-recorder/internal/store"
 )
@@ -107,12 +109,24 @@ func Serve(ctx context.Context, o Options) error {
 	// Runs before the deferred st.Close: no snapshot may outlive the database.
 	defer func() { cancel(); <-backupDone }()
 
+	// One egress client for every fetch: it holds the connection pools.
+	fetcher := egress.New(egress.Options{
+		AllowPrivate: func() bool { return current.Load().Sources.AllowPrivate },
+		UserAgent:    "fibre-recorder/" + buildinfo.Version,
+	})
+	lib := library.New(st.DB(), clock.Real{}, fetcher, current.Load, log)
+	libDone := make(chan struct{})
+	go func() { defer close(libDone); lib.Run(ctx) }()
+	defer func() { cancel(); <-libDone }()
+
 	srv := &http.Server{
 		Handler: api.NewHandler(api.Deps{
 			DB:       st,
 			Auth:     devices,
+			Library:  lib,
 			Admin:    admin,
 			Limiter:  auth.NewLimiter(clock.Real{}),
+			Clock:    clock.Real{},
 			Config:   current.Load,
 			ServerID: serverID,
 			Log:      log,
