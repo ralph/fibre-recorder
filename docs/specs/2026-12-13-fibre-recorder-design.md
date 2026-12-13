@@ -1,0 +1,331 @@
+# Fibre Recorder: design
+
+Status: draft for review, 13 December 2026. Sources: [`../handover.md`](../handover.md) (the original brief) and [`../decisions.md`](../decisions.md) (decisions 0–18, which win where they differ from the brief). This spec is the self-contained reference for planning and implementation.
+
+## 1. Goal
+
+Fibre Recorder is a headless, self-hosted IPTV recorder. It imports M3U playlists and XMLTV guides, records programmes from MPEG-TS and HLS streams, and serves the recordings as HLS to Fibre Tuner (iOS, iPadOS, macOS, tvOS) and to any other client. It runs in Docker (Synology and other NAS, Linux, Raspberry Pi) and natively on a Mac. No cloud account, no external database, no other services.
+
+It must work out of the box: sensible defaults, one config file that lists every option, pairing without typing tokens. It will be open-sourced, so nothing private goes into the repository (decision 0).
+
+**Not in scope:** DRM circumvention, redistributing streams, a web UI (M1), recording sources other than playlists the user adds.
+
+## 2. Glossary
+
+- **Playlist:** an M3U file the user adds (URL, optional XMLTV guide URL). Both URLs are secrets.
+- **Channel:** an entry in a playlist, with a stable id across refreshes.
+- **Programme:** a guide entry (XMLTV `programme`) for a channel.
+- **Recording:** one scheduled capture of a channel over a time window, and its result.
+- **Run:** one continuous connection-and-ffmpeg process within a recording. Reconnects start new runs.
+- **Part:** one MP4 file of a finished recording. Usually one; a format change between runs makes more.
+- **Session:** a scoped, expiring playback grant whose token is part of the media URL path.
+
+## 3. Architecture
+
+```text
+Fibre Tuner · third-party clients · curl
+        │  REST /api/v1 (device token) · signed HLS paths · Bonjour
+        ▼
+  api ── auth (admin token, device tokens, pairing codes)
+   │
+   ├─ library ── playlists (M3U) → channels       ┐
+   │             guide (XMLTV) → programmes       ├─ every fetch via egress
+   ├─ scheduler ── timers, conflicts, guide-follow │
+   ├─ recorder ── one job per recording            │
+   │     source (TS reader | HLS client) ──────────┘
+   │       └─ pipe ─► ffmpeg (no network) ─► fMP4 segments + EVENT playlist
+   │     finalizer ─► join to .mp4, byte-range index, ffprobe, thumbnail
+   ├─ media ── serves index / MP4 ranges / live segments behind sessions
+   └─ store ── SQLite (WAL, migrations), daily snapshots
+```
+
+One Go process. Packages under `internal/`:
+
+| Package | Responsibility |
+|---|---|
+| `config` | Defaults < TOML file < `FIBRE_RECORDER_*` env < flags (§9). Writes the commented default file on first start. |
+| `egress` | The only outbound HTTP client. Its dialer checks each resolved address at connect time against the source policy (§8.2), so redirects, nested manifests and DNS rebinding are covered. Caps response sizes, sets timeouts. |
+| `m3u`, `xmltv` | Lenient, size-limited parsers (fuzzed). |
+| `library` | Stores playlists, channels and programmes; refreshes them (playlist daily, guide every 6 h by default); resolves a channel to its current stream URL. |
+| `source` | `ts`: HTTP byte stream. `hls`: our HLS client (pin one variant, follow the media sequence, fetch segments in order, separate audio renditions on a second reader). Both emit data plus events (gap, end, error). |
+| `ffmpeg` | Process supervisor: argument arrays, own process group, bounded stderr capture, EOF-then-SIGTERM-then-SIGKILL stop, probing, track map. `-protocol_whitelist pipe,file`. |
+| `recorder` | One job per recording: runs, reconnect backoff, wall-clock deadline, gap accounting, progress in the store. |
+| `finalize` | Join runs into MP4 parts, validate, write the byte-range index, thumbnail. Idempotent. |
+| `scheduler` | Timers, concurrency and per-playlist limits, conflicts, guide-follow, restart reconciliation. |
+| `api`, `auth`, `media`, `discovery`, `store`, `clock` | HTTP handlers from the OpenAPI contract; tokens, pairing, rate limits; media serving; Bonjour; SQLite; time source. |
+
+Test seams: `clock.Clock`, the `egress` resolver/dialer, `source.Source`, the ffmpeg runner, the free-space provider. No other speculative interfaces.
+
+## 4. Data
+
+SQLite in WAL mode with a busy timeout and versioned migrations. Times are stored in UTC and exposed as RFC 3339. Ids are opaque (UUIDv7).
+
+| Table | Fields | Rules |
+|---|---|---|
+| `playlists` | id, name, `client_ref`, url†, guide_url†, connection_limit, refresh state, last error, timestamps | † never returned in full (API shows `https://host/•••`), never logged. |
+| `channels` | id, playlist_id, name, number, group, logo, tvg_id, stream_url†, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL. Missing from a refresh → `gone_at` set, row kept. |
+| `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day. No XMLTV id: identity is (channel, start, title). |
+| `recordings` | id, title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, episode, original start/end), follow_guide, scheduled start/end, padding before/after, effective start/end, status, failure_reason, playback_available, apple_playable, media info (per track codec, language), duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). |
+| `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `moved_by_guide`, `conflict`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `finished`, `failed`. |
+| `devices` | id, name, token_hash, created, last_seen, revoked_at | Pairing codes are in memory only. |
+| `idempotency_keys` | key, fingerprint, response, created | Kept 24 h. |
+
+Resume positions are M2.
+
+## 5. Recording states
+
+```text
+scheduled ──start──► recording ──end / stop──► finalizing ──► completed
+    │                    │                         └────────► partial
+    │ cancel             │ window over, no media ───────────► failed
+    ▼                    ▼
+ cancelled            (restart: new run if window open, else finalizing)
+```
+
+- Transitions are atomic (`UPDATE … WHERE id = ? AND status = ?`) and each writes an event.
+- **Cancel** without media → `cancelled`. Cancel with media → stop, finalize → `partial`, reason `stopped_by_user`. Material is never discarded implicitly.
+- **`completed`:** the whole effective window was captured, gaps within the tolerance (default 10 s total).
+- **`partial`:** playable media, but the start was missed, gaps exceeded the tolerance, or it was stopped. Reasons: `late_start`, `gaps`, `stopped_by_user`, `disk_full`, `conflict`.
+- **`failed`:** no playable media. Reasons: `missed`, `source_unavailable`, `unsupported_format`, `disk_full`, `internal`.
+- `playback_available` is independent of status: true from the first segment on (watch while recording).
+- `DELETE` removes metadata and media. Refused (`409`) in `recording` and `finalizing`.
+
+## 6. Recording engine
+
+### 6.1 Scheduling
+
+- Create validates the channel, the window (end in the future, length ≤ `max_duration`, default 12 h) and padding (defaults 2 min before, 10 min after). The recording is committed before the response.
+- `start_at` in the past with `end_at` in the future: start now, event `late_start`, and the result can at best be `partial`.
+- **Conflicts:** if the effective window would exceed `max_concurrent` (default 2) at any moment, `POST` returns `409` (problem details) listing the overlapping recordings. Nothing is dropped silently.
+- **Per-playlist connection limit** (unset by default): when two recordings on a limited playlist overlap only through padding, the earlier one ends at the later one's start (event on both). A real overlap beyond the limit is a `409` like above.
+- Runtime overlaps (from guide moves, §6.5): the recording that started first keeps running; the other starts when a slot frees (`partial`, reason `conflict`).
+
+### 6.2 Start
+
+At effective start minus 30 s: resolve the channel's stream URL from the stored playlist. If the request fails, refresh the playlist once and retry. Open the source, then let ffmpeg probe it (bounded, 10 s).
+
+**Track map** (deterministic): the first video stream (if several, the highest resolution); every audio stream. AAC, AC-3 and E-AC-3 are copied; MP2 is converted to AAC (128 kbit/s per stereo pair, event `audio_converted`). Subtitles and data streams are skipped in M1 (event `track_skipped`). Video is always copied; MPEG-2 or any video codec not in {H.264, HEVC} sets `apple_playable = false`. For HLS sources, one variant is pinned for the whole recording (the highest bandwidth with video ≤ 1080p unless configured otherwise).
+
+### 6.3 Runs
+
+- ffmpeg reads from `pipe:0` (plus `pipe:3` for a separate audio rendition) and writes `runs/NNN/init.mp4` and `runs/NNN/seg-NNNNN.m4s`, about 6 s each, cut at keyframes.
+- Go publishes the served playlist atomically (write temporary file, rename): an `EVENT` playlist over all runs with `EXT-X-DISCONTINUITY` and a fresh `EXT-X-MAP` at each run boundary.
+- **Errors:** source error, stall (no data for 15 s) or ffmpeg exit → new run after backoff (1 s, doubling, max 30 s) until the window ends. Gaps are measured on the wall clock and recorded as events. No busy loops.
+- **End:** at effective end (wall clock, not media time) Go closes the pipe; ffmpeg finishes on EOF. After 10 s: SIGTERM to the process group; after 5 s more: SIGKILL.
+- **Disk:** free space under `/recordings` is checked before start and every 10 s. Below `disk_reserve` (default 2 GB) every capture stops cleanly and becomes `partial`/`failed` with `disk_full`. Nothing is deleted automatically.
+
+### 6.4 Finalize
+
+Idempotent; safe to re-run after a crash.
+
+1. Group consecutive runs with the same format (codecs, resolution, track layout). Each group → one part: ffmpeg concat demuxer, `-c copy`, fragmented MP4 (`frag_keyframe`, about 6 s fragments) with a `sidx` so ordinary players seek well. Usually one part (`recording.mp4`); otherwise `part1.mp4`, `part2.mp4`, …
+2. Validate each part with ffprobe: streams as expected, duration within 2 % of the runs' sum.
+3. Go scans the `moof` boxes and writes `index.m3u8` (VOD, `EXT-X-BYTERANGE`, `EXT-X-MAP` per part, `EXT-X-DISCONTINUITY` between parts, `EXT-X-ENDLIST`).
+4. Write to temporary names, fsync, rename.
+5. Delete `runs/` only after validation **and** once no session from the live phase is open. Until then live sessions keep the segment playlist (with `EXT-X-ENDLIST` appended); new sessions get `index.m3u8`.
+6. Thumbnail (JPEG at about 10 % of the duration) asynchronously; failure only logs an event.
+
+On-disk layout per recording: `/recordings/<yyyy>/<channel> - <title> - <date> <time> [<short id>]/` with `recording.mp4` (or parts), `index.m3u8`, `thumbnail.jpg`, `recording.json` (metadata snapshot, so the folder is self-describing). The name is sanitised; the database stores the relative path.
+
+### 6.5 Following the guide
+
+A recording created from a programme stores its snapshot and `follow_guide = true`. After every guide refresh and until the effective end: find the programme on the same channel with the same title whose start is nearest to the last known start, within ±3 h. If found and the times differ, move start and end (event `moved_by_guide` with old and new times). Once capture is running the end may only move later. No match: keep the last known times. Moves that create conflicts follow §6.1.
+
+### 6.6 Restart recovery
+
+On start: rebuild timers for `scheduled`. `recording` with the window still open → new run (the downtime is a gap); window over → `finalizing`. `finalizing` → run the finalizer again. A `scheduled` recording whose window passed while the recorder was down → `failed`, reason `missed`. Missed time is never reported as recorded.
+
+## 7. API
+
+Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `net/http` routing. JSON; errors as RFC 9457 problem details; cursor pagination with stable order; ETags on lists. Clients poll in M1 (server-sent events in M2).
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/healthz`, `/readyz` | No auth, no secrets. Ready = database and media root usable. |
+| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`), limits. Nothing advertised before it works. |
+| POST | `/api/v1/pair` | `{code, device_name}` → `{device_id, token}`. The only unauthenticated API call. Rate-limited. |
+| POST | `/api/v1/pairing-codes` | An authenticated client asks for a code to pair another device ("add device"). |
+| GET, DELETE | `/api/v1/devices`, `/api/v1/devices/{id}` | List and revoke. |
+| POST, GET | `/api/v1/playlists` | Add `{name, url, guide_url?, client_ref?, connection_limit?}` → 201, first refresh runs asynchronously. List shows redacted URLs and refresh state. |
+| GET, PATCH, DELETE | `/api/v1/playlists/{id}` | `DELETE` with scheduled or running recordings on its channels → `409` listing them. |
+| POST | `/api/v1/playlists/{id}/refresh` | 202. |
+| GET | `/api/v1/channels?playlist=`, `/api/v1/channels/{id}` | tvg_id, name, number, group, logo, gone. Never the stream URL. |
+| GET | `/api/v1/guide?channel=&from=&to=` | Programmes, bounded range (≤ 48 h per request). |
+| POST | `/api/v1/recordings` | `Idempotency-Key` header. Body: `channel_id`, and either `programme {start, title}` (copies the guide entry; `follow_guide` defaults to true) or `start_at`/`end_at` (+ optional `title`); optional padding. 201, or 409 for conflicts and for reused keys with a different payload. |
+| GET | `/api/v1/recordings` | Filters `status`, `channel`; cursor. |
+| GET, PATCH, DELETE | `/api/v1/recordings/{id}` | `GET` includes events, parts, `apple_playable`, `playback_available`. `PATCH`: title, padding, times while `scheduled`; only a later end while `recording`. |
+| POST | `/api/v1/recordings/{id}/cancel` | §5. |
+| GET | `/api/v1/recordings/{id}/thumbnail` | 404 until available. |
+| POST | `/api/v1/recordings/{id}/playback` | → `{url, expires_at, format: "hls", live}` (§7.1). |
+
+### 7.1 Playback sessions
+
+`url` is a path relative to the address the client used: `/media/s/<token>/index.m3u8`. Every URI inside the playlists is relative, so segment and range requests carry the token without custom headers, which AVPlayer requires. The token is random (128 bit), scoped to one recording, valid 6 h, extended by each request while playback is active, up to 24 h. The same session serves `recording.mp4` (and parts) with Range support, for external players and downloads. Session tokens are never device tokens and are redacted in logs. Expired → 404.
+
+### 7.2 Discovery
+
+Bonjour service `_fibre-recorder._tcp`, TXT `v=1`, `id=<server id>`, `name=<name>`. No secrets. In Docker with bridge networking multicast usually doesn't reach the LAN; the docs cover `network_mode: host` and the manual address.
+
+## 8. Security
+
+### 8.1 Clients and exposure (decisions 8, 18)
+
+- **Admin token:** generated on first start if not configured, stored in `/config` (mode 0600). For the CLI and `curl`.
+- **Device tokens:** 256 bit, only the hash stored, revocable. Same rights as the admin token in M1. Compared in constant time.
+- **Pairing codes:** 6 digits, 5 minutes, single use, five wrong tries void the code. They exist only on first start while no device is paired (printed to the log) and on demand (`fibre-recorder pair`, or `POST /api/v1/pairing-codes`).
+- **`exposure = "lan"`** (default): plain HTTP allowed. Requests from public IP addresses are refused (safety net for accidental port forwarding).
+- **`exposure = "internet"`**: refuses to start without TLS, either `tls.cert_file`/`tls.key_file` or `trusted_proxies` (a reverse proxy terminates TLS; only listed proxies may set `X-Forwarded-*`). On Synology: DSM's reverse proxy with its Let's Encrypt certificate for a DynDNS name. Built-in ACME is M2.
+- Both modes: failed authentication is rate-limited per IP and logged as one line with the client IP (fail2ban-friendly). `public_url` in `/info` lets clients store both addresses; Fibre Tuner prefers the LAN address when reachable.
+
+### 8.2 Sources (decisions 3, 11)
+
+All outbound requests go through `egress`. Allowed by default: public addresses and private ones (RFC 1918, IPv6 ULA). Always refused: loopback, link-local (including `169.254.169.254` and `fe80::/10`), multicast, reserved and unspecified ranges, and the recorder's own interface addresses. Checked at connect time for every request, including redirects (max 5) and nested HLS playlists. `sources.allow_private = false` restricts to public addresses. Only `http` and `https`. ffmpeg never touches the network.
+
+### 8.3 Other
+
+Request body, playlist (default 20 MB), guide (default 200 MB, streamed) and HLS playlist sizes are capped. Paths are built from ids and sanitised names only; symlinks out of `/recordings` are refused. ffmpeg runs with argument arrays, never a shell. Logs redact tokens, session paths and playlist/stream/guide URLs. The container runs non-root, read-only root filesystem, no capabilities, `no-new-privileges`. The docs include a threat model.
+
+## 9. Configuration (decision 15)
+
+Precedence: built-in defaults < `fibre-recorder.toml` < environment < flags. Every key has an environment variable: upper-case, `_` between levels, prefix `FIBRE_RECORDER_` (e.g. `FIBRE_RECORDER_RECORDING_MAX_CONCURRENT=3`). The file is read at start; `SIGHUP` reloads it (listen address and paths need a restart). Unknown keys are an error at start, so typos don't pass silently.
+
+Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Application Support/Fibre Recorder/fibre-recorder.toml` on the Mac, `--config` to override. If missing, it is written on first start like this:
+
+```toml
+# Fibre Recorder configuration.
+# Every option is listed with its default value. Remove the leading "# " to change one.
+
+# listen = ":8080"
+# name = ""                    # shown to clients; default: host name
+# exposure = "lan"             # "lan" or "internet" (internet needs [tls] or trusted_proxies)
+# public_url = ""              # e.g. "https://tv.example.invalid", reported to clients
+# trusted_proxies = []         # e.g. ["192.168.1.2/32"]
+
+[paths]
+# data = "/config"             # database, tokens, backups
+# recordings = "/recordings"
+
+[recording]
+# max_concurrent = 2
+# padding_before = "2m"
+# padding_after = "10m"
+# max_duration = "12h"
+# gap_tolerance = "10s"        # more missing time than this makes a recording "partial"
+# disk_reserve = "2GB"
+
+[sources]
+# allow_private = true         # record from LAN sources (TVHeadend, SAT>IP, ...)
+
+[refresh]
+# playlists = "24h"
+# guide = "6h"
+
+[tls]
+# cert_file = ""
+# key_file = ""
+
+[transcode]
+# video = "off"                # later milestone
+
+[backup]
+# keep = 7                     # daily database snapshots in <data>/backups
+```
+
+## 10. Deployment
+
+### 10.1 Docker (decision 17)
+
+Multi-stage build; runtime on a pinned Debian slim base with its `ffmpeg` package; `linux/amd64` and `linux/arm64`. Runs as a non-root user by default, honours `user:`. Port 8080. Health check on `/healthz`. Graceful shutdown on SIGTERM (running recordings stop cleanly and are resumed on start if their window is still open). Volumes: `/config` (config, database, admin token, backups) and `/recordings`.
+
+Sample `compose.yaml` (ships in the repository):
+
+```yaml
+services:
+  fibre-recorder:
+    image: OWNER/fibre-recorder:0.1.0      # Docker Hub; or ghcr.io/OWNER/fibre-recorder:0.1.0
+    container_name: fibre-recorder
+    restart: unless-stopped
+    init: true
+    user: "1026:100"                        # your UID:GID (Synology: run `id` over SSH)
+    ports:
+      - "8080:8080"
+    # network_mode: host                    # for Bonjour discovery on the LAN; remove "ports" then
+    volumes:
+      - ./config:/config                    # Synology e.g. /volume1/docker/fibre-recorder
+      - ./recordings:/recordings            # Synology e.g. /volume1/video/Fibre Recorder
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+```
+
+Backups: back up `/config` with any file-level tool (Hyper Backup, rsync). The live database is not copied by itself; the daily snapshot in `/config/backups` (SQLite online backup) is the consistent copy, and `fibre-recorder backup` makes one on demand. Restore: stop, replace the database with a snapshot, start. Migrations run on start after an automatic snapshot; a failed migration leaves the old database untouched.
+
+### 10.2 Mac
+
+Universal binary, Developer ID signed and notarised. Homebrew tap: `brew install OWNER/tap/fibre-recorder` (depends on `ffmpeg`), `brew services start fibre-recorder` runs it under launchd. Data: `~/Library/Application Support/Fibre Recorder`; recordings default to `~/Movies/Fibre Recorder`.
+
+### 10.3 Linux binary
+
+Tarballs for `amd64` and `arm64`. Needs `ffmpeg` and `ffprobe` on `PATH` (checked at start with a clear error). A sample systemd unit is in the docs.
+
+## 11. Releases (decision 16)
+
+GoReleaser driven by GitHub Actions on a protected SemVer tag `vX.Y.Z`. CI gates run first. Outputs:
+
+- Docker images for both architectures, pushed to **Docker Hub** (`OWNER/fibre-recorder`) and **GHCR** (`ghcr.io/OWNER/fibre-recorder`): tags `X.Y.Z`, `X.Y`, `X`, and `latest` for stable releases only; prereleases get exact tags only. SBOM and provenance attestations.
+- GitHub Release with Linux `amd64`/`arm64` and macOS universal archives, `checksums.txt`, `compose.yaml`, `openapi.yaml`, and generated release notes (image tags and digest, upgrade notes).
+- Homebrew tap formula update.
+
+Secrets (GitHub only): Docker Hub user and access token, Developer ID certificate and password, App Store Connect API key for notarisation, a tap deploy key. `OWNER` placeholders stay until the public repository exists; the first public release waits for open-sourcing.
+
+CI on pull requests and `main`: `gofmt`, `go vet`, `staticcheck`, tests with `-race`, fuzz seeds, OpenAPI validation, Docker build for both architectures (no push), `govulncheck`, pinned action SHAs, no secrets on pull-request workflows.
+
+## 12. Testing
+
+CI never contacts real channels. All media comes from ffmpeg test patterns generated in the test setup.
+
+- **Unit:** M3U and XMLTV parsers (table tests, fuzzing); channel id stability across refreshes; egress policy (fake resolver: rebinding, redirect chains, every blocked range, IPv6); config precedence and unknown keys; scheduler and guide-follow with a fake clock; conflict rules; state transitions; byte-range index writer; log redaction.
+- **Integration (real ffmpeg):** a local test server providing a TS relay that joins mid-stream and live HLS with TS and fMP4 segments, in the codec variants from Fibre Tuner's TS spike (H.264+AAC, AC-3, E-AC-3, MP2, MPEG-2+MP2, HEVC). Fault injection: connection drop, stall, format change mid-recording, fake low disk, kill and restart mid-capture and mid-finalize. Assertions: state, events, ffprobe of the parts, a valid index, seeking positions.
+- **API end-to-end:** `httptest` against the OpenAPI contract, including auth on every media path, session expiry, idempotency, pagination, exposure modes.
+- **Manual device checks** (written test plan, results recorded): AVPlayer on iPhone, iPad, Mac and Apple TV: play, seek, cross a discontinuity, watch while recording through finalize, session expiry. Docker on a Synology (amd64 and arm64 where available), the Mac binary under launchd. Untested platforms are listed as untested.
+
+## 13. Milestones
+
+| | Content | Done when |
+|---|---|---|
+| **M0 spike** | Byte-range fMP4 index with a discontinuity on a real Apple TV and iPhone; the EVENT-to-index switch during playback; ffmpeg pipe remux of the TS and HLS fixtures. | Go/no-go recorded for decision 4. |
+| **M1** | Everything in this spec. | Acceptance in §14 passes; a tag produces images on Docker Hub and GHCR, binaries and a GitHub Release. |
+| **M2** | Series rules and time-based repeats; resume positions; WebVTT subtitles from HLS; DASH input; built-in Let's Encrypt; server-sent events; optional video transcoding (off by default). | |
+| **M3** | DVB-I source resolver (service lists, locators refreshed near capture time); Windows build. | |
+| **M4** | Live gateway and timeshift (handover). | |
+
+## 14. M1 acceptance
+
+1. Add a synthetic playlist and guide; channels and programmes appear; a refresh keeps channel ids.
+2. Schedule two overlapping recordings from the guide; a third returns `409` with both listed.
+3. Move a programme in the guide; the recording follows; a running recording's end only moves later.
+4. Restart the container before and during capture and during finalize; states and media are correct, downtime appears as a gap.
+5. Broken source, stall, format change, low disk, missed start: each gives the documented status and reason.
+6. Watch while recording from the beginning, through finalize, on AVPlayer.
+7. Completed recordings: one `recording.mp4` that plays in VLC and QuickTime, and an index AVPlayer plays and seeks.
+8. MP2 audio arrives as AAC; an MPEG-2 recording is kept with `apple_playable: false`.
+9. Every media path refuses requests without a valid session; tokens and URLs never appear in logs.
+10. Egress refuses loopback, link-local and metadata targets, including via redirects, nested playlists and rebinding; `allow_private = false` refuses LAN sources.
+11. `exposure = "lan"` refuses public clients; `exposure = "internet"` refuses to start without TLS and works behind a reverse proxy.
+12. Pairing: code on first start, code on demand, expiry, five-try limit, revoke.
+13. `compose.yaml` runs as-is on amd64 and arm64 with host-mounted `/config` and `/recordings`; snapshots appear in `/config/backups`.
+14. The Mac build installs via Homebrew and runs under launchd.
+
+## 15. Fibre Tuner side (separate spec in the app repository)
+
+Not part of this repository; listed so the API serves it. Pair (Bonjour or address, then code); sync the recorder's LAN address, public address and device token across the user's devices through the app's encrypted CloudKit path; push the user's playlists with `client_ref`; map channels by tvg-id, then name; a record action in the guide and the player; a Recordings list with states and events; playback through sessions. Recording controls appear only once a recorder is paired, so nothing changes for users without one. App Review guideline 5.2.3 is a known risk: the review notes must state that recording happens on the user's own server from sources the user added, and the app only schedules and plays.
+
+## 16. Open questions
+
+- License: MIT proposed (handover); confirm before the public release.
+- Docker Hub namespace and GitHub owner for the public repository (`OWNER` placeholders until then).
+- Default HLS variant choice (§6.2): highest bandwidth ≤ 1080p, or highest overall.
