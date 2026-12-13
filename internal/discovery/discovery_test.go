@@ -27,13 +27,13 @@ const (
 )
 
 var (
-	home = link{"eth0", []netip.Prefix{netip.MustParsePrefix("192.168.1.10/24")}}
-	wifi = link{"wlan0", []netip.Prefix{netip.MustParsePrefix("10.1.0.5/16"), netip.MustParsePrefix("10.2.0.5/16")}}
+	home = link{"eth0", 2, []netip.Prefix{netip.MustParsePrefix("192.168.1.10/24")}}
+	wifi = link{"wlan0", 3, []netip.Prefix{netip.MustParsePrefix("10.1.0.5/16"), netip.MustParsePrefix("10.2.0.5/16")}}
 )
 
 // sent is a message of the responder.
 type sent struct {
-	at time.Duration
+	at time.Time
 	to string
 	dnsmessage.Message
 }
@@ -54,14 +54,13 @@ func (s sent) String() string {
 // bench is a network in a bubble with fake time.
 type bench struct {
 	*testing.T
-	start time.Time
-	in    chan packet
-	logs  *bytes.Buffer
+	in   chan packet
+	logs *bytes.Buffer
 
 	mu     sync.Mutex
 	name   string
 	nets   []link
-	joined []string
+	joined map[int]bool
 	fail   error
 	out    []sent
 	closed chan struct{}
@@ -70,20 +69,38 @@ type bench struct {
 func (b *bench) links() ([]link, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return slices.Clone(b.nets), nil
+	links := slices.Clone(b.nets)
+	for i := range links {
+		links[i].addrs = slices.Clone(links[i].addrs)
+	}
+	return links, nil
 }
 func (b *bench) join(l link) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.joined = append(b.joined, l.name)
+	if b.fail == nil {
+		if b.joined[l.index] {
+			b.Errorf("joined %s twice", l.name)
+		}
+		b.joined[l.index] = true
+	}
 	return b.fail
+}
+func (b *bench) leave(l link) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.joined[l.index] {
+		b.Errorf("left %s without having joined", l.name)
+	}
+	delete(b.joined, l.index)
+	return nil
 }
 func (b *bench) multicast(l link, m []byte) error { return b.record(l.name, m) }
 func (b *bench) send(to netip.AddrPort, m []byte) error {
 	return b.record(to.String(), m)
 }
 func (b *bench) record(to string, m []byte) error {
-	s := sent{at: time.Since(b.start), to: to}
+	s := sent{at: time.Now(), to: to}
 	if err := s.Unpack(m); err != nil {
 		b.Errorf("an unreadable message: %v", err)
 	}
@@ -95,7 +112,7 @@ func (b *bench) record(to string, m []byte) error {
 func (b *bench) receive(p []byte) (int, netip.AddrPort, error) {
 	select {
 	case m := <-b.in:
-		return copy(p, m.data), m.from, nil
+		return copy(p, m.data), m.from, m.err
 	case <-b.closed:
 		return 0, netip.AddrPort{}, net.ErrClosed
 	}
@@ -113,6 +130,12 @@ func (b *bench) take() []sent {
 	out := b.out
 	b.out = nil
 	return out
+}
+
+// settle waits until the recorder has been announced.
+func (b *bench) settle() {
+	time.Sleep(time.Minute)
+	b.take()
 }
 
 // expect compares what was sent since the last time.
@@ -136,14 +159,18 @@ func (b *bench) ask(from, name string, typ dnsmessage.Type, known ...dnsmessage.
 	b.Helper()
 	m := dnsmessage.Message{
 		Header:    dnsmessage.Header{ID: 7},
-		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET}},
+		Questions: []dnsmessage.Question{question(name, typ)},
 		Answers:   known,
 	}
 	p, err := m.Pack()
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.in <- packet{netip.MustParseAddrPort(from), p}
+	b.in <- packet{from: netip.MustParseAddrPort(from), data: p}
+}
+
+func question(name string, typ dnsmessage.Type) dnsmessage.Question {
+	return dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET}
 }
 
 func ptr(name, to string, ttl uint32) dnsmessage.Resource {
@@ -152,13 +179,17 @@ func ptr(name, to string, ttl uint32) dnsmessage.Resource {
 }
 
 func onBench(t *testing.T, nets []link, f func(b *bench, stop func())) {
+	onBenchAt(t, "[::]:8080", nets, f)
+}
+
+func onBenchAt(t *testing.T, listen string, nets []link, f func(b *bench, stop func())) {
 	synctest.Test(t, func(t *testing.T) {
-		b := &bench{T: t, start: time.Now(), in: make(chan packet), logs: &bytes.Buffer{}, name: "NAS", nets: nets, closed: make(chan struct{})}
+		b := &bench{T: t, in: make(chan packet), logs: &bytes.Buffer{}, name: "NAS", nets: nets, joined: map[int]bool{}, closed: make(chan struct{})}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			run(ctx, Service{ID: serverID, Name: func() string { b.mu.Lock(); defer b.mu.Unlock(); return b.name }, Port: 8080}, b, clock.Real{},
+			run(ctx, Service{ID: serverID, Name: func() string { b.mu.Lock(); defer b.mu.Unlock(); return b.name }, Listen: netip.MustParseAddrPort(listen)}, b, clock.Real{},
 				slog.New(slog.NewTextHandler(b.logs, nil)))
 		}()
 		stop := func() { cancel(); <-done }
@@ -168,13 +199,14 @@ func onBench(t *testing.T, nets []link, f func(b *bench, stop func())) {
 }
 
 const (
-	all = " PTR=4500 SRV=120! TXT=4500! A=120!"
-	bye = " PTR=0 SRV=0! TXT=0! A=0!"
+	all  = " PTR=4500 SRV=120! TXT=4500! A=120! PTR=4500"
+	bye  = " PTR=0 SRV=0! TXT=0! A=0!"
+	all2 = " PTR=4500 SRV=120! TXT=4500! A=120! A=120! PTR=4500" // with two addresses
 )
 
 func TestAnnounces(t *testing.T) {
 	onBench(t, []link{home, wifi}, func(b *bench, stop func()) {
-		got := b.expect("eth0"+all, "wlan0"+all+" A=120!")
+		got := b.expect("eth0"+all, "wlan0"+all2)
 		m := got[0]
 		if !m.Response || !m.Authoritative || m.ID != 0 || len(m.Questions) > 0 {
 			t.Errorf("%+v", m.Header)
@@ -192,7 +224,7 @@ func TestAnnounces(t *testing.T) {
 			t.Errorf("%+v", a)
 		}
 		time.Sleep(time.Second)
-		b.expect("eth0"+all, "wlan0"+all+" A=120!")
+		b.expect("eth0"+all, "wlan0"+all2)
 		time.Sleep(time.Hour)
 		b.expect()
 		stop()
@@ -202,8 +234,7 @@ func TestAnnounces(t *testing.T) {
 
 func TestAnswers(t *testing.T) {
 	onBench(t, []link{home, wifi}, func(b *bench, _ func()) {
-		time.Sleep(time.Minute)
-		b.take()
+		b.settle()
 		for _, q := range []struct {
 			name string
 			typ  dnsmessage.Type
@@ -229,17 +260,17 @@ func TestAnswers(t *testing.T) {
 		}
 		b.ask("192.168.1.77:5353", metaQuery, dnsmessage.TypePTR)
 		time.Sleep(2 * time.Second)
-		b.expect("eth0 PTR=4500" + all)
+		b.expect("eth0" + all)
 		b.ask("10.2.3.4:5353", serviceType, dnsmessage.TypePTR)
 		time.Sleep(2 * time.Second)
-		b.expect("wlan0" + all + " A=120!")
+		b.expect("wlan0" + all2)
 		// An answer that repeats the question, as ours to simple clients.
-		answer := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(serviceType), Type: dnsmessage.TypePTR, Class: dnsmessage.ClassINET}}}
+		answer := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{question(serviceType, dnsmessage.TypePTR)}}
 		p, err := answer.Pack()
 		if err != nil {
 			b.Fatal(err)
 		}
-		b.in <- packet{netip.MustParseAddrPort("192.168.1.77:5353"), p}
+		b.in <- packet{from: netip.MustParseAddrPort("192.168.1.77:5353"), data: p}
 		b.ask("203.0.113.5:5353", serviceType, dnsmessage.TypePTR)
 		b.ask("203.0.113.5:40000", serviceType, dnsmessage.TypePTR)
 		time.Sleep(2 * time.Second)
@@ -250,8 +281,7 @@ func TestAnswers(t *testing.T) {
 // Who knows the answer doesn't get it again, unless it's about to forget it.
 func TestKnownAnswers(t *testing.T) {
 	onBench(t, []link{home}, func(b *bench, _ func()) {
-		time.Sleep(time.Minute)
-		b.take()
+		b.settle()
 		ask := func(want bool, name string, known ...dnsmessage.Resource) {
 			t.Helper()
 			b.ask("192.168.1.77:5353", name, dnsmessage.TypePTR, known...)
@@ -270,8 +300,7 @@ func TestKnownAnswers(t *testing.T) {
 
 func TestNotTooOften(t *testing.T) {
 	onBench(t, []link{home}, func(b *bench, _ func()) {
-		time.Sleep(time.Minute)
-		b.take()
+		b.settle()
 		for range 100 {
 			b.ask("192.168.1.77:5353", serviceType, dnsmessage.TypePTR)
 			time.Sleep(50 * time.Millisecond)
@@ -281,7 +310,7 @@ func TestNotTooOften(t *testing.T) {
 			t.Errorf("%d answers in 5 s", len(got))
 		}
 		for i := range got[1:] {
-			if d := got[i+1].at - got[i].at; d < time.Second {
+			if d := got[i+1].at.Sub(got[i].at); d < time.Second {
 				t.Errorf("%s between two answers", d)
 			}
 		}
@@ -291,10 +320,9 @@ func TestNotTooOften(t *testing.T) {
 // dig and others that only speak normal DNS.
 func TestSimpleClient(t *testing.T) {
 	onBench(t, []link{home}, func(b *bench, _ func()) {
-		time.Sleep(time.Minute)
-		b.take()
+		b.settle()
 		b.ask("192.168.1.77:40000", serviceType, dnsmessage.TypePTR)
-		got := b.expect("192.168.1.77:40000 PTR=10 SRV=10 TXT=10 A=10")
+		got := b.expect("192.168.1.77:40000 PTR=10 SRV=10 TXT=10 A=10 PTR=10")
 		if m := got[0]; m.ID != 7 || len(m.Questions) != 1 || m.Questions[0].Name.String() != serviceType {
 			t.Errorf("%+v", m)
 		}
@@ -309,7 +337,7 @@ func TestNetworkChanges(t *testing.T) {
 		b.expect("eth0"+all, "eth0"+all)
 		b.set(func() { b.nets = []link{home, wifi} })
 		time.Sleep(20 * time.Second)
-		b.expect("wlan0"+all+" A=120!", "wlan0"+all+" A=120!") // nothing new on the other one
+		b.expect("wlan0"+all2, "wlan0"+all2) // nothing new on the other one
 		moved := home
 		moved.addrs = []netip.Prefix{netip.MustParsePrefix("192.168.1.11/24")}
 		b.set(func() { b.nets = []link{moved} })
@@ -317,7 +345,11 @@ func TestNetworkChanges(t *testing.T) {
 		if got := b.expect("eth0"+all, "eth0"+all); got[0].Answers[3].Body.(*dnsmessage.AResource).A != [4]byte{192, 168, 1, 11} {
 			t.Errorf("%+v", got[0])
 		}
-		if !slices.Equal(b.joined, []string{"eth0", "wlan0", "eth0"}) {
+		moved.index = 7 // gone and back again, faster than we look
+		b.set(func() { b.nets = []link{moved} })
+		time.Sleep(20 * time.Second)
+		b.expect("eth0"+all, "eth0"+all)
+		if len(b.joined) != 1 || !b.joined[7] {
 			t.Errorf("joined %v", b.joined)
 		}
 	})
@@ -325,8 +357,7 @@ func TestNetworkChanges(t *testing.T) {
 
 func TestRename(t *testing.T) {
 	onBench(t, []link{home}, func(b *bench, _ func()) {
-		time.Sleep(time.Minute)
-		b.take()
+		b.settle()
 		b.set(func() { b.name = "Cellar" })
 		time.Sleep(20 * time.Second)
 		got := b.expect("eth0"+bye, "eth0"+all, "eth0"+all)
@@ -336,26 +367,42 @@ func TestRename(t *testing.T) {
 	})
 }
 
-func TestNoMulticast(t *testing.T) {
-	onBench(t, []link{home}, func(b *bench, stop func()) {
-		stop()
-		b.closed = make(chan struct{})
-		b.take()
-		b.fail = errors.New("no such device")
-		b.logs.Reset()
-		ctx, cancel := context.WithCancel(b.Context())
-		defer cancel()
-		go run(ctx, Service{ID: serverID, Name: func() string { return "NAS" }, Port: 8080}, b, clock.Real{}, slog.New(slog.NewTextHandler(b.logs, nil)))
+// Only where the server can be reached, and by those who may.
+func TestWhere(t *testing.T) {
+	public := link{"eth1", 4, []netip.Prefix{netip.MustParsePrefix("203.0.113.7/24")}}
+	both := link{"eth0", 2, []netip.Prefix{public.addrs[0], home.addrs[0]}}
+	for listen, want := range map[string][]string{
+		"0.0.0.0:8080":          {"eth0" + all, "wlan0" + all2},
+		"[::]:8080":             {"eth0" + all, "wlan0" + all2},
+		"192.168.1.10:8080":     {"eth0" + all},
+		"10.2.0.5:8080":         {"wlan0" + all},
+		"203.0.113.7:8080":      nil,
+		"[2001:db8::1]:8080":    nil,
+		"[::ffff:10.1.0.5]:808": {"wlan0" + all},
+	} {
+		onBenchAt(t, listen, []link{both, wifi, public}, func(b *bench, _ func()) {
+			b.Log(listen)
+			b.expect(want...)
+		})
+	}
+}
+
+func TestProblems(t *testing.T) {
+	onBench(t, nil, func(b *bench, _ func()) {
+		b.set(func() { b.nets, b.fail = []link{home, wifi}, errors.New("no such device") })
 		time.Sleep(time.Hour)
 		b.expect()
-		if n := strings.Count(b.logs.String(), "no such device"); n != 1 {
-			t.Errorf("logged %d times: %s", n, b.logs)
+		for range 5 {
+			b.in <- packet{err: errors.New("network is down")}
 		}
-		b.set(func() { b.fail = nil })
+		for _, text := range []string{"no such device", "network is down"} {
+			if n := strings.Count(b.logs.String(), text); n != 1 {
+				t.Errorf("%q logged %d times: %s", text, n, b.logs)
+			}
+		}
+		b.set(func() { b.nets, b.fail = []link{home}, nil })
 		time.Sleep(20 * time.Second)
 		b.expect("eth0"+all, "eth0"+all)
-		cancel()
-		synctest.Wait()
 	})
 }
 
@@ -376,7 +423,7 @@ func TestNames(t *testing.T) {
 		if n.txt[3] != "tls=1" || len(n.txt[2]) > 205 || !strings.HasPrefix("name="+name, n.txt[2]) {
 			t.Errorf("%q: %q", name, n.txt)
 		}
-		if _, err := (answer{names: n, port: 1, addrs: wifi.ips(), meta: true}).pack(); err != nil {
+		if _, err := (answer{names: n, port: 1, addrs: wifi.ips()}).pack(); err != nil {
 			t.Errorf("%q: %v", name, err)
 		}
 	}
@@ -399,7 +446,7 @@ func FuzzParse(f *testing.F) {
 		if !ours {
 			return
 		}
-		if _, err := (answer{names: n, port: 1, meta: q.meta, id: q.id, question: &q.question}).pack(); err != nil {
+		if _, err := (answer{names: n, port: 1, id: q.id, question: &q.question}).pack(); err != nil {
 			t.Errorf("no answer to %+v: %v", q, err)
 		}
 	})

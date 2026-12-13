@@ -5,6 +5,7 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"fibre-recorder/internal/clock"
+	"fibre-recorder/internal/netaddr"
 )
 
 const (
@@ -30,16 +32,22 @@ const (
 type Service struct {
 	ID   string        // the server's id
 	Name func() string // for people; it can change
-	Port int
-	// Addr is the only address the server listens on, if it isn't all.
-	Addr netip.Addr
-	TLS  bool
+	// Listen is where the server listens: on all addresses or on one.
+	Listen netip.AddrPort
+	TLS    bool
+}
+
+// at reports whether the server can be reached at ip by those who may.
+func (s Service) at(ip netip.Addr) bool {
+	only := s.Listen.Addr().Unmap()
+	return ip.Is4() && !netaddr.IsPublic(ip) && (only.IsUnspecified() || only == ip)
 }
 
 // link is a network the recorder is connected to.
 type link struct {
 	name  string
-	addrs []netip.Prefix // IPv4, local ones only
+	index int // an interface that comes back by the same name has a new one
+	addrs []netip.Prefix
 }
 
 func (l link) ips() []netip.Addr {
@@ -50,6 +58,8 @@ func (l link) ips() []netip.Addr {
 	return ips
 }
 
+func (l link) same(o link) bool { return l.index == o.index && slices.Equal(l.addrs, o.addrs) }
+
 // has reports whether ip is in this network.
 func (l link) has(ip netip.Addr) bool {
 	return slices.ContainsFunc(l.addrs, func(p netip.Prefix) bool { return p.Contains(ip) })
@@ -59,6 +69,7 @@ func (l link) has(ip netip.Addr) bool {
 type network interface {
 	links() ([]link, error)
 	join(link) error
+	leave(link) error
 	// multicast sends to everybody on a link.
 	multicast(link, []byte) error
 	send(netip.AddrPort, []byte) error
@@ -69,7 +80,10 @@ type network interface {
 // Run announces the service until ctx ends. It only logs what goes wrong:
 // the recorder works without it.
 func Run(ctx context.Context, s Service, clk clock.Clock, log *slog.Logger) {
-	n, err := listen(s.Addr)
+	if s.Listen.Addr().Unmap().IsLoopback() {
+		return // there's nobody to tell
+	}
+	n, err := listen()
 	if err != nil {
 		log.Warn("apps can't find the recorder by themselves: Bonjour doesn't work here", "err", err)
 		return
@@ -77,9 +91,11 @@ func Run(ctx context.Context, s Service, clk clock.Clock, log *slog.Logger) {
 	run(ctx, s, n, clk, log)
 }
 
+// packet is a question, or what went wrong while waiting for one.
 type packet struct {
 	from netip.AddrPort
 	data []byte
+	err  error
 }
 
 func run(ctx context.Context, s Service, n network, clk clock.Clock, log *slog.Logger) {
@@ -106,31 +122,38 @@ func run(ctx context.Context, s Service, n network, clk clock.Clock, log *slog.L
 		case <-ctx.Done():
 			return
 		case p := <-packets:
-			r.handle(p, clk.Now())
+			if p.err != nil {
+				r.warn("", p.err)
+			} else {
+				r.handle(p, clk.Now())
+			}
 		case <-clk.After(r.flush(now, poll).Sub(now)):
 		}
 	}
 }
 
 func receive(ctx context.Context, n network, clk clock.Clock, packets chan<- packet) {
+	b := make([]byte, 9000) // the most there can be (RFC 6762 §17)
 	for {
-		b := make([]byte, 9000) // the most there can be (RFC 6762 §17)
 		size, from, err := n.receive(b)
 		if errors.Is(err, net.ErrClosed) {
 			return
+		}
+		// Most of what is sent on a network are answers, with this bit.
+		if err == nil && (size < 3 || b[2]&0x80 != 0) {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case packets <- packet{from, bytes.Clone(b[:size]), err}:
 		}
 		if err != nil {
 			select {
 			case <-ctx.Done():
 				return
 			case <-clk.After(time.Second):
-				continue
 			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case packets <- packet{from, b[:size]}:
 		}
 	}
 }
@@ -150,7 +173,6 @@ type active struct {
 	link
 	due   time.Time // when to send the next message; zero: nothing to say
 	again bool      // and once more after that
-	meta  bool      // with the service type
 	last  time.Time // when the last one was sent
 }
 
@@ -158,37 +180,47 @@ type active struct {
 func (r *responder) refresh(now time.Time) {
 	links, err := r.net.links()
 	if err != nil {
-		r.warn("all", err)
+		r.warn("", err)
 		return
 	}
 	renamed := false
-	if n := r.service.names(); n.instance != r.names.instance || !slices.Equal(n.txt, r.names.txt) {
+	if n := r.service.names(); !slices.Equal(n.txt, r.names.txt) {
 		r.bye()
 		r.names, renamed = n, true
 	}
-	old := r.active
-	r.active = nil
+	for i := range links {
+		links[i].addrs = slices.DeleteFunc(links[i].addrs, func(p netip.Prefix) bool { return !r.service.at(p.Addr()) })
+	}
+	links = slices.DeleteFunc(links, func(l link) bool { return len(l.addrs) == 0 })
+	// First those that are gone: a socket can be in few groups at a time, on
+	// Linux 20, also counting interfaces that don't exist any more.
+	r.active = slices.DeleteFunc(r.active, func(a *active) bool {
+		gone := !slices.ContainsFunc(links, a.same)
+		if gone {
+			r.net.leave(a.link) // fails if the system has done it already
+		}
+		return gone
+	})
 	for _, l := range links {
-		i := slices.IndexFunc(old, func(a *active) bool { return a.name == l.name })
-		if i < 0 || !slices.Equal(old[i].addrs, l.addrs) {
-			if err := r.net.join(l); err != nil {
-				r.warn(l.name, err)
-				continue
-			}
-			r.active = append(r.active, &active{link: l, due: now, again: true})
+		if slices.ContainsFunc(r.active, func(a *active) bool { return a.same(l) }) {
 			continue
 		}
-		a := old[i]
-		if renamed {
+		if err := r.net.join(l); err != nil {
+			r.warn(l.name, err)
+			continue
+		}
+		r.active = append(r.active, &active{link: l, due: now, again: true})
+	}
+	if renamed {
+		for _, a := range r.active {
 			a.due, a.again = now, true
 		}
-		r.active = append(r.active, a)
 	}
 }
 
-// warn logs a problem with an interface once.
+// warn logs a problem once, not for each interface: containers come and go.
 func (r *responder) warn(name string, err error) {
-	if key := name + ": " + err.Error(); !r.warned[key] {
+	if key := err.Error(); !r.warned[key] {
 		r.warned[key] = true
 		r.log.Warn("apps may not find the recorder on a network by themselves", "interface", name, "err", err)
 	}
@@ -202,7 +234,7 @@ func (r *responder) flush(now, next time.Time) time.Time {
 		}
 		if !a.due.After(now) {
 			r.announce(a, false)
-			a.last, a.due, a.meta = now, time.Time{}, false
+			a.last, a.due = now, time.Time{}
 			if a.again {
 				a.due, a.again = now.Add(pause), false
 			}
@@ -215,7 +247,7 @@ func (r *responder) flush(now, next time.Time) time.Time {
 }
 
 func (r *responder) announce(a *active, bye bool) {
-	b, err := answer{names: r.names, port: r.service.Port, addrs: a.ips(), meta: a.meta, bye: bye}.pack()
+	b, err := answer{names: r.names, port: r.service.Listen.Port(), addrs: a.ips(), bye: bye}.pack()
 	if err == nil {
 		err = r.net.multicast(a.link, b)
 	}
@@ -227,7 +259,6 @@ func (r *responder) announce(a *active, bye bool) {
 // bye tells the networks that the recorder is gone, at least by this name.
 func (r *responder) bye() {
 	for _, a := range r.active {
-		a.meta = false
 		r.announce(a, true)
 	}
 }
@@ -246,15 +277,17 @@ func (r *responder) handle(p packet, now time.Time) {
 			continue
 		}
 		if p.from.Port() != mdnsPort { // a simple DNS client, e.g. dig
-			b, err := answer{names: r.names, port: r.service.Port, addrs: a.ips(), meta: q.meta, id: q.id, question: &q.question}.pack()
+			b, err := answer{names: r.names, port: r.service.Listen.Port(), addrs: a.ips(), id: q.id, question: &q.question}.pack()
 			if err == nil {
-				r.net.send(netip.AddrPortFrom(from, p.from.Port()), b)
+				err = r.net.send(netip.AddrPortFrom(from, p.from.Port()), b)
+			}
+			if err != nil {
+				r.warn(a.name, err)
 			}
 			return
 		}
 		// A little later, as others may answer the same question. All who
 		// have asked until then get the same answer.
-		a.meta = a.meta || q.meta
 		due := now.Add(20*time.Millisecond + rand.N(100*time.Millisecond))
 		if next := a.last.Add(pause); next.After(due) {
 			due = next

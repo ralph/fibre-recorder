@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -252,27 +251,5 @@ func TestReloadRefusesAnUnsafeMix(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "reload refused") {
 		t.Errorf("no refusal logged: %s", logs.String())
-	}
-}
-
-func TestAnnounced(t *testing.T) {
-	for _, c := range []struct {
-		listen, exposure string
-		ok               bool
-		addr             string
-	}{
-		{"[::]:8080", "lan", true, ""},
-		{"0.0.0.0:8080", "lan", true, ""},
-		{"192.168.1.5:8080", "lan", true, "192.168.1.5"},
-		{"127.0.0.1:8080", "lan", false, "127.0.0.1"},
-		{"[::1]:8080", "lan", false, "::1"},
-		{"[::]:8080", "internet", false, ""},
-	} {
-		cfg := config.Defaults("linux", "")
-		cfg.Exposure = c.exposure
-		s, ok := announced(cfg, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(c.listen)), "id", cfg.DisplayName)
-		if ok != c.ok || s.Port != 8080 || s.ID != "id" || s.TLS || s.Addr.IsValid() != (c.addr != "") || c.addr != "" && s.Addr.String() != c.addr {
-			t.Errorf("%s, %s: %+v, %v", c.listen, c.exposure, s, ok)
-		}
 	}
 }

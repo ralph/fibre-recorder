@@ -19,11 +19,6 @@ func clientIP(r *http.Request) netip.Addr {
 	return ip
 }
 
-// isPublic reports whether ip is a public address (spec §8.1: refused in LAN mode).
-func isPublic(ip netip.Addr) bool {
-	return ip.IsGlobalUnicast() && !netaddr.IsPrivate(ip)
-}
-
 // gate applies the exposure mode (spec §8.1, decision 18) before any route:
 //   - the client address is the TCP peer, or behind a trusted proxy the
 //     right-most X-Forwarded-For entry that isn't a trusted proxy;
@@ -56,7 +51,7 @@ func (s *server) gate(next http.Handler) http.Handler {
 		case cfg.Exposure == "internet" && fromProxy && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"):
 			problem(w, http.StatusForbidden, codeHTTPSRequired, "use https")
 			return
-		case cfg.Exposure == "lan" && isPublic(client):
+		case cfg.Exposure == "lan" && netaddr.IsPublic(client):
 			problem(w, http.StatusForbidden, codePublicAddressRefused, `exposure is "lan": requests from public addresses are refused`)
 			return
 		}

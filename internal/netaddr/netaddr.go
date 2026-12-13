@@ -14,3 +14,10 @@ func IsPrivate(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	return ip.IsPrivate() || cgnat.Contains(ip)
 }
+
+// IsPublic reports whether ip is an address on the internet. With
+// exposure = "lan", requests from there are refused (spec §8.1), and
+// discovery doesn't announce the recorder there.
+func IsPublic(ip netip.Addr) bool {
+	return ip.IsGlobalUnicast() && !IsPrivate(ip)
+}
