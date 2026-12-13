@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"fibre-recorder/internal/app"
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/buildinfo"
 	"fibre-recorder/internal/clock"
@@ -25,9 +26,10 @@ const usage = `Usage: fibre-recorder <command> [flags]
 Commands:
   serve     run the recorder
   backup    write a database snapshot now
+  pair      print a pairing code for a new client (the server can be running)
   version   print the version
 
-Flags for serve and backup:
+Flags for serve, backup and pair:
   --config PATH      config file (default: $FIBRE_RECORDER_CONFIG, or fibre-recorder.toml in the data folder)
   --set KEY=VALUE    override a setting, e.g. --set recording.max_concurrent=3 (repeatable)
 `
@@ -50,7 +52,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case "serve", "backup":
+	case "serve", "backup", "pair":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 		return 2
@@ -74,10 +76,13 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	o := app.Options{ConfigPath: *cfgPath, Sets: sets, Environ: environ, GOOS: runtime.GOOS, Home: home, Log: stderr}
 
 	var err error
-	if args[0] == "serve" {
+	switch args[0] {
+	case "serve":
 		err = app.Serve(ctx, o)
-	} else {
+	case "backup":
 		err = runBackup(ctx, o, stdout)
+	case "pair":
+		err = runPair(ctx, o, stdout)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "fibre-recorder:", err)
@@ -101,5 +106,26 @@ func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(stdout, path)
+	return nil
+}
+
+// runPair writes a pairing code into the database, where the running server
+// finds it (spec §8.1): no network path to the server is needed.
+func runPair(ctx context.Context, o app.Options, stdout io.Writer) error {
+	cfg, err := app.LoadConfig(o)
+	if err != nil {
+		return err
+	}
+	st, err := store.OpenCurrent(ctx, cfg.DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	code, expires, err := auth.New(st.DB(), clock.Real{}).NewPairingCode(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Pairing code: %s\nEnter it in Fibre Tuner before %s. It works once.\n",
+		code, expires.Local().Format("15:04"))
 	return nil
 }
