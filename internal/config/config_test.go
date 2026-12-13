@@ -130,3 +130,25 @@ func TestLoadRefusesNonRegularFile(t *testing.T) {
 		t.Fatalf("got %v, want a refusal without blocking", err)
 	}
 }
+
+func TestAdminTokenPath(t *testing.T) {
+	cfg := Defaults("linux", "")
+	if got := cfg.AdminTokenPath(); got != "/config/admin-token" {
+		t.Errorf("default: %q", got)
+	}
+	cfg.AdminTokenFile = "/run/secrets/fr-admin"
+	if got := cfg.AdminTokenPath(); got != "/run/secrets/fr-admin" {
+		t.Errorf("configured: %q", got)
+	}
+}
+
+func TestDisplayName(t *testing.T) {
+	cfg := Defaults("linux", "")
+	if h, _ := os.Hostname(); h != "" && cfg.DisplayName() != h {
+		t.Errorf("empty name: %q, want the host name %q", cfg.DisplayName(), h)
+	}
+	cfg.Name = "Recorder 2"
+	if cfg.DisplayName() != "Recorder 2" {
+		t.Errorf("configured name: %q", cfg.DisplayName())
+	}
+}

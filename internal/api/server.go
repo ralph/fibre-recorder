@@ -1,0 +1,76 @@
+package api
+
+import (
+	"log/slog"
+	"net/http"
+	"sync/atomic"
+
+	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/config"
+)
+
+// Deps is what the handlers need.
+type Deps struct {
+	DB       Pinger
+	Auth     *auth.Store
+	Admin    auth.AdminToken
+	Limiter  *auth.Limiter
+	Config   func() *config.Config // the live settings (SIGHUP replaces them)
+	ServerID string
+	Log      *slog.Logger
+}
+
+type server struct {
+	Deps
+	proxies atomic.Pointer[proxySet] // trusted_proxies parsed for the current settings
+}
+
+// access is who may call a route. NewHandler applies it, so a route can't
+// forget its checks; openapi_test.go matches it against each operation's
+// security in api/openapi.yaml.
+type access int
+
+const (
+	open    access = iota // no token (health checks)
+	pairing               // no token, but failures count against the client
+	token                 // the admin token or a device token
+)
+
+type route struct {
+	method, path string
+	access       access
+	h            http.HandlerFunc
+}
+
+// routes is every endpoint.
+func (s *server) routes() []route {
+	return []route{
+		{"GET", "/healthz", open, s.healthz},
+		{"GET", "/readyz", open, s.readyz},
+		{"POST", "/api/v1/pair", pairing, s.pair},
+		{"GET", "/api/v1/info", token, s.info},
+		{"POST", "/api/v1/pairing-codes", token, s.newPairingCode},
+		{"GET", "/api/v1/devices", token, s.listDevices},
+		{"DELETE", "/api/v1/devices/{id}", token, s.revokeDevice},
+	}
+}
+
+// NewHandler returns the server's routes behind the exposure gate.
+func NewHandler(d Deps) http.Handler {
+	s := &server{Deps: d}
+	mux := http.NewServeMux()
+	for _, r := range s.routes() {
+		var h http.Handler = r.h
+		switch r.access {
+		case pairing:
+			h = s.limited(h)
+		case token:
+			h = s.limited(s.authed(h))
+		}
+		mux.Handle(r.method+" "+r.path, h)
+	}
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusNotFound, codeNotFound, "no such API path")
+	})
+	return s.gate(mux)
+}

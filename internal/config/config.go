@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -21,6 +22,7 @@ type Config struct {
 	Exposure       string    `toml:"exposure"`
 	PublicURL      string    `toml:"public_url"`
 	TrustedProxies []string  `toml:"trusted_proxies"`
+	AdminTokenFile string    `toml:"admin_token_file"`
 	Paths          Paths     `toml:"paths"`
 	Recording      Recording `toml:"recording"`
 	Sources        Sources   `toml:"sources"`
@@ -54,6 +56,27 @@ const DatabaseFile = "fibre-recorder.db"
 
 // DatabasePath is the database file.
 func (c Config) DatabasePath() string { return filepath.Join(c.Paths.Data, DatabaseFile) }
+
+// AdminTokenPath is the admin token's file: admin_token_file, or
+// "admin-token" in the data folder.
+func (c Config) AdminTokenPath() string {
+	if c.AdminTokenFile != "" {
+		return c.AdminTokenFile
+	}
+	return filepath.Join(c.Paths.Data, "admin-token")
+}
+
+// DisplayName is the name clients show (in /info and Bonjour): name, else
+// the host name, else "Fibre Recorder".
+func (c Config) DisplayName() string {
+	if c.Name != "" {
+		return c.Name
+	}
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	return "Fibre Recorder"
+}
 
 // BackupDir is where database snapshots go.
 func (c Config) BackupDir() string { return filepath.Join(c.Paths.Data, "backups") }

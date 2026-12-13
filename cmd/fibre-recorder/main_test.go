@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -59,5 +60,27 @@ func TestBackupCommand(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestPairCommand(t *testing.T) {
+	dir := t.TempDir()
+	args := []string{"pair", "--config", filepath.Join(dir, "fibre-recorder.toml"), "--set", "paths.data=" + dir}
+	if code, _, errOut := runCmd(t, args...); code == 0 || !strings.Contains(errOut, "start the server once") {
+		t.Fatalf("pair without a database: %d %q", code, errOut)
+	}
+	st, err := store.Open(t.Context(), filepath.Join(dir, "fibre-recorder.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close() // the server keeps running while pair writes
+	code, out, errOut := runCmd(t, args...)
+	if code != 0 || !regexp.MustCompile(`^Pairing code: \d{6}\n`).MatchString(out) {
+		t.Fatalf("exit %d, out %q, err %q", code, out, errOut)
+	}
+	var n int
+	st.DB().QueryRow(`SELECT count(*) FROM pairing_codes`).Scan(&n)
+	if n != 1 {
+		t.Errorf("%d codes in the database, want 1", n)
 	}
 }

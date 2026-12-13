@@ -1,14 +1,22 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/store"
 )
@@ -116,5 +124,90 @@ func TestServeRejectsBadTLSBeforeListening(t *testing.T) {
 	})
 	if err == nil || ready {
 		t.Fatalf("missing TLS files: err %v, ready %v; want an error before ready", err, ready)
+	}
+}
+
+// firstCode runs firstPairingCode with the given exposure on a fresh
+// database and returns the logged code ("" if none) and the device store.
+func firstCode(t *testing.T, exposure string) (string, *auth.Store) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(context.Background(), filepath.Join(dir, "fr.db"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	devices := auth.New(st.DB(), clock.Real{})
+	cfg := config.Defaults("linux", "")
+	cfg.Exposure = exposure
+	return logCode(t, cfg, devices), devices
+}
+
+func logCode(t *testing.T, cfg config.Config, devices *auth.Store) string {
+	t.Helper()
+	var logs bytes.Buffer
+	if err := firstPairingCode(context.Background(), cfg, devices, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if m := regexp.MustCompile(`code=(\d{6})`).FindStringSubmatch(logs.String()); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+func TestFirstPairingCode(t *testing.T) {
+	t.Run("internet: none, and earlier codes are void", func(t *testing.T) {
+		code, devices := firstCode(t, "lan")
+		cfg := config.Defaults("linux", "")
+		cfg.Exposure = "internet"
+		if logCode(t, cfg, devices) != "" {
+			t.Error("a code was logged in internet mode")
+		}
+		if _, _, err := devices.Pair(context.Background(), code, "first"); !errors.Is(err, auth.ErrInvalidCode) {
+			t.Errorf("the LAN code still pairs in internet mode: %v", err)
+		}
+	})
+	t.Run("lan: one until a device is paired", func(t *testing.T) {
+		code, devices := firstCode(t, "lan")
+		if code == "" {
+			t.Fatal("no code logged in LAN mode")
+		}
+		if _, _, err := devices.Pair(context.Background(), code, "first"); err != nil {
+			t.Fatalf("the logged code doesn't pair: %v", err)
+		}
+		if logCode(t, config.Defaults("linux", ""), devices) != "" {
+			t.Error("a code was logged although a device is paired")
+		}
+	})
+}
+
+func TestReloadRefusesAnUnsafeMix(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fibre-recorder.toml")
+	write := func(s string) {
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := Options{ConfigPath: path, GOOS: "linux", Home: dir}
+	write("exposure = \"internet\"\ntrusted_proxies = [\"192.168.1.2/32\"]\n")
+	cfg, err := config.Load(config.Defaults(o.GOOS, o.Home), path, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current atomic.Pointer[config.Config]
+	current.Store(&cfg)
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+
+	// Built-in TLS waits for a restart; dropping the proxies now would leave
+	// the running server on plain HTTP without a proxy in front.
+	write("exposure = \"internet\"\n[tls]\ncert_file = \"/c.pem\"\nkey_file = \"/k.pem\"\n")
+	reload(o, &current, log)
+	if got := current.Load(); len(got.TrustedProxies) == 0 {
+		t.Errorf("reload dropped trusted_proxies while tls waits for a restart; log: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "reload refused") {
+		t.Errorf("no refusal logged: %s", logs.String())
 	}
 }

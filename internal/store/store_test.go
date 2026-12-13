@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestOpenCreatesDatabase(t *testing.T) {
@@ -217,5 +218,47 @@ func TestSnapshot(t *testing.T) {
 	b, _ := copyStore.ServerID(t.Context())
 	if a != b {
 		t.Errorf("snapshot server id %q, want %q", b, a)
+	}
+}
+
+func TestOpenCurrent(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fr.db")
+	v1 := fstest.MapFS{"001_init.sql": {Data: []byte(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`)}}
+	v2 := fstest.MapFS{"001_init.sql": v1["001_init.sql"], "002_more.sql": {Data: []byte(`CREATE TABLE a (x INTEGER);`)}}
+	if _, err := openCurrent(ctx, path, v1); err == nil {
+		t.Fatal("no database: want an error")
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("OpenCurrent created a database")
+	}
+	s, err := open(ctx, path, dir, v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := openCurrent(ctx, path, v2); err == nil || !strings.Contains(err.Error(), "lacks migration 002_more") {
+		t.Fatalf("older schema: got %v, want a refusal", err)
+	}
+	s, err = openCurrent(ctx, path, v1)
+	if err != nil {
+		t.Fatalf("matching schema: %v", err)
+	}
+	defer s.Close()
+	if _, err := s.DB().Exec(`INSERT INTO meta (key, value) VALUES ('k', 'v')`); err != nil {
+		t.Errorf("OpenCurrent must allow writes: %v", err)
+	}
+}
+
+func TestTimeSortsAsText(t *testing.T) {
+	a := time.Date(2026, 12, 13, 9, 5, 0, 0, time.FixedZone("CET", 3600))
+	b := a.Add(1500 * time.Millisecond)
+	if !(Time(a) < Time(b)) || Time(a) != "2026-12-13T08:05:00.000Z" {
+		t.Fatalf("Time: %q, %q", Time(a), Time(b))
+	}
+	got, err := ParseTime(Time(b))
+	if err != nil || !got.Equal(b) {
+		t.Fatalf("ParseTime: %v, %v", got, err)
 	}
 }

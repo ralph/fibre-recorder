@@ -1,0 +1,84 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"fibre-recorder/internal/auth"
+)
+
+type deviceJSON struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at,omitzero"`
+}
+
+// pair is the one call without a token: a pairing code buys a device token.
+func (s *server) pair(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code       string `json:"code"`
+		DeviceName string `json:"device_name"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	d, token, err := s.Auth.Pair(r.Context(), req.Code, req.DeviceName)
+	switch {
+	case errors.Is(err, auth.ErrDeviceName):
+		problem(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
+	case errors.Is(err, auth.ErrInvalidCode):
+		s.failed(r)
+		problem(w, http.StatusForbidden, codePairingCodeInvalid, "the pairing code is wrong, used or expired")
+	case err != nil:
+		s.internalError(w, r, err)
+	default:
+		s.Log.Info("device paired", "device", d.ID, "name", d.Name, "client", clientIP(r).String())
+		writeJSON(w, http.StatusCreated, map[string]string{"device_id": d.ID, "token": token})
+	}
+}
+
+func (s *server) newPairingCode(w http.ResponseWriter, r *http.Request) {
+	code, expires, err := s.Auth.NewPairingCode(r.Context(), caller(r).DeviceID)
+	if errors.Is(err, auth.ErrBadToken) {
+		problem(w, http.StatusUnauthorized, codeTokenInvalid, "the token is unknown or was revoked")
+		return
+	}
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"code": code, "expires_at": expires.UTC()})
+}
+
+func (s *server) listDevices(w http.ResponseWriter, r *http.Request) {
+	after, limit, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
+	devices, err := s.Auth.Devices(r.Context(), after, limit+1)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	rows := make([]deviceJSON, len(devices))
+	for i, d := range devices {
+		rows[i] = deviceJSON(d)
+	}
+	writePage(w, r, rows, limit, func(d deviceJSON) string { return d.ID })
+}
+
+func (s *server) revokeDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Auth.Revoke(r.Context(), id)
+	switch {
+	case errors.Is(err, auth.ErrNotFound):
+		problem(w, http.StatusNotFound, codeNotFound, "no such device")
+	case err != nil:
+		s.internalError(w, r, err)
+	default:
+		s.Log.Info("device revoked", "device", id, "by", caller(r).String())
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
