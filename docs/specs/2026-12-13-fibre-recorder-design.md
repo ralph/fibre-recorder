@@ -67,7 +67,8 @@ SQLite in WAL mode with a busy timeout and versioned migrations. Times are store
 | `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day. No XMLTV id: identity is (channel, start, title). |
 | `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, episode, original start/end), follow_guide, scheduled start/end, padding before/after, effective start/end, status, failure_reason, playback_available, apple_playable, media info (per track codec, language), duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). |
 | `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `moved_by_guide`, `conflict`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `finished`, `failed`. |
-| `devices` | id, name, token_hash, created, last_seen, revoked_at | Pairing codes are in memory only. |
+| `devices` | id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
+| `pairing_codes` | id, code_hash, created, expires, used_at, failures | In the database so `fibre-recorder pair` works next to the running server (decision 23). |
 | `idempotency_keys` | key, fingerprint, response, created | Kept 24 h. |
 
 Resume positions are M2.
@@ -148,7 +149,7 @@ On start: rebuild timers for `scheduled`. `recording` with the window still open
 
 ## 7. API
 
-Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `net/http` routing. JSON; errors as RFC 9457 problem details; cursor pagination with stable order; ETags on lists. Clients poll in M1 (server-sent events in M2).
+Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `net/http` routing. JSON; errors as RFC 9457 problem details with a stable `code` extension (decision 23); cursor pagination with stable order; ETags on lists. Clients poll in M1 (server-sent events in M2).
 
 | Method | Path | Notes |
 |---|---|---|
@@ -181,13 +182,13 @@ Bonjour service `_fibre-recorder._tcp`, TXT `v=1`, `id=<server id>`, `name=<name
 
 ### 8.1 Clients and exposure (decisions 8, 18)
 
-- **Admin token:** generated on first start if not configured, stored in `/config` (mode 0600). For the CLI and `curl`.
+- **Admin token:** read from `admin_token_file` (default `admin-token` in the data folder, mode 0600, generated on first start; a configured file, e.g. a Docker secret, is never generated). For the CLI and `curl`. Tokens start with `fra_` (admin) or `frd_` (device) (decision 23).
 - **Device tokens:** 256 bit, only the hash stored, revocable. Same rights as the admin token in M1. Compared in constant time. A device token stands for one **paired client**, not one piece of hardware: Fibre Tuner pairs once per iCloud account and syncs the token to that account's devices, so `/devices` shows it as one entry (named by the app, e.g. "Fibre Tuner"), and revoking it signs out all synced devices at once. Playback sessions (§7.1) remember the token that created them; revoking the token ends its sessions.
 - **Pairing codes:** 6 digits, 5 minutes, single use, five wrong tries void the code. They exist on demand (`fibre-recorder pair`, or `POST /api/v1/pairing-codes`) and, with `exposure = "lan"` only, on first start while no device is paired (printed to the log, so a NAS user can read it in the container log). With `exposure = "internet"` there is no first-start code (decision 8, amended).
 - **`exposure = "lan"`** (default): plain HTTP allowed. Requests from public IP addresses are refused (safety net for accidental port forwarding). The check uses the TCP peer address; Docker's port publishing on Linux keeps the client's address, and the docs say so.
 - **`exposure = "internet"`**: refuses to start without TLS, either `tls.cert_file`/`tls.key_file` or `trusted_proxies` (a reverse proxy terminates TLS). With `trusted_proxies` the recorder becomes **proxy-only** (decision 18, amended): every request whose TCP peer isn't a listed proxy is refused with 403 (the one exception is `/healthz` from loopback, for the container health check), and proxied requests must carry `X-Forwarded-Proto: https`. The client address is the right-most `X-Forwarded-For` entry that isn't a trusted proxy; the proxy must overwrite, not append to, client-supplied forwarding headers (the docs show this for DSM). So a forgotten port mapping can't become a plain-HTTP route around the proxy. The compose sample for internet mode publishes the port on `127.0.0.1` only. On Synology: DSM's reverse proxy with its Let's Encrypt certificate for a DynDNS name. Built-in ACME is M2.
 - **Reload:** `SIGHUP` validates the whole new configuration first; if it's invalid, the old one stays active and the error is logged.
-- Both modes: failed authentication is rate-limited per IP and logged as one line with the client IP (fail2ban-friendly). `public_url` in `/info` lets clients store both addresses; Fibre Tuner prefers the LAN address when reachable.
+- Both modes: failed authentication and pairing are limited to 10 per client address (IPv6 per /64) in 15 minutes, then 429 with `Retry-After`; each failure is logged as one line, `msg="authentication failed" client=<address>` (fail2ban-friendly). `exposure = "lan"` counts carrier-grade NAT addresses (100.64.0.0/10, e.g. Tailscale) as private. `public_url` in `/info` lets clients store both addresses; Fibre Tuner prefers the LAN address when reachable.
 
 ### 8.2 Sources (decisions 3, 11)
 
@@ -212,6 +213,7 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 # exposure = "lan"             # "lan" or "internet" (internet needs [tls] or trusted_proxies)
 # public_url = ""              # e.g. "https://tv.example.invalid", reported to clients
 # trusted_proxies = []         # e.g. ["192.168.1.2/32"]
+# admin_token_file = ""        # default: admin-token in the data folder, made on first start
 
 [paths]
 # data = "/config"             # database, tokens, backups
