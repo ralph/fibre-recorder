@@ -30,6 +30,7 @@ import (
 	"fibre-recorder/internal/fsutil"
 	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/logging"
+	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/scheduler"
 	"fibre-recorder/internal/store"
 )
@@ -143,6 +144,7 @@ func Serve(ctx context.Context, o Options) error {
 	go func() { defer close(libDone); lib.Run(ctx) }()
 	defer func() { cancel(); <-libDone }()
 
+	sessions := playback.New(func() string { return current.Load().Paths.Recordings }, clock.Real{})
 	rec := scheduler.New(scheduler.Options{
 		DB:      st.DB(),
 		Clock:   clock.Real{},
@@ -156,6 +158,7 @@ func Serve(ctx context.Context, o Options) error {
 			Tools: tools, Clock: clock.Real{}, Log: log, Free: fsutil.Free,
 			Reserve: func() int64 { return int64(current.Load().Recording.DiskReserve) },
 		}),
+		Viewers: sessions,
 	})
 	recDone := make(chan struct{})
 	go func() { defer close(recDone); rec.Run(ctx) }()
@@ -167,6 +170,7 @@ func Serve(ctx context.Context, o Options) error {
 			Auth:       devices,
 			Library:    lib,
 			Recordings: rec,
+			Playback:   sessions,
 			Admin:      admin,
 			Limiter:    auth.NewLimiter(clock.Real{}),
 			Clock:      clock.Real{},
@@ -204,10 +208,14 @@ func Serve(ctx context.Context, o Options) error {
 	for {
 		select {
 		case <-ctx.Done():
-			shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stop()
 			log.Info("shutting down")
-			return srv.Shutdown(shutdownCtx)
+			err := srv.Shutdown(shutdownCtx)
+			if errors.Is(err, context.DeadlineExceeded) {
+				return srv.Close() // somebody is still loading a video
+			}
+			return err
 		case err := <-errc:
 			if errors.Is(err, http.ErrServerClosed) {
 				return nil

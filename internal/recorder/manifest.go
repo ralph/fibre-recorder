@@ -1,12 +1,15 @@
 package recorder
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,6 +115,21 @@ type Run struct {
 }
 
 func runName(n int) string { return fmt.Sprintf("%03d", n) }
+
+var isRunName = regexp.MustCompile(`^[0-9]{3,}$`)
+
+// RunFile returns where a media file is that the live playlist lists, below
+// the recording's folder. It's false for anything that is none by its name.
+func RunFile(uri string) (string, bool) {
+	run, file, _ := strings.Cut(uri, "/")
+	return path.Join(runsDir, run, file), isRunName.MatchString(run) && ffmpeg.IsMedia(file)
+}
+
+// LiveState reads from a live playlist whether it lists media, and whether
+// the recording has ended.
+func LiveState(playlist []byte) (media, ended bool) {
+	return bytes.Contains(playlist, []byte("#EXTINF")), bytes.Contains(playlist, []byte("#EXT-X-ENDLIST"))
+}
 
 // LoadRuns reads the runs in a recording's folder, in order. It changes
 // nothing, so it's safe while the recording is captured.
@@ -233,7 +251,8 @@ func (r *Run) save() error {
 // further apart than usual.
 const minTarget = 8
 
-// livePlaylist is an EVENT playlist over runs (spec §6.3).
+// livePlaylist is an EVENT playlist over runs (spec §6.3). Players start at
+// its beginning: without EXT-X-START, AVPlayer begins with what is on now.
 func livePlaylist(runs []Run, ended bool) []byte {
 	target := minTarget
 	for _, r := range runs {
@@ -242,7 +261,7 @@ func livePlaylist(runs []Run, ended bool) []byte {
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n", target)
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", target)
 	for i, r := range runs {
 		if i > 0 {
 			b.WriteString("#EXT-X-DISCONTINUITY\n")

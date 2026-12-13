@@ -85,6 +85,12 @@ func (s *server) internalError(w http.ResponseWriter, r *http.Request, err error
 	problem(w, http.StatusInternalServerError, codeInternal, "see the server log")
 }
 
+// tokenInvalid refuses a token that never was one or is none any more.
+func tokenInvalid(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="fibre-recorder", error="invalid_token"`)
+	problem(w, http.StatusUnauthorized, codeTokenInvalid, "the token is unknown or was revoked")
+}
+
 // tooManyFailures answers 429 for a client the limiter refuses.
 func tooManyFailures(w http.ResponseWriter, wait time.Duration) {
 	w.Header().Set("Retry-After", fmt.Sprint(int(math.Ceil(wait.Seconds()))))

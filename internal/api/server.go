@@ -9,6 +9,7 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/scheduler"
 )
 
@@ -19,6 +20,7 @@ type Deps struct {
 	Library *library.Library
 	// Recordings books and keeps the recordings.
 	Recordings *scheduler.Scheduler
+	Playback   *playback.Sessions
 	Admin      auth.AdminToken
 	Limiter    *auth.Limiter
 	Config     func() *config.Config // the live settings (SIGHUP replaces them)
@@ -38,7 +40,7 @@ type server struct {
 type access int
 
 const (
-	open    access = iota // no token (health checks)
+	open    access = iota // no token (health checks; media, whose path has a secret)
 	pairing               // no token, but failures count against the client
 	token                 // the admin token or a device token
 )
@@ -74,6 +76,10 @@ func (s *server) routes() []route {
 		{"PATCH", "/api/v1/recordings/{id}", token, s.updateRecording},
 		{"DELETE", "/api/v1/recordings/{id}", token, s.deleteRecording},
 		{"POST", "/api/v1/recordings/{id}/cancel", token, s.cancelRecording},
+		{"GET", "/api/v1/recordings/{id}/thumbnail", token, s.thumbnail},
+		{"POST", "/api/v1/recordings/{id}/playback", token, s.startPlayback},
+		{"GET", mediaPath + "{session}/{file}", open, s.media},
+		{"GET", mediaPath + "{session}/{run}/{file}", open, s.media},
 	}
 }
 

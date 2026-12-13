@@ -11,6 +11,7 @@ import (
 
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/store"
 )
@@ -628,6 +629,52 @@ func TestNextShowing(t *testing.T) {
 		b.goTo("01:14")
 		if got := b.expect(r, "recording", "scheduled started changed"); !got.End.Equal(b.at("01:40")) {
 			b.Errorf("%+v", got)
+		}
+	})
+}
+
+// The runs stay while somebody watches them, and hold nothing else up.
+func TestWatchedRuns(t *testing.T) {
+	onBench(t, func(b *bench) {
+		watch := func(at string) (id, token string) {
+			b.Helper()
+			r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
+			b.goTo(at)
+			s, err := b.viewers.Create(playback.Recording{ID: r.ID, Dir: b.must(r).Dir}, "")
+			if err != nil {
+				b.Fatal(err)
+			}
+			return r.ID, s.Token
+		}
+		id, token := watch("00:30")
+		r := &Recording{ID: id}
+		b.goTo("02:00")
+		b.expect(r, "completed", "scheduled started finished")
+		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg" {
+			b.Errorf("files: %s", f)
+		}
+		f, err := b.viewers.File(token, "001/seg-00000.m4s", func() {})
+		if err != nil {
+			b.Fatal(err)
+		}
+		f.Close()
+		b.goTo("07:58")
+		if f := b.files(r); !strings.Contains(f, "runs") {
+			b.Errorf("files: %s", f)
+		}
+		b.goTo("08:02") // six hours after it was last used
+		if f := b.files(r); strings.Contains(f, "runs") || b.must(r).Open {
+			b.Errorf("files: %s", f)
+		}
+
+		// It can be deleted all the same.
+		id, token = watch("08:30")
+		b.goTo("10:00")
+		if err := b.s.Delete(b.Context(), id); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := b.viewers.File(token, "index.m3u8", func() {}); err == nil || b.viewers.Watched(id) {
+			b.Error("it's watched after it was deleted")
 		}
 	})
 }

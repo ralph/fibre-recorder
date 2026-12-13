@@ -10,7 +10,7 @@ import (
 )
 
 // Caller is who made a request: the admin token, or a paired device.
-// Playback sessions (F9) remember it, so revoking a device ends them.
+// Playback sessions remember it, so revoking a device ends them.
 type Caller struct {
 	Admin    bool
 	DeviceID string
@@ -58,8 +58,7 @@ func (s *server) authed(next http.Handler) http.Handler {
 			d, err := s.Auth.Authenticate(r.Context(), token)
 			if errors.Is(err, auth.ErrBadToken) {
 				s.failed(r)
-				w.Header().Set("WWW-Authenticate", `Bearer realm="fibre-recorder", error="invalid_token"`)
-				problem(w, http.StatusUnauthorized, codeTokenInvalid, "the token is unknown or was revoked")
+				tokenInvalid(w)
 				return
 			}
 			if err != nil {

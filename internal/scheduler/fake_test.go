@@ -24,6 +24,7 @@ import (
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/fsutil"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/store"
 )
@@ -138,7 +139,8 @@ func (c *fakeCapture) run(ctx context.Context, lag time.Duration) {
 func writeRun(dir string) {
 	run := filepath.Join(dir, "runs", "001")
 	b, _ := json.Marshal(recorder.Manifest{Version: 1, Segments: []recorder.Segment{{Name: "seg-00000.m4s", Duration: 6, Bytes: 4}}})
-	if err := errors.Join(os.MkdirAll(run, 0o755), os.WriteFile(filepath.Join(run, "run.json"), b, 0o644), os.WriteFile(filepath.Join(run, "seg-00000.m4s"), []byte("data"), 0o644)); err != nil {
+	if err := errors.Join(os.MkdirAll(run, 0o755), os.WriteFile(filepath.Join(run, "run.json"), b, 0o644), os.WriteFile(filepath.Join(run, "seg-00000.m4s"), []byte("data"), 0o644),
+		os.WriteFile(filepath.Join(dir, recorder.LiveFile), []byte("#EXTINF:6,\n001/seg-00000.m4s\n"), 0o644)); err != nil {
 		panic(err)
 	}
 }
@@ -209,6 +211,7 @@ type bench struct {
 	lag      time.Duration
 	dead     bool
 	fin      *fakeFinalizer
+	viewers  *playback.Sessions
 }
 
 // onBench runs a test with two channels, One and Two, in a playlist with a
@@ -247,6 +250,7 @@ func onBench(t *testing.T, test func(b *bench)) {
 		for _, c := range cs {
 			b.channels[c.Name] = c.ID
 		}
+		b.viewers = playback.New(func() string { return b.cfg.Paths.Recordings }, clock.Real{})
 		b.start()
 		defer func() { b.stop() }()
 		test(b)
@@ -259,7 +263,7 @@ func onBench(t *testing.T, test func(b *bench)) {
 // start starts the scheduler, as after a restart.
 func (b *bench) start() {
 	b.s = New(Options{DB: b.st.DB(), Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
-		Config: func() *config.Config { return &b.cfg }, Library: b.lib, Fetch: b.net, Free: fsutil.Free, Finalize: b.fin})
+		Config: func() *config.Config { return &b.cfg }, Library: b.lib, Fetch: b.net, Free: fsutil.Free, Finalize: b.fin, Viewers: b.viewers})
 	b.s.statusEvery = time.Minute // each one is a real transaction
 	b.s.capture = func(ctx context.Context, j recorder.Job) capture {
 		c := &fakeCapture{job: j, end: j.End, dead: b.dead, began: time.Now(), done: make(chan struct{})}

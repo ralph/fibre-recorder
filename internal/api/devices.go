@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -42,7 +43,7 @@ func (s *server) pair(w http.ResponseWriter, r *http.Request) {
 func (s *server) newPairingCode(w http.ResponseWriter, r *http.Request) {
 	code, expires, err := s.Auth.NewPairingCode(r.Context(), caller(r).DeviceID)
 	if errors.Is(err, auth.ErrBadToken) {
-		problem(w, http.StatusUnauthorized, codeTokenInvalid, "the token is unknown or was revoked")
+		tokenInvalid(w)
 		return
 	}
 	if err != nil {
@@ -71,13 +72,15 @@ func (s *server) listDevices(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.Auth.Revoke(r.Context(), id)
+	// Its sessions have to end as well, also if the client doesn't wait.
+	err := s.Auth.Revoke(context.WithoutCancel(r.Context()), id)
 	switch {
 	case errors.Is(err, auth.ErrNotFound):
 		problem(w, http.StatusNotFound, codeNotFound, "no such device")
 	case err != nil:
 		s.internalError(w, r, err)
 	default:
+		s.Playback.EndDevice(id)
 		s.Log.Info("device revoked", "device", id, "by", caller(r).String())
 		w.WriteHeader(http.StatusNoContent)
 	}
