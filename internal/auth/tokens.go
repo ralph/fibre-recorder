@@ -53,10 +53,14 @@ func LoadAdminToken(path string, create bool) (tok AdminToken, created bool, err
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) && create {
 		t := newToken(adminPrefix)
-		if err := fsutil.WriteNew(path, []byte(t+"\n")); err != nil {
-			return AdminToken{}, false, fmt.Errorf("admin token: %w", err)
+		werr := fsutil.WriteNew(path, []byte(t+"\n"))
+		if werr == nil {
+			return AdminToken{hash(t)}, true, nil
 		}
-		return AdminToken{hash(t)}, true, nil
+		if !errors.Is(werr, fs.ErrExist) {
+			return AdminToken{}, false, fmt.Errorf("admin token: %w", werr)
+		}
+		b, err = os.ReadFile(path) // another process made it first
 	}
 	if err != nil {
 		return AdminToken{}, false, fmt.Errorf("admin token: %w", err)

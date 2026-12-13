@@ -41,12 +41,18 @@ func (s *server) gate(next http.Handler) http.Handler {
 		fromProxy := contains(proxies, peer)
 		client := peer
 		if fromProxy {
-			client = forwardedClient(r.Header.Values("X-Forwarded-For"), proxies, peer)
+			var ok bool
+			if client, ok = forwardedClient(r.Header.Values("X-Forwarded-For"), proxies, peer); !ok {
+				problem(w, http.StatusBadRequest, codeInvalidRequest, "X-Forwarded-For holds an entry that isn't an address")
+				return
+			}
 		}
+		// The container health check runs on loopback, also when the proxy does.
+		healthCheck := r.URL.Path == "/healthz" && peer.IsLoopback()
 
 		switch {
-		case cfg.Exposure == "internet" && len(proxies) > 0 && !fromProxy &&
-			!(r.URL.Path == "/healthz" && peer.IsLoopback()):
+		case healthCheck:
+		case cfg.Exposure == "internet" && len(proxies) > 0 && !fromProxy:
 			problem(w, http.StatusForbidden, codeProxyRequired, "this server is reached through its reverse proxy only")
 			return
 		case cfg.Exposure == "internet" && fromProxy && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"):
@@ -96,16 +102,31 @@ func (s *server) trustedProxies(cfg *config.Config) []netip.Prefix {
 
 // forwardedClient walks X-Forwarded-For from the right, skipping trusted
 // proxies. The proxy must overwrite client-supplied values (spec §8.1).
-func forwardedClient(values []string, proxies []netip.Prefix, peer netip.Addr) netip.Addr {
+// An entry that isn't an address reports false: falling back to the proxy's
+// own address would let a public client pass as private.
+func forwardedClient(values []string, proxies []netip.Prefix, peer netip.Addr) (netip.Addr, bool) {
 	parts := strings.Split(strings.Join(values, ","), ",")
 	for i := len(parts) - 1; i >= 0; i-- {
-		ip, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
-		if err != nil {
-			return peer
+		part := strings.TrimSpace(parts[i])
+		if part == "" { // no header, or an empty element
+			continue
 		}
-		if ip = ip.Unmap(); !contains(proxies, ip) {
-			return ip
+		ip, ok := parseForwarded(part)
+		if !ok {
+			return netip.Addr{}, false
+		}
+		if !contains(proxies, ip) {
+			return ip, true
 		}
 	}
-	return peer
+	return peer, true // only proxies, or no header
+}
+
+// parseForwarded reads "addr", "addr:port", "[v6]" or "[v6]:port".
+func parseForwarded(s string) (netip.Addr, bool) {
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.Addr().Unmap(), true
+	}
+	ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"))
+	return ip.Unmap(), err == nil
 }

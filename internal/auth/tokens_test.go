@@ -53,3 +53,16 @@ func TestZeroAdminTokenMatchesNothing(t *testing.T) {
 		t.Error("the zero AdminToken must match nothing")
 	}
 }
+
+func TestLoadAdminTokenConcurrentFirstStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "admin-token")
+	errs := make(chan error, 8)
+	for range 8 {
+		go func() { _, _, err := LoadAdminToken(path, true); errs <- err }()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Errorf("concurrent first start: %v", err)
+		}
+	}
+}

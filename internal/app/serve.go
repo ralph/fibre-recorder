@@ -178,7 +178,7 @@ func firstPairingCode(ctx context.Context, cfg config.Config, devices *auth.Stor
 		return err
 	}
 	log.Info("no device is paired yet: enter this pairing code in Fibre Tuner",
-		"code", code, "valid_until", expires.Local().Format("15:04"),
+		"code", code, "valid_until", expires.Local().Format("15:04 MST"),
 		"later", "restart, or run: fibre-recorder pair")
 	return nil
 }

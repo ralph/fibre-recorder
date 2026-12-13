@@ -124,7 +124,7 @@ func TestAuthFailuresAreLimitedAndLogged(t *testing.T) {
 		t.Errorf("Retry-After %q", rec.Header().Get("Retry-After"))
 	}
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"1","device_name":"x"}`), http.StatusTooManyRequests, "too_many_failures")
-	if rec := f.do("GET", "/api/v1/info", f.admin, "", from("192.168.1.11:5000")); rec.Code != http.StatusOK {
+	if rec := f.do("GET", "/api/v1/info", "", "", from("192.168.1.11:5000"), header("Authorization", "bearer "+f.admin)); rec.Code != http.StatusOK {
 		t.Errorf("another client: %d", rec.Code)
 	}
 }

@@ -15,6 +15,10 @@ func TestGate(t *testing.T) {
 		c.Exposure = "internet"
 		c.TrustedProxies = []string{"192.168.1.2/32", "fd00::2/128"}
 	}
+	loopbackProxy := func(c *config.Config) {
+		c.Exposure = "internet"
+		c.TrustedProxies = []string{"127.0.0.1/32"}
+	}
 	ownTLS := func(c *config.Config) {
 		c.Exposure = "internet"
 		c.TLS = config.TLS{CertFile: "/c.pem", KeyFile: "/k.pem"}
@@ -40,6 +44,11 @@ func TestGate(t *testing.T) {
 		{"proxy-only: plain http through proxy", proxyOnly, "/healthz", "192.168.1.2:1", map[string]string{"X-Forwarded-Proto": "http"}, 403, "https_required"},
 		{"proxy-only: around the proxy", proxyOnly, "/api/v1/info", "192.168.1.10:1", nil, 403, "proxy_required"},
 		{"proxy-only: health check from loopback", proxyOnly, "/healthz", "127.0.0.1:1", nil, 200, ""},
+		{"proxy-only: health check with a loopback proxy", loopbackProxy, "/healthz", "127.0.0.1:1", nil, 200, ""},
+		{"proxy-only: API through a loopback proxy still needs https", loopbackProxy, "/api/v1/info", "127.0.0.1:1", nil, 403, "https_required"},
+		{"lan: forwarded public client with port", lanBehindProxy, "/healthz", "192.168.1.2:1", map[string]string{"X-Forwarded-For": "203.0.113.9:4711"}, 403, "public_address_refused"},
+		{"lan: forwarded bracketed IPv6", lanBehindProxy, "/healthz", "192.168.1.2:1", map[string]string{"X-Forwarded-For": "[2001:db8::9]"}, 403, "public_address_refused"},
+		{"lan: forwarded garbage", lanBehindProxy, "/healthz", "192.168.1.2:1", map[string]string{"X-Forwarded-For": "unknown"}, 400, "invalid_request"},
 		{"proxy-only: readyz from loopback", proxyOnly, "/readyz", "127.0.0.1:1", nil, 403, "proxy_required"},
 		{"internet with own TLS: public client", ownTLS, "/healthz", "203.0.113.9:1", nil, 200, ""},
 	}

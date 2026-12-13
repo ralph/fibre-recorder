@@ -126,6 +126,6 @@ func runPair(ctx context.Context, o app.Options, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "Pairing code: %s\nEnter it in Fibre Tuner before %s. It works once.\n",
-		code, expires.Local().Format("15:04"))
+		code, expires.Local().Format("15:04 MST"))
 	return nil
 }

@@ -47,8 +47,8 @@ func (s *server) limited(next http.Handler) http.Handler {
 // authed lets a request through with the admin token or a device token.
 func (s *server) authed(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || token == "" {
+		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !strings.EqualFold(scheme, "Bearer") || token == "" { // the scheme is case-insensitive (RFC 9110)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="fibre-recorder"`)
 			problem(w, http.StatusUnauthorized, codeUnauthorized, "send Authorization: Bearer <token>")
 			return
