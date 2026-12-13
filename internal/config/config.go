@@ -50,6 +50,7 @@ type Recording struct {
 
 type Sources struct {
 	AllowPrivate bool `toml:"allow_private"`
+	MaxHeight    int  `toml:"max_height"`
 }
 
 // DatabaseFile is the database's name inside the data folder.
@@ -124,7 +125,7 @@ func Defaults(goos, home string) Config {
 			GapTolerance:    Duration{10 * time.Second},
 			DiskReserve:     2 * GB,
 		},
-		Sources:   Sources{AllowPrivate: true},
+		Sources:   Sources{AllowPrivate: true, MaxHeight: 1080},
 		Refresh:   Refresh{Playlists: Duration{24 * time.Hour}, Guide: Duration{6 * time.Hour}, GuideMin: Duration{15 * time.Minute}},
 		Transcode: Transcode{Video: "off"},
 		Backup:    Backup{Keep: 7},
@@ -173,6 +174,9 @@ func (c Config) Validate() error {
 	}
 	if r.NowWithoutGuide.Duration <= 0 || r.NowWithoutGuide.Duration > r.MaxDuration.Duration {
 		bad("recording.now_without_guide must be positive and at most max_duration")
+	}
+	if c.Sources.MaxHeight < 0 {
+		bad("sources.max_height can't be negative (0 means no limit)")
 	}
 	if c.Refresh.Playlists.Duration < time.Minute || c.Refresh.Guide.Duration < time.Minute || c.Refresh.GuideMin.Duration < time.Minute {
 		bad("refresh: intervals must be at least 1m")

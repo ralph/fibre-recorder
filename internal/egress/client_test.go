@@ -446,6 +446,18 @@ func TestErrorsNeverQuoteTheURL(t *testing.T) {
 		case "/bad-redirect":
 			rw.Header().Set("Location", "http://cdn.example.invalid/%zz?token="+secret)
 			rw.WriteHeader(http.StatusFound)
+		case "/bad-status", "/bad-header", "/bad-trailer":
+			conn, _, err := rw.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			io.WriteString(conn, map[string]string{
+				"/bad-status":  "HTTP/1.1 /x?token=" + secret + "\r\n\r\n",
+				"/bad-header":  "HTTP/1.1 200 OK\r\n/x?token=" + secret + "\r\n\r\n",
+				"/bad-trailer": "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n/x?token=" + secret + "\r\n\r\n",
+			}[r.URL.Path])
 		default:
 			http.Error(rw, "no", http.StatusForbidden)
 		}
@@ -458,10 +470,13 @@ func TestErrorsNeverQuoteTheURL(t *testing.T) {
 		"http://u:" + secret + "@iptv.example.invalid/get.php?username=u&password=" + secret, // 403
 		"http://iptv.example.invalid/redirect?token=" + secret,                               // blocked redirect
 		"http://iptv.example.invalid/bad-redirect",                                           // malformed Location
-		"http://lan.example.invalid/" + secret + "/list.m3u",                                 // private refused
-		"http://nowhere.example.invalid/" + secret,                                           // DNS failure
-		"http://iptv.example.invalid/%zz" + secret,                                           // unparsable
-		"ftp://iptv.example.invalid/" + secret,                                               // scheme
+		"http://iptv.example.invalid/bad-status",
+		"http://iptv.example.invalid/bad-header",
+		"http://iptv.example.invalid/bad-trailer",
+		"http://lan.example.invalid/" + secret + "/list.m3u", // private refused
+		"http://nowhere.example.invalid/" + secret,           // DNS failure
+		"http://iptv.example.invalid/%zz" + secret,           // unparsable
+		"ftp://iptv.example.invalid/" + secret,               // scheme
 	} {
 		_, err := read(t, c, u, 100)
 		if err == nil {
