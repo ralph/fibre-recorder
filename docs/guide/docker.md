@@ -74,3 +74,4 @@ A running recording is interrupted for a few seconds and then goes on. See also 
 - **The container starts again and again.** Look at the log. Usually the two folders belong to another user than `user:` says. The log then has `permission denied` and the numbers.
 - **`address already in use`.** Another program has the port: see [Settings](#settings).
 - **The app can't reach it, but the NAS can.** Check the NAS's firewall.
+- **The disks never sleep.** Docker before version 25 writes to the disk after every health check, once a minute. Turn it off in `compose.yaml` with `healthcheck: { disable: true }`, next to `image:`. Other containers and the loading of the guide wake disks as well.

@@ -2,8 +2,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY cmd cmd
-COPY internal internal
+COPY . .
 ARG TARGETOS TARGETARCH VERSION=dev COMMIT=none
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags "-s -w -X fibre-recorder/internal/buildinfo.Version=$VERSION -X fibre-recorder/internal/buildinfo.Commit=$COMMIT" \

@@ -13,13 +13,18 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// uncomment turns "# key = value" lines into settings, as a user would.
 var commentedSetting = regexp.MustCompile(`(?m)^# ([a-z_]+ = .*)$`)
+
+// uncommented is the default file with every "# key = value" line turned into
+// a setting, as a user would.
+func uncommented(d Config) string {
+	return commentedSetting.ReplaceAllString(DefaultFile(d), "$1")
+}
 
 func TestDefaultFileListsEveryDefault(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
 		want := Defaults(goos, "/Users/test")
-		text := commentedSetting.ReplaceAllString(DefaultFile(want), "$1")
+		text := uncommented(want)
 
 		var got Config
 		md, err := toml.Decode(text, &got)
@@ -100,7 +105,7 @@ func TestGuide(t *testing.T) {
 	}
 	cfg := Defaults("linux", "")
 	var values map[string]any
-	if _, err := toml.Decode(commentedSetting.ReplaceAllString(DefaultFile(cfg), "$1"), &values); err != nil {
+	if _, err := toml.Decode(uncommented(cfg), &values); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range fields(&cfg) {

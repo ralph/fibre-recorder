@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/netip"
 	"time"
 )
 
@@ -15,10 +14,6 @@ import (
 // change when the port does (decision 21).
 func Healthcheck(ctx context.Context, o Options) error {
 	cfg, err := LoadConfig(o)
-	if err != nil {
-		return err
-	}
-	addr, err := localAddr(cfg.Listen)
 	if err != nil {
 		return err
 	}
@@ -35,7 +30,8 @@ func Healthcheck(ctx context.Context, o Options) error {
 	client := &http.Client{Transport: &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return new(net.Dialer).DialContext(ctx, network, addr)
+			// Without a host, or with 0.0.0.0 or ::, that's this computer.
+			return new(net.Dialer).DialContext(ctx, network, cfg.Listen)
 		},
 		// The certificate is for the server's public name, and this is it.
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
@@ -48,19 +44,7 @@ func Healthcheck(ctx context.Context, o Options) error {
 	// Behind a proxy the server refuses everybody else, also this computer
 	// if it listens on another address than loopback. But it answers.
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusForbidden {
-		return fmt.Errorf("the server on %s answers %s", addr, resp.Status)
+		return fmt.Errorf("the server on %s answers %s", cfg.Listen, resp.Status)
 	}
 	return nil
-}
-
-// localAddr is where this computer reaches a server that listens on listen.
-func localAddr(listen string) (string, error) {
-	host, port, err := net.SplitHostPort(listen)
-	if err != nil {
-		return "", fmt.Errorf("listen: %w", err)
-	}
-	if ip, err := netip.ParseAddr(host); host == "" || err == nil && ip.IsUnspecified() {
-		host = "127.0.0.1" // "::" takes IPv4 as well
-	}
-	return net.JoinHostPort(host, port), nil
 }

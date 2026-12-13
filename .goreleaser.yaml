@@ -19,8 +19,6 @@ builds:
 
 universal_binaries:
   - id: macos
-    ids: [macos]
-    name_template: fibre-recorder
     replace: true
 
 # Without the certificate (pull requests, prereleases) the binary isn't signed.
@@ -41,7 +39,6 @@ notarize:
 archives:
   - id: linux
     ids: [linux]
-    name_template: "{{ .ProjectName }}_{{ .Version }}_linux_{{ .Arch }}"
     builds_info: &root # whoever unpacks this as root shouldn't give it to somebody else
       owner: root
       group: root
@@ -70,8 +67,8 @@ release:
   footer: |
     ## Docker
 
-    `{{ envOrDefault "IMAGE" "ghcr.io/OWNER/fibre-recorder" }}:{{ .Version }}`, digest `{{ envOrDefault "IMAGE_DIGEST" "none" }}`
+    `{{ .Env.IMAGE }}:{{ .Version }}`, digest `{{ .Env.IMAGE_DIGEST }}`
 
     ## Updating
 
-    The database is upgraded at the first start, after a snapshot in the folder `backups`. There is no way back to an older version without that snapshot: see [Backup](https://github.com/{{ envOrDefault "GITHUB_REPOSITORY" "OWNER/fibre-recorder" }}/blob/{{ .Tag }}/docs/guide/backup.md).
+    The database is upgraded at the first start, after a snapshot in the folder `backups`. There is no way back to an older version without that snapshot: see [Backup](https://github.com/{{ .Env.GITHUB_REPOSITORY }}/blob/{{ .Tag }}/docs/guide/backup.md).

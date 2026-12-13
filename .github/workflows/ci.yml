@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request ends the run for the one before.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -35,19 +40,18 @@ jobs:
           REDOCLY_SUPPRESS_UPDATE_NOTICE: "true"
 
   image:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           load: true
           tags: fibre-recorder:test
       - run: packaging/docker/test.sh fibre-recorder:test
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          platforms: linux/arm64
 
   archives:
     runs-on: ubuntu-latest
@@ -59,6 +63,9 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache-dependency-path: | # a cache of its own, as it builds for other systems
+            go.sum
+            .goreleaser.yaml
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.6
@@ -67,3 +74,7 @@ jobs:
         run: |
           sudo tar -xzf dist/fibre-recorder_*_linux_amd64.tar.gz -C /usr/local/bin fibre-recorder
           systemd-analyze verify packaging/systemd/fibre-recorder.service
+      - name: What the release makes of it
+        run: |
+          packaging/homebrew/formula.sh "$GITHUB_REPOSITORY" "$(jq -r .version dist/metadata.json)" dist/checksums.txt | ruby -c
+          packaging/docker/compose.sh "$GITHUB_REPOSITORY" v1.2.3 | docker compose -f - config --quiet

@@ -39,20 +39,13 @@ func TestHealthcheck(t *testing.T) {
 	if err := check(secure, "tls.cert_file=c", "tls.key_file=k"); err != nil {
 		t.Errorf("with TLS: %v", err)
 	}
+	_, port, _ := net.SplitHostPort(plain.Listener.Addr().String())
+	if err := check(plain, "listen=0.0.0.0:"+port); err != nil {
+		t.Error(err)
+	}
 	plain.Close()
 	if err := check(plain); err == nil {
 		t.Error("nobody is there, and it's healthy")
-	}
-}
-
-func TestLocalAddr(t *testing.T) {
-	for listen, want := range map[string]string{
-		":8080": "127.0.0.1:8080", "0.0.0.0:1": "127.0.0.1:1", "[::]:1": "127.0.0.1:1",
-		"192.168.1.5:1": "192.168.1.5:1", "[::1]:1": "[::1]:1", "localhost:1": "localhost:1", "8080": "",
-	} {
-		if got, err := localAddr(listen); got != want || (err != nil) != (want == "") {
-			t.Errorf("%s: %q, %v", listen, got, err)
-		}
 	}
 }
 
@@ -75,5 +68,19 @@ func TestFolder(t *testing.T) {
 		if err := folder("data", p, 0o700); err == nil || !strings.Contains(err.Error(), "user:") || !strings.Contains(err.Error(), p) {
 			t.Errorf("%s: %v", p, err)
 		}
+	}
+}
+
+// A file of another user's in the right folder gets the same hint.
+func TestForeignConfig(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root may read everything")
+	}
+	path := filepath.Join(t.TempDir(), "c.toml")
+	if err := os.WriteFile(path, nil, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if err := Serve(t.Context(), Options{ConfigPath: path, GOOS: "linux", Log: t.Output()}); err == nil || !strings.Contains(err.Error(), "user:") || !strings.Contains(err.Error(), path) {
+		t.Error(err)
 	}
 }

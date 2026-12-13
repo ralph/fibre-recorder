@@ -72,7 +72,7 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	cfg, err := LoadConfig(o)
 	if err != nil {
-		return err
+		return hint(err)
 	}
 	log := logging.New(o.Log, slog.LevelInfo)
 	if wrote {
@@ -103,7 +103,7 @@ func Serve(ctx context.Context, o Options) error {
 
 	st, err := store.Open(ctx, cfg.DatabasePath(), cfg.BackupDir())
 	if err != nil {
-		return err
+		return hint(err)
 	}
 	defer st.Close()
 
@@ -113,7 +113,7 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	admin, created, err := auth.LoadAdminToken(cfg.AdminTokenPath(), cfg.AdminTokenFile == "")
 	if err != nil {
-		return err
+		return hint(err)
 	}
 	if created {
 		log.Info("generated the admin token", "file", cfg.AdminTokenPath())
@@ -258,13 +258,13 @@ func folder(name, path string, mode fs.FileMode) error {
 	return nil
 }
 
-// hint adds what to do if a folder belongs to somebody else, which is what
-// goes wrong most with a container.
+// hint adds what to do if a folder or a file in it belongs to somebody else,
+// which is what goes wrong most with a container.
 func hint(err error) error {
 	if !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	return fmt.Errorf("%w (the server runs as user %d:%d: give that user the folder, or run the server as its owner, in Docker with \"user:\" in compose.yaml)",
+	return fmt.Errorf("%w (the server runs as user %d:%d: give that user the folder and what is in it, or run the server as its owner, in Docker with \"user:\" in compose.yaml)",
 		err, os.Getuid(), os.Getgid())
 }
 

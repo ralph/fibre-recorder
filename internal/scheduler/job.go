@@ -361,7 +361,7 @@ func (r *Recording) info() finalize.Info {
 func (s *Scheduler) update(ctx context.Context, r *Recording, f func(ctx context.Context, tx *sql.Tx, now time.Time) error) bool {
 	write := context.WithoutCancel(ctx)
 	for {
-		now := s.Clock.Now()
+		now := s.now()
 		err := s.tx(write, func(tx *sql.Tx) error {
 			fresh, err := load(write, tx, r.ID)
 			if err != nil {

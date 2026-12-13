@@ -18,8 +18,16 @@ finish() {
 trap finish EXIT
 fail() { echo "FAILED: $1" >&2; exit 1; }
 
-sed -e "s|image: .*|image: $image|" -e 's|container_name: .*|container_name: fibre-recorder-test|' \
-	-e "s|user: .*|user: \"$(id -u):$(id -g)\"|" -e 's|":8080"|":18080"|' "$root/compose.yaml" >compose.yaml
+cp "$root/compose.yaml" .
+cat >compose.override.yaml <<YAML
+services:
+  fibre-recorder:
+    image: $image
+    container_name: fibre-recorder-test
+    user: "$(id -u):$(id -g)"
+    environment:
+      FIBRE_RECORDER_LISTEN: ":18080"
+YAML
 run() { docker compose exec -T fibre-recorder "$@"; }
 
 mkdir config recordings

@@ -158,9 +158,9 @@ func (s *Scheduler) Create(ctx context.Context, req Request, key string) (r *Rec
 	return r, created, nil
 }
 
-// now is the time as the database keeps it, so that a booking's answer has the
-// same times as every later one.
-func (s *Scheduler) now() time.Time { return s.Clock.Now().UTC().Truncate(time.Millisecond) }
+// now is the time for what is written, as it's read later. So a booking's
+// answer has the same times as every later one.
+func (s *Scheduler) now() time.Time { return store.Round(s.Clock.Now()) }
 
 // known returns the recording that was booked with key, or nil.
 func known(ctx context.Context, tx *sql.Tx, key string, print []byte, now time.Time) (*Recording, error) {
@@ -301,8 +301,7 @@ func tidy(s string) string {
 
 // check validates what a client can set.
 func (s *Scheduler) check(r *Recording, now time.Time) (err error) {
-	// The database keeps milliseconds.
-	r.Start, r.End = r.Start.Truncate(time.Millisecond).UTC(), r.End.Truncate(time.Millisecond).UTC()
+	r.Start, r.End = store.Round(r.Start), store.Round(r.End)
 	r.Title = strings.TrimSpace(r.Title)
 	most := s.Config().Recording.MaxDuration.Duration
 	switch {

@@ -1,14 +1,18 @@
 #!/bin/sh
 # Prints the Homebrew formula for a release. It's a formula and not a cask, as
 # only a formula can have a service (`brew services`).
-# Usage: packaging/homebrew/formula.sh OWNER/REPOSITORY VERSION SHA256
+# Usage: packaging/homebrew/formula.sh OWNER/REPOSITORY VERSION CHECKSUMS
+# CHECKSUMS is the release's checksums.txt.
 set -eu
+archive=fibre-recorder_$2_macos.tar.gz
+sha=$(awk -v f="$archive" '$2 == f { print $1 }' "$3")
+[ -n "$sha" ] || { echo "$3: there's no $archive" >&2; exit 1; }
 cat <<RUBY
 class FibreRecorder < Formula
   desc "IPTV recorder for Fibre Tuner and other apps"
   homepage "https://github.com/$1"
-  url "https://github.com/$1/releases/download/v$2/fibre-recorder_$2_macos.tar.gz"
-  sha256 "$3"
+  url "https://github.com/$1/releases/download/v$2/$archive"
+  sha256 "$sha"
 
   depends_on "ffmpeg"
   depends_on :macos

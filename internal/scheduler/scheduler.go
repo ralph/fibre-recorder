@@ -132,7 +132,7 @@ func (s *Scheduler) poke() {
 
 // pass does everything that's due and returns when there's more to do.
 func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
-	now := s.Clock.Now()
+	now := s.now()
 	next := now.Add(lookEvery)
 	guide := s.Library.GuideChanges()
 	moved := !s.followed || guide != s.guide
