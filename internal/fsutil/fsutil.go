@@ -2,30 +2,60 @@
 package fsutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 )
 
 // WriteNew writes data to a new file at path (mode 0600), creating the
-// folder if needed. It writes a temporary file and links it into place, so a
-// failed write never leaves a half file and an existing file is never
-// replaced: then the error wraps fs.ErrExist.
+// folder if needed. It links a finished file into place, so a failed write
+// never leaves a half file and an existing file is never replaced: then the
+// error wraps fs.ErrExist.
 func WriteNew(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp") // 0600
+	return write(path, data, 0o600, true, os.Link)
+}
+
+// Replace writes data to path in one step: readers see the old file or the
+// new one. After a power cut it may be neither: for files that can be made
+// again.
+func Replace(path string, data []byte, mode os.FileMode) error {
+	return write(path, data, mode, false, os.Rename)
+}
+
+// ReplaceDurably is like Replace, but the old file goes only once the new one
+// is on the disk. That can take a while on a busy disk.
+func ReplaceDurably(path string, data []byte, mode os.FileMode) error {
+	return write(path, data, mode, true, os.Rename)
+}
+
+// write writes a temporary file and has place move it to path.
+func write(path string, data []byte, mode os.FileMode, sync bool, place func(from, to string) error) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
-		f.Close()
+	_, err = f.Write(data)
+	err = errors.Join(err, f.Chmod(mode))
+	if sync {
+		err = errors.Join(err, f.Sync())
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
+	if err := place(f.Name(), path); err != nil {
 		return err
 	}
-	return os.Link(f.Name(), path)
+	if sync {
+		// The new name has to get to the disk, too. Not every file system
+		// can do that for a folder, and the file is there either way.
+		if d, err := os.Open(filepath.Dir(path)); err == nil {
+			d.Sync()
+			d.Close()
+		}
+	}
+	return nil
 }

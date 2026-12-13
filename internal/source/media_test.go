@@ -2,9 +2,6 @@ package source
 
 import (
 	"io"
-	"math"
-	"strconv"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -35,12 +32,7 @@ func record(t *testing.T, l *Live) (media [2][]byte, chunks [2][]Chunk) {
 // wantFrames decodes media and counts its video frames.
 func wantFrames(t *testing.T, media []byte, want, slack int) {
 	t.Helper()
-	out := streams.FFprobe(t, media, "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0")
-	fields := strings.FieldsFunc(out, func(r rune) bool { return r < '0' || r > '9' })
-	if len(fields) == 0 {
-		t.Fatalf("no frames: %q", out)
-	}
-	if n, _ := strconv.Atoi(fields[0]); math.Abs(float64(n-want)) > float64(slack) {
+	if n := streams.Frames(t, media); n < want-slack || n > want+slack {
 		t.Errorf("%d frames, want %d", n, want)
 	}
 }

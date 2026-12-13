@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,10 +18,12 @@ import (
 
 // Media describes a synthetic programme: a test picture and a tone.
 type Media struct {
-	Video  string // an ffmpeg encoder, default libx264; "none": no video
-	Audio  string // an ffmpeg encoder, default aac; "none": no audio
-	Size   string // default 320x180
-	Length time.Duration
+	Video string // an ffmpeg encoder, default libx264; "none": no video
+	Audio string // an ffmpeg encoder, default aac; "none": no audio
+	Size  string // default 320x180
+	// Channels of the audio, default 2.
+	Channels int
+	Length   time.Duration
 	// Segment is the HLS segment length, default 2 s. Pictures have a
 	// keyframe every second.
 	Segment time.Duration
@@ -86,7 +89,7 @@ func (m Media) args() []string {
 	}
 	if audio != "none" {
 		in = append(in, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
-		out = append(out, "-c:a", audio, "-ac", "2", "-b:a", "128k")
+		out = append(out, "-c:a", audio, "-ac", strconv.Itoa(cmp.Or(m.Channels, 2)), "-b:a", "128k")
 	}
 	return append(append(in, out...), "-t", seconds(m.Length))
 }
@@ -100,6 +103,28 @@ func ffmpeg(t testing.TB, args ...string) []byte {
 	return run(t, "ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, args...)...)
 }
 
+// Frames decodes media and returns how many pictures its first video has.
+func Frames(t testing.TB, media []byte, args ...string) int {
+	t.Helper()
+	out := FFprobe(t, media, append(args, "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "default=nw=1:nk=1")...)
+	fields := strings.Fields(out) // twice if there are programmes
+	if len(fields) == 0 {
+		t.Fatal("no video")
+	}
+	n, err := strconv.Atoi(fields[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Tracks lists codec and width or channels of each stream in media.
+func Tracks(t testing.TB, media []byte, args ...string) string {
+	t.Helper()
+	out := FFprobe(t, media, append(args, "-show_entries", "stream=codec_name,width,channels", "-of", "default=nw=1:nk=1")...)
+	return strings.Join(strings.Fields(out), " ")
+}
+
 // FFprobe runs ffprobe on media and returns its answer.
 func FFprobe(t testing.TB, media []byte, args ...string) string {
 	t.Helper()
@@ -110,7 +135,15 @@ func FFprobe(t testing.TB, media []byte, args ...string) string {
 	return string(run(t, "ffprobe", append(append([]string{"-hide_banner", "-loglevel", "error"}, args...), file)...))
 }
 
-func run(t testing.TB, name string, args ...string) []byte {
+// NeedFFmpeg skips the test if ffmpeg or ffprobe is missing, and fails it in
+// CI.
+func NeedFFmpeg(t testing.TB) {
+	t.Helper()
+	need(t, "ffmpeg")
+	need(t, "ffprobe")
+}
+
+func need(t testing.TB, name string) string {
 	t.Helper()
 	path, err := exec.LookPath(name)
 	if err != nil {
@@ -119,6 +152,12 @@ func run(t testing.TB, name string, args ...string) []byte {
 		}
 		t.Skipf("%s is missing", name)
 	}
+	return path
+}
+
+func run(t testing.TB, name string, args ...string) []byte {
+	t.Helper()
+	path := need(t, name)
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), path, args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

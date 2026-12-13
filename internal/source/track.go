@@ -53,6 +53,7 @@ type piece struct {
 	jumped     bool          // a discontinuity before it
 	restarted  bool          // doesn't follow on what came before
 	lost       bool          // an unknown amount is missing before it
+	behind     time.Duration // published after it
 	at         position
 }
 
@@ -102,6 +103,9 @@ func (t *track) next(ctx context.Context) (piece, error) {
 				p, err := t.load(ctx, s)
 				if err == nil {
 					p.gap, p.jumped, p.restarted, p.lost = t.gap, t.jumped || s.Discontinuity, t.restarted, t.lost
+					for _, later := range t.queue {
+						p.behind += later.Duration
+					}
 					t.gap, t.jumped, t.restarted, t.lost, t.err = 0, false, false, false, nil
 					return p, nil
 				}
@@ -454,7 +458,7 @@ func (p piece) boundary(last position) bool {
 }
 
 func (p piece) chunk(t Track, boundary bool) Chunk {
-	return Chunk{Track: t, Data: p.data, Init: p.init, Boundary: boundary, Gap: p.gap, GapUnknown: p.lost, Time: p.Time, Duration: p.Duration}
+	return Chunk{Track: t, Data: p.data, Init: p.init, Boundary: boundary, Gap: p.gap, GapUnknown: p.lost, Time: p.Time, Duration: p.Duration, Behind: p.behind}
 }
 
 // positionOf is the position of a segment of t.list.

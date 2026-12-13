@@ -16,7 +16,7 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/hls"
-	"fibre-recorder/internal/mediatime"
+	"fibre-recorder/internal/mpegts"
 	"fibre-recorder/internal/testutil/streams"
 )
 
@@ -24,7 +24,7 @@ func options(s *streams.Server, path string) Options {
 	return Options{
 		Fetch: s.Client(),
 		Clock: clock.Real{}, // fake in a synctest bubble
-		Resolve: func(context.Context) (Target, error) {
+		Resolve: func(context.Context, bool) (Target, error) {
 			return Target{URL: s.URL(path), Header: http.Header{"User-Agent": {"channel-ua"}}}, nil
 		},
 		MaxHeight: 1080,
@@ -135,7 +135,7 @@ func TestTSResync(t *testing.T) {
 		media, _ := record(t, l)
 		got := media[Main]
 		for i := 0; i < len(got); i += packet {
-			if got[i] != mediatime.SyncByte {
+			if got[i] != mpegts.SyncByte {
 				t.Fatalf("no sync byte at %d", i)
 			}
 		}
@@ -294,6 +294,22 @@ func TestHLSFollows(t *testing.T) {
 		}
 		if r := s.Requests(); r[len(r)-1].UserAgent != "channel-ua" {
 			t.Errorf("%+v", r[len(r)-1])
+		}
+	})
+}
+
+func TestHLSBehindTheLiveEdge(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		p := &streams.Playlist{Segments: segments("ABCDEFG", 0, 2*time.Second, false)}
+		p.Publish(5)
+		s.AddHLS("ch1", p)
+		l := start(t, options(s, "/ch1.m3u8"))
+		for i, want := range []time.Duration{4, 2, 0} {
+			if c, err := l.Next(t.Context()); err != nil || c.Behind != want*time.Second {
+				t.Errorf("segment %d: %v behind, %v", i, c.Behind, err)
+			}
 		}
 	})
 }
@@ -469,7 +485,7 @@ func TestHLSReconnectToLaggingServer(t *testing.T) {
 		s.AddHLS("ch2", q)
 		path := "/ch1.m3u8"
 		o := options(s, "")
-		o.Resolve = func(context.Context) (Target, error) { return Target{URL: s.URL(path)}, nil }
+		o.Resolve = func(context.Context, bool) (Target, error) { return Target{URL: s.URL(path)}, nil }
 		l := start(t, o)
 		wantScript(t, l, "|ABC", ErrStalled)
 		path = "/ch2.m3u8"
@@ -664,7 +680,7 @@ func TestCheckSegment(t *testing.T) {
 		"ADTS":             {[]byte{0xff, 0xf1, 0, 0, 0, 0, 0, 0}, false, 0, ErrUnsupported},
 		"error page":       {[]byte("<html>hunter2</html>"), false, 0, nil},
 		"nothing":          {nil, false, 0, nil},
-		"one sync byte on": {[]byte{mediatime.SyncByte}, false, 0, nil},
+		"one sync byte on": {[]byte{mpegts.SyncByte}, false, 0, nil},
 	} {
 		got, err := checkSegment(c.in, c.init)
 		if len(got) != c.len || (err == nil) != (c.len > 0) || c.err != nil && !errors.Is(err, c.err) || c.err == nil && errors.Is(err, ErrUnsupported) {
@@ -727,6 +743,29 @@ func TestPickAudio(t *testing.T) {
 			t.Errorf("%s: %q, %d skipped", name, got.URI, skipped)
 		}
 	}
+}
+
+// The caller hears when the URL it gave may be out of date.
+func TestResolveHearsOfFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		s.Fail("/ch1", 403, 403)
+		s.Handle("/ch1", &streams.Relay{Data: streams.Packets(0, false, 'A')})
+		o := options(s, "/ch1")
+		var heard []bool
+		o.Resolve = func(_ context.Context, failed bool) (Target, error) {
+			heard = append(heard, failed)
+			return Target{URL: s.URL("/ch1")}, nil
+		}
+		l := start(t, o)
+		for len(heard) < 4 {
+			l.Next(t.Context())
+		}
+		if want := []bool{false, true, true, false}; !slices.Equal(heard, want) {
+			t.Errorf("heard %v, want %v", heard, want)
+		}
+	})
 }
 
 // master serves a master playlist with one variant and separate audio.
@@ -1001,7 +1040,7 @@ func TestChannelChangesKind(t *testing.T) {
 		s.Handle("/inside", list(variant+`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",DEFAULT=YES`))
 		path := "/separate"
 		o := options(s, "")
-		o.Resolve = func(context.Context) (Target, error) { return Target{URL: s.URL(path)}, nil }
+		o.Resolve = func(context.Context, bool) (Target, error) { return Target{URL: s.URL(path)}, nil }
 		l := start(t, o)
 		wantScript(t, l, "|AaBbCc", ErrStalled)
 		path = "/inside"
