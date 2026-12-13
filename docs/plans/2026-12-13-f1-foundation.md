@@ -1,5 +1,7 @@
 # F1 Foundation implementation plan
 
+**Status: done** ([#1](https://github.com/ralph/fibre-recorder/pull/1)). The merged code is the reference now: the reviews changed it after this plan (live `backup.keep` on reload, `Config.DatabasePath`/`BackupDir`, `/readyz` via access(2) instead of writing a file, snapshots published with a link from a private temp file, read-only `backup`, migrations that write nothing before the pre-migration snapshot, TLS key pair loaded before listening, `toolchain go1.27.5`).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A runnable `fibre-recorder` binary with `serve`, `backup` and `version`, layered configuration (TOML file, environment, `--set`), a commented default config file, secret-safe logging, a test clock, a migrated SQLite store with daily snapshots, `/healthz` and `/readyz`, and CI.
