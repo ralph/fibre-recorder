@@ -192,7 +192,7 @@ Bonjour service `_fibre-recorder._tcp`, TXT `v=1`, `id=<server id>`, `name=<name
 
 ### 8.2 Sources (decisions 3, 11)
 
-All outbound requests go through `egress`. Allowed by default: public addresses and private ones (RFC 1918, IPv6 ULA). Always refused: loopback, link-local (including `169.254.169.254` and `fe80::/10`), multicast, reserved and unspecified ranges, and the recorder's own interface addresses. Checked at connect time for every request, including redirects (max 5) and nested HLS playlists. `sources.allow_private = false` restricts to public addresses. Only `http` and `https`. ffmpeg never touches the network.
+All outbound requests go through `egress`. Allowed by default: public addresses and private ones (RFC 1918, IPv6 ULA). Always refused: loopback, link-local (including `169.254.169.254` and `fe80::/10`), multicast, reserved and unspecified ranges, and the recorder's own interface addresses. Checked at connect time for every request, including redirects (max 5) and nested HLS playlists. `sources.allow_private = false` restricts to public addresses. Only `http` and `https`; `HTTP_PROXY` is ignored. ffmpeg never touches the network. The exact ranges, the timeouts and the size caps are in decision 24; carrier-grade NAT (`100.64.0.0/10`, e.g. Tailscale) counts as private, as in §8.1.
 
 ### 8.3 Other
 
