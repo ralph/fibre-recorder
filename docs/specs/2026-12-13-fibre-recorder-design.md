@@ -66,11 +66,11 @@ SQLite in WAL mode with a busy timeout and versioned migrations. Times are store
 | `playlists` | id, name, `client_ref`, url†, guide_url†, the playlist's own `url-tvg`†, connection_limit, refresh state for playlist and guide (last success, next due, last error, failures in a row, generation), timestamps | † never returned in full (API shows `https://host/•••`), never logged. A known `client_ref` replaces instead of adding (decision 25). |
 | `channels` | id, playlist_id, position, name, number, group, logo, tvg_id, tvg_name, stream_url†, user agent and referrer from the playlist, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL (five passes, decision 25c). Missing from a refresh → `gone_at` set, row kept; back again → same id. |
 | `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day; 14 days ahead at most. No XMLTV id: identity is (channel, start, title). A guide import stages in `guide_staging`, then swaps in one short transaction (decision 25f). |
-| `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, episode, original start/end), follow_guide, scheduled start/end, padding before/after, effective start/end, status, failure_reason, playback_available, apple_playable, media info (per track codec, language), duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). |
-| `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `moved_by_guide`, `conflict`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `finished`, `failed`. |
+| `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, description, episode, category, image, original start/end), follow_guide, where the guide last had it, start/end, padding before/after, when its times were asked for, effective start/end, whether it waits for a slot, status, outcome and reasons, playback_available, apple_playable, tracks, parts, duration, bytes, relative dir, `open`, timestamps | The programme snapshot never changes after creation; only times move (§6.5). `open` is 1 while the scheduler has something left to do. A deleted playlist leaves finished recordings with no channel_id. |
+| `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `changed`, `moved_by_guide`, `guide_ambiguous`, `conflict`, `late_start`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `cancelled`, `mp4_pending`, `finished`, `failed`. What a stream can repeat all night stops at 500 per recording. |
 | `devices` | id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
 | `pairing_codes` | id, code_hash, created, expires, used_at, failures | In the database so `fibre-recorder pair` works next to the running server (decision 23). |
-| `idempotency_keys` | key, fingerprint, response, created | Kept 24 h. |
+| `idempotency_keys` | key, fingerprint (SHA-256 of the booking as it was understood), recording_id, created | Kept 24 h. |
 
 Resume positions are M2.
 
@@ -84,11 +84,12 @@ scheduled ──start──► recording ──end / stop──► finalizing �
  cancelled            (restart: new run if window open, else finalizing)
 ```
 
-- Transitions are atomic (`UPDATE … WHERE id = ? AND status = ?`) and each writes an event.
-- **Cancel** without media → `cancelled`. Cancel with media → stop, finalize → `partial`, reason `stopped_by_user`. Material is never discarded implicitly.
+- Transitions are atomic: they read and write in one transaction that holds the write lock from its start, and each writes an event.
+- The database is the only truth. One loop compares it with what is going on, whenever a booking changes something, when something is due and at least every 30 s, so a restart, a changed guide and a jump of the clock all take the same path.
+- **Cancel** without media → `cancelled`. Cancelling again changes nothing. Cancel with media → stop, finalize → `partial`, reason `stopped_by_user`. Material is never discarded implicitly.
 - **`completed`:** the whole effective window was captured, gaps within the tolerance (default 10 s total).
 - **`partial`:** playable media, but the start was missed, gaps exceeded the tolerance, or it was stopped. Reasons: `late_start`, `gaps`, `stopped_by_user`, `disk_full`, `conflict`.
-- **`failed`:** no playable media. Reasons: `missed`, `source_unavailable`, `unsupported_format`, `disk_full`, `internal`.
+- **`failed`:** no playable media. Reasons: `missed`, `conflict` (no slot until its time had passed), `source_unavailable`, `unsupported_format`, `disk_full`, `internal`.
 - `playback_available` is independent of status: true from the first segment on (watch while recording).
 - `DELETE` removes metadata and media. Refused (`409`) in `recording` and `finalizing`.
 
@@ -97,16 +98,18 @@ scheduled ──start──► recording ──end / stop──► finalizing �
 ### 6.1 Scheduling
 
 - Create validates the channel, the window (end in the future, length ≤ `max_duration`, default 12 h) and padding (defaults 2 min before, 10 min after). The recording is committed before the response.
-- `start_at` in the past with `end_at` in the future: start now, event `late_start`, and the result can at best be `partial`.
+- `start_at` in the past with `end_at` in the future: start now, event `late_start`, and the result can at best be `partial`. Padding never begins before the times were asked for: a programme booked one minute before it starts has one minute of padding and can still be `completed`.
 - **Record now** (decision 20): `now: true`. The effective start is the server's clock at the request; capture starts at once (no 30 s pre-roll, padding before is 0), so the window begins when the user asked and a full capture is `completed`, not `late_start`.
   - No range: the programme on air on that channel (guide entry with start ≤ now < end) becomes the snapshot; effective end = its end + `padding_after` (default from config, overridable in the request); `follow_guide = true`, so an overrunning programme extends the recording (§6.5). Title from the programme.
   - `duration_seconds` (≥ 60, ≤ `max_duration`) or `end_at`: an exact window, no padding, `follow_guide = false`. Title from the programme on air if there is one, else the channel name, unless the request gives `title`.
   - No programme on air and no range: effective end = now + `now_without_guide` (default 1 h), event `scheduled` with detail `no_guide`.
   - Conflicts and connection limits as below; a `409` means nothing started. The response carries the effective start and end, so clients can show "records until 21:55".
-- **Admission window:** a recording occupies a capture slot and a playlist connection from its preflight (effective start minus 30 s, §6.2) until capture has stopped. Conflicts and connection limits are computed over that window, so back-to-back bookings on a one-connection playlist hand over cleanly: the earlier recording's end is pulled in by up to 30 s rather than both connecting at once.
-- **Conflicts:** if the effective window would exceed `max_concurrent` (default 2) at any moment, `POST` returns `409` (problem details) listing the overlapping recordings. Nothing is dropped silently.
-- **Per-playlist connection limit** (unset by default): when two recordings on a limited playlist overlap only through padding, the earlier one ends at the later one's start (event on both). A real overlap beyond the limit is a `409` like above.
-- Runtime overlaps (from guide moves, §6.5): the recording that started first keeps running; the other starts when a slot frees (`partial`, reason `conflict`).
+- **Admission window:** a recording occupies a capture slot and a playlist connection from its preflight (effective start minus 30 s, §6.2) until capture has stopped. Conflicts and connection limits are computed over that window, so back-to-back bookings on a one-connection playlist hand over cleanly: the earlier recording ends 30 s before the later one's start rather than both connecting at once.
+- **Limits:** at most `max_concurrent` (default 2) recordings at once, and per playlist at most its connection limit (unset by default).
+- **Padding gives way** (decision 29b): when a limit would be exceeded only through padding, the earlier recording ends 30 s before the later one's start, and the later one goes without its padding before. Both get the event `conflict` with the other's id and the new window. If the neighbour is cancelled, the padding comes back.
+- **Conflicts:** a real overlap beyond a limit is a `409` (problem details) that lists the recordings in the way, and nothing is booked. The same goes for a booking that would take another one's place, and for `PATCH`. Nothing is dropped silently.
+- Runtime overlaps (from guide moves, §6.5): the recording that started first keeps running; the other waits (event `conflict`) and starts when a slot frees or when only padding is left of another one (`partial`, reason `conflict`). If its time passes first, it's `failed` with `conflict`.
+- At most 1000 recordings can be scheduled (`409 limit_reached`).
 
 ### 6.2 Start
 
@@ -143,11 +146,11 @@ On-disk layout per recording: `/recordings/<yyyy>/<channel> - <title> - <date> <
 
 ### 6.5 Following the guide
 
-A recording created from a programme stores its snapshot and `follow_guide = true`. After every guide refresh and until the effective end: find the programme on the same channel with the same title (and the same episode number when the guide has one) whose start is nearest to the last known start, within ±3 h of the original start. Two equally near candidates count as ambiguous: keep the last known times, event `guide_ambiguous`. If found and the times differ, move start and end (event `moved_by_guide` with old and new times). Once capture is running the end may only move later. No match: keep the last known times. Moves that create conflicts follow §6.1. While a guide-following recording is pending or running, its guide is refreshed more often: 30 minutes before the effective start and before the effective end, and every 30 minutes in between, never more often than `refresh.guide_min` (default 15 min) per guide.
+A recording created from a programme stores its snapshot and `follow_guide = true`. After every guide refresh and until the effective end: find the programme on the same channel with the same title (and the same episode number when the guide has one) whose start is nearest to the last known start, within ±3 h of the original start. Two equally near candidates count as ambiguous: keep the last known times, event `guide_ambiguous`. If found and the times differ, move start and end (event `moved_by_guide` with old and new times). Once capture is running the end may only move later. No match: keep the last known times. Moves that create conflicts follow §6.1. While a guide-following recording is pending or running, its guide is refreshed more often: 30 minutes before the effective start and before the effective end, and every 30 minutes in between, never more often than `refresh.guide_min` (default 15 min) per guide. While capture is running, a programme that starts after the known end is a repeat, not the same one. A recording never gets longer than `max_duration`.
 
 ### 6.6 Restart recovery
 
-On start: rebuild timers for `scheduled`. `recording` with the window still open → new run (the downtime is a gap); window over → `finalizing`. `finalizing` → start capture once more with its past end, which repairs the runs, ends the live playlist and judges again; then run the finalizer again, which only reads the runs. Before that, each recording's folder is reconciled with the database: run manifests are the truth for captured media (unlisted segments are deleted), temporary files are removed, and a folder whose `index.m3u8` exists but whose status isn't final repeats the database transition. Playback sessions are in memory in M1 and end with a restart; clients ask for a new one (`POST …/playback`), which they do anyway after a 404. A `scheduled` recording whose window passed while the recorder was down → `failed`, reason `missed`. Missed time is never reported as recorded.
+There are no timers to rebuild: the loop finds what is due (§5). `recording` with the window still open → new run (the downtime is a gap); window over → `finalizing`. `finalizing` → start capture once more with its past end, which repairs the runs, ends the live playlist and judges again; then run the finalizer again, which only reads the runs. Before that, each recording's folder is reconciled with the database: run manifests are the truth for captured media (unlisted segments are deleted), temporary files are removed, and a folder whose `index.m3u8` exists but whose status isn't final repeats the database transition. Playback sessions are in memory in M1 and end with a restart; clients ask for a new one (`POST …/playback`), which they do anyway after a 404. A `scheduled` recording whose window passed while the recorder was down → `failed`, reason `missed`. Missed time is never reported as recorded. If a recording's folder is missing (a network disk that isn't there yet), it's waited for up to an hour; then the recording is `failed` with `internal`.
 
 ## 7. API
 
@@ -156,7 +159,7 @@ Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/healthz`, `/readyz` | No auth, no secrets. Ready = database and media root usable. |
-| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`, `record_now: true`), limits. Nothing advertised before it works. |
+| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true` (false until F9), `record_now: true`), limits. Nothing advertised before it works. |
 | POST | `/api/v1/pair` | `{code, device_name}` → `{device_id, token}`. The only unauthenticated API call. Rate-limited. |
 | POST | `/api/v1/pairing-codes` | An authenticated client asks for a code to pair another device ("add device"). |
 | GET, DELETE | `/api/v1/devices`, `/api/v1/devices/{id}` | List and revoke. |
@@ -165,9 +168,9 @@ Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `
 | POST | `/api/v1/playlists/{id}/refresh` | 202. |
 | GET | `/api/v1/channels?playlist=`, `/api/v1/channels/{id}` | tvg_id, name, number, group, logo, position, gone_at. Ordered by id. Never the stream URL. |
 | GET | `/api/v1/guide?channel=&from=&to=` | Programmes overlapping the range, bounded (≤ 48 h per request; default now to +6 h; up to 100 `channel` parameters, none means all). |
-| POST | `/api/v1/recordings` | `Idempotency-Key` header. Body: `channel_id`, and one of: `programme {start, title}` (copies the guide entry; `follow_guide` defaults to true); `start_at`/`end_at` (+ optional `title`); or `now: true` with optional `duration_seconds` or `end_at` (record now, §6.1). Optional padding. 201 with the effective window, or 409 for conflicts and for reused keys with a different payload. |
-| GET | `/api/v1/recordings` | Filters `status`, `channel`; cursor. |
-| GET, PATCH, DELETE | `/api/v1/recordings/{id}` | `GET` includes events, parts, `apple_playable`, `playback_available`. `PATCH`: title, padding, times while `scheduled`; only a later end while `recording`. |
+| POST | `/api/v1/recordings` | `Idempotency-Key` header. Body: `channel_id`, and one of: `programme {start, title}` (copies the guide entry; `follow_guide` defaults to true); `start_at`/`end_at` (+ optional `title`); or `now: true` with optional `duration_seconds` or `end_at` (record now, §6.1). Optional padding. 201 with the effective window, or 409 for conflicts and for reused keys with a different payload. The same key with the same booking → 200 with the recording as it is now; if that was deleted → 409. A refused booking leaves no key behind. |
+| GET | `/api/v1/recordings` | Filters `status` (repeatable), `channel`; cursor. In the order they were booked. |
+| GET, PATCH, DELETE | `/api/v1/recordings/{id}` | `GET` includes events, parts, `apple_playable`, `playback_available`. `PATCH`: title, padding, times while `scheduled` (new times end following the guide); only a later end while `recording`. |
 | POST | `/api/v1/recordings/{id}/cancel` | §5. |
 | GET | `/api/v1/recordings/{id}/thumbnail` | 404 until available. |
 | POST | `/api/v1/recordings/{id}/playback` | → `{url, expires_at, format: "hls", live}` (§7.1). |
