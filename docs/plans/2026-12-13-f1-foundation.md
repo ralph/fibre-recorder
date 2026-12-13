@@ -387,6 +387,7 @@ func TestValidate(t *testing.T) {
 		{"good public url", []string{"public_url=https://tv.example.invalid"}, ""},
 		{"zero concurrency", []string{"recording.max_concurrent=0"}, "at least 1"},
 		{"negative padding", []string{"recording.padding_after=-1m"}, "negative"},
+		{"record now too long", []string{"recording.now_without_guide=13h"}, "at most max_duration"},
 		{"transcode", []string{"transcode.video=h264"}, "only \"off\""},
 		{"tiny refresh", []string{"refresh.guide=10s"}, "at least 1m"},
 	}
@@ -450,12 +451,13 @@ type Paths struct {
 }
 
 type Recording struct {
-	MaxConcurrent int      `toml:"max_concurrent"`
-	PaddingBefore Duration `toml:"padding_before"`
-	PaddingAfter  Duration `toml:"padding_after"`
-	MaxDuration   Duration `toml:"max_duration"`
-	GapTolerance  Duration `toml:"gap_tolerance"`
-	DiskReserve   ByteSize `toml:"disk_reserve"`
+	MaxConcurrent   int      `toml:"max_concurrent"`
+	PaddingBefore   Duration `toml:"padding_before"`
+	PaddingAfter    Duration `toml:"padding_after"`
+	MaxDuration     Duration `toml:"max_duration"`
+	NowWithoutGuide Duration `toml:"now_without_guide"`
+	GapTolerance    Duration `toml:"gap_tolerance"`
+	DiskReserve     ByteSize `toml:"disk_reserve"`
 }
 
 type Sources struct {
@@ -495,12 +497,13 @@ func Defaults(goos, home string) Config {
 		TrustedProxies: []string{},
 		Paths:          Paths{Data: data, Recordings: recordings},
 		Recording: Recording{
-			MaxConcurrent: 2,
-			PaddingBefore: Duration{2 * time.Minute},
-			PaddingAfter:  Duration{10 * time.Minute},
-			MaxDuration:   Duration{12 * time.Hour},
-			GapTolerance:  Duration{10 * time.Second},
-			DiskReserve:   2 * GB,
+			MaxConcurrent:   2,
+			PaddingBefore:   Duration{2 * time.Minute},
+			PaddingAfter:    Duration{10 * time.Minute},
+			MaxDuration:     Duration{12 * time.Hour},
+			NowWithoutGuide: Duration{time.Hour},
+			GapTolerance:    Duration{10 * time.Second},
+			DiskReserve:     2 * GB,
 		},
 		Sources:   Sources{AllowPrivate: true},
 		Refresh:   Refresh{Playlists: Duration{24 * time.Hour}, Guide: Duration{6 * time.Hour}},
@@ -549,6 +552,9 @@ func (c Config) Validate() error {
 	}
 	if r.MaxDuration.Duration <= 0 {
 		bad("recording.max_duration must be positive")
+	}
+	if r.NowWithoutGuide.Duration <= 0 || r.NowWithoutGuide.Duration > r.MaxDuration.Duration {
+		bad("recording.now_without_guide must be positive and at most max_duration")
 	}
 	if c.Refresh.Playlists.Duration < time.Minute || c.Refresh.Guide.Duration < time.Minute {
 		bad("refresh: intervals must be at least 1m")
@@ -862,6 +868,7 @@ Expected: FAIL, `undefined: DefaultFile`, `undefined: WriteDefault`, `undefined:
 # padding_before = "2m"
 # padding_after = "10m"
 # max_duration = "12h"
+# now_without_guide = "1h"       # "record now" length when the guide has nothing on air
 # gap_tolerance = "10s"          # more missing time than this makes a recording "partial"
 # disk_reserve = "2GB"           # recording stops when less space than this is left
 

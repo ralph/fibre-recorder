@@ -65,7 +65,7 @@ SQLite in WAL mode with a busy timeout and versioned migrations. Times are store
 | `playlists` | id, name, `client_ref`, url†, guide_url†, connection_limit, refresh state, last error, timestamps | † never returned in full (API shows `https://host/•••`), never logged. |
 | `channels` | id, playlist_id, name, number, group, logo, tvg_id, stream_url†, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL. Missing from a refresh → `gone_at` set, row kept. |
 | `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day. No XMLTV id: identity is (channel, start, title). |
-| `recordings` | id, title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, episode, original start/end), follow_guide, scheduled start/end, padding before/after, effective start/end, status, failure_reason, playback_available, apple_playable, media info (per track codec, language), duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). |
+| `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, episode, original start/end), follow_guide, scheduled start/end, padding before/after, effective start/end, status, failure_reason, playback_available, apple_playable, media info (per track codec, language), duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). |
 | `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `moved_by_guide`, `conflict`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `finished`, `failed`. |
 | `devices` | id, name, token_hash, created, last_seen, revoked_at | Pairing codes are in memory only. |
 | `idempotency_keys` | key, fingerprint, response, created | Kept 24 h. |
@@ -96,6 +96,11 @@ scheduled ──start──► recording ──end / stop──► finalizing �
 
 - Create validates the channel, the window (end in the future, length ≤ `max_duration`, default 12 h) and padding (defaults 2 min before, 10 min after). The recording is committed before the response.
 - `start_at` in the past with `end_at` in the future: start now, event `late_start`, and the result can at best be `partial`.
+- **Record now** (decision 20): `now: true`. The effective start is the server's clock at the request; capture starts at once (no 30 s pre-roll, padding before is 0), so the window begins when the user asked and a full capture is `completed`, not `late_start`.
+  - No range: the programme on air on that channel (guide entry with start ≤ now < end) becomes the snapshot; effective end = its end + `padding_after` (default from config, overridable in the request); `follow_guide = true`, so an overrunning programme extends the recording (§6.5). Title from the programme.
+  - `duration_seconds` (≥ 60, ≤ `max_duration`) or `end_at`: an exact window, no padding, `follow_guide = false`. Title from the programme on air if there is one, else the channel name, unless the request gives `title`.
+  - No programme on air and no range: effective end = now + `now_without_guide` (default 1 h), event `scheduled` with detail `no_guide`.
+  - Conflicts and connection limits as below; a `409` means nothing started. The response carries the effective start and end, so clients can show "records until 21:55".
 - **Conflicts:** if the effective window would exceed `max_concurrent` (default 2) at any moment, `POST` returns `409` (problem details) listing the overlapping recordings. Nothing is dropped silently.
 - **Per-playlist connection limit** (unset by default): when two recordings on a limited playlist overlap only through padding, the earlier one ends at the later one's start (event on both). A real overlap beyond the limit is a `409` like above.
 - Runtime overlaps (from guide moves, §6.5): the recording that started first keeps running; the other starts when a slot frees (`partial`, reason `conflict`).
@@ -142,7 +147,7 @@ Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/healthz`, `/readyz` | No auth, no secrets. Ready = database and media root usable. |
-| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`), limits. Nothing advertised before it works. |
+| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`, `record_now: true`), limits. Nothing advertised before it works. |
 | POST | `/api/v1/pair` | `{code, device_name}` → `{device_id, token}`. The only unauthenticated API call. Rate-limited. |
 | POST | `/api/v1/pairing-codes` | An authenticated client asks for a code to pair another device ("add device"). |
 | GET, DELETE | `/api/v1/devices`, `/api/v1/devices/{id}` | List and revoke. |
@@ -151,7 +156,7 @@ Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `
 | POST | `/api/v1/playlists/{id}/refresh` | 202. |
 | GET | `/api/v1/channels?playlist=`, `/api/v1/channels/{id}` | tvg_id, name, number, group, logo, gone. Never the stream URL. |
 | GET | `/api/v1/guide?channel=&from=&to=` | Programmes, bounded range (≤ 48 h per request). |
-| POST | `/api/v1/recordings` | `Idempotency-Key` header. Body: `channel_id`, and either `programme {start, title}` (copies the guide entry; `follow_guide` defaults to true) or `start_at`/`end_at` (+ optional `title`); optional padding. 201, or 409 for conflicts and for reused keys with a different payload. |
+| POST | `/api/v1/recordings` | `Idempotency-Key` header. Body: `channel_id`, and one of: `programme {start, title}` (copies the guide entry; `follow_guide` defaults to true); `start_at`/`end_at` (+ optional `title`); or `now: true` with optional `duration_seconds` or `end_at` (record now, §6.1). Optional padding. 201 with the effective window, or 409 for conflicts and for reused keys with a different payload. |
 | GET | `/api/v1/recordings` | Filters `status`, `channel`; cursor. |
 | GET, PATCH, DELETE | `/api/v1/recordings/{id}` | `GET` includes events, parts, `apple_playable`, `playback_available`. `PATCH`: title, padding, times while `scheduled`; only a later end while `recording`. |
 | POST | `/api/v1/recordings/{id}/cancel` | §5. |
@@ -210,6 +215,7 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 # padding_before = "2m"
 # padding_after = "10m"
 # max_duration = "12h"
+# now_without_guide = "1h"     # "record now" when the guide has nothing on air and the client gave no range
 # gap_tolerance = "10s"        # more missing time than this makes a recording "partial"
 # disk_reserve = "2GB"
 
@@ -308,21 +314,22 @@ CI never contacts real channels. All media comes from ffmpeg test patterns gener
 1. Add a synthetic playlist and guide; channels and programmes appear; a refresh keeps channel ids.
 2. Schedule two overlapping recordings from the guide; a third returns `409` with both listed.
 3. Move a programme in the guide; the recording follows; a running recording's end only moves later.
-4. Restart the container before and during capture and during finalize; states and media are correct, downtime appears as a gap.
-5. Broken source, stall, format change, low disk, missed start: each gives the documented status and reason.
-6. Watch while recording from the beginning, through finalize, on AVPlayer.
-7. Completed recordings: one `recording.mp4` that plays in VLC and QuickTime, and an index AVPlayer plays and seeks.
-8. MP2 audio arrives as AAC; an MPEG-2 recording is kept with `apple_playable: false`.
-9. Every media path refuses requests without a valid session; tokens and URLs never appear in logs.
-10. Egress refuses loopback, link-local and metadata targets, including via redirects, nested playlists and rebinding; `allow_private = false` refuses LAN sources.
-11. `exposure = "lan"` refuses public clients; `exposure = "internet"` refuses to start without TLS and works behind a reverse proxy.
-12. Pairing: code on first start, code on demand, expiry, five-try limit, revoke.
-13. `compose.yaml` runs as-is on amd64 and arm64 with host-mounted `/config` and `/recordings`; snapshots appear in `/config/backups`.
-14. The Mac build installs via Homebrew and runs under launchd.
+4. Record now: without a range it records until the programme's end plus padding and follows an overrun; with `duration_seconds` 1800 and 14400 it stops after exactly 30 min and 4 h; with no guide entry it records `now_without_guide`.
+5. Restart the container before and during capture and during finalize; states and media are correct, downtime appears as a gap.
+6. Broken source, stall, format change, low disk, missed start: each gives the documented status and reason.
+7. Watch while recording from the beginning, through finalize, on AVPlayer.
+8. Completed recordings: one `recording.mp4` that plays in VLC and QuickTime, and an index AVPlayer plays and seeks.
+9. MP2 audio arrives as AAC; an MPEG-2 recording is kept with `apple_playable: false`.
+10. Every media path refuses requests without a valid session; tokens and URLs never appear in logs.
+11. Egress refuses loopback, link-local and metadata targets, including via redirects, nested playlists and rebinding; `allow_private = false` refuses LAN sources.
+12. `exposure = "lan"` refuses public clients; `exposure = "internet"` refuses to start without TLS and works behind a reverse proxy.
+13. Pairing: code on first start, code on demand, expiry, five-try limit, revoke.
+14. `compose.yaml` runs as-is on amd64 and arm64 with host-mounted `/config` and `/recordings`; snapshots appear in `/config/backups`.
+15. The Mac build installs via Homebrew and runs under launchd.
 
 ## 15. Fibre Tuner side (separate spec in the app repository)
 
-Not part of this repository; listed so the API serves it. Pair (Bonjour or address, then code); sync the recorder's LAN address, public address and device token across the user's devices through the app's encrypted CloudKit path; push the user's playlists with `client_ref`; map channels by tvg-id, then name; a record action in the guide and the player; a Recordings list with states and events; playback through sessions in a recording player mode: a scrubber also for the growing EVENT playlist, and a clean end of playback where today's live player reports a stream error (M0 findings §4). Recording controls appear only once a recorder is paired, so nothing changes for users without one. App Review guideline 5.2.3 is a known risk: the review notes must state that recording happens on the user's own server from sources the user added, and the app only schedules and plays.
+Not part of this repository; listed so the API serves it. Pair (Bonjour or address, then code); sync the recorder's LAN address, public address and device token across the user's devices through the app's encrypted CloudKit path; push the user's playlists with `client_ref`; map channels by tvg-id, then name; a record action in the guide and the player, where the player offers record now with "until the end of the programme" first and fixed lengths (30 min, 1 h, 2 h, 4 h) after it; a Recordings list with states and events; playback through sessions in a recording player mode: a scrubber also for the growing EVENT playlist, and a clean end of playback where today's live player reports a stream error (M0 findings §4). Recording controls appear only once a recorder is paired, so nothing changes for users without one. App Review guideline 5.2.3 is a known risk: the review notes must state that recording happens on the user's own server from sources the user added, and the app only schedules and plays.
 
 ## 16. Open questions
 
