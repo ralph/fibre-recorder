@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,7 +133,7 @@ func TestOpenExisting(t *testing.T) {
 		t.Fatal("OpenExisting created a database")
 	}
 	// An empty database: OpenExisting must not add the migration bookkeeping.
-	s, err := connect(ctx, path)
+	s, err := connect(ctx, path, serverParams)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +150,36 @@ func TestOpenExisting(t *testing.T) {
 	s.DB().QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n)
 	if n != 0 {
 		t.Errorf("OpenExisting changed the schema: %d objects, want 0", n)
+	}
+	if _, err := s.DB().Exec(`CREATE TABLE x (y INTEGER)`); err == nil {
+		t.Error("OpenExisting allowed a write: want a read-only connection")
+	}
+}
+
+func TestOpenRefusesForeignDatabase(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fr.db")
+	s, err := connect(ctx, path, serverParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`CREATE TABLE meta (k TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := Open(ctx, path, filepath.Join(dir, "backups")); err == nil || !strings.Contains(err.Error(), "no fibre-recorder migration history") {
+		t.Fatalf("got %v, want a refusal", err)
+	}
+	s, err = OpenExisting(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var n int
+	s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'schema_migrations'`).Scan(&n)
+	if n != 0 {
+		t.Error("the refused database was changed")
 	}
 }
 
@@ -170,8 +202,11 @@ func TestSnapshot(t *testing.T) {
 	if err := s.Snapshot(t.Context(), dest); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Snapshot(t.Context(), dest); err == nil {
-		t.Error("second snapshot to the same name should fail")
+	if err := s.Snapshot(t.Context(), dest); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("second snapshot to the same name: got %v, want fs.ErrExist", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "backups", ".*.tmp")); len(left) > 0 {
+		t.Errorf("temporary files left behind: %v", left)
 	}
 	copyStore, err := Open(t.Context(), dest, filepath.Join(dir, "other"))
 	if err != nil {

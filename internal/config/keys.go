@@ -3,6 +3,7 @@ package config
 import (
 	"encoding"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -89,6 +90,10 @@ func Load(defaults Config, file string, environ, sets []string) (Config, error) 
 	cfg := defaults
 	cfg.TrustedProxies = append([]string{}, defaults.TrustedProxies...)
 	if file != "" {
+		// A FIFO or device would block the open (and with it a reload).
+		if fi, err := os.Stat(file); err == nil && !fi.Mode().IsRegular() {
+			return Config{}, fmt.Errorf("config file %s: not a regular file", file)
+		}
 		md, err := toml.DecodeFile(file, &cfg)
 		if err != nil {
 			return Config{}, fmt.Errorf("config file %s: %w", file, err)

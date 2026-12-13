@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"embed"
-	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -46,7 +45,8 @@ func OpenExisting(ctx context.Context, path string) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("no database at %s (start the server once first): %w", path, err)
 	}
-	return connect(ctx, path)
+	// Read-only: SQLite never creates, converts or writes the file.
+	return connect(ctx, path, "mode=ro&_pragma=busy_timeout(5000)")
 }
 
 func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, error) {
@@ -58,8 +58,12 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	s, err := connect(ctx, path)
+	s, err := connect(ctx, path, serverParams)
 	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		s.Close()
 		return nil, err
 	}
 	if err := s.migrate(ctx, fsys, backupDir); err != nil {
@@ -75,13 +79,12 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 	return s, nil
 }
 
-// connect opens path (absolute) with the server's connection settings.
-func connect(ctx context.Context, path string) (*Store, error) {
-	dsn := (&url.URL{
-		Scheme:   "file",
-		Path:     path,
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate",
-	}).String()
+// serverParams are the server's connection settings.
+const serverParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+
+// connect opens path (absolute) with the given URI parameters.
+func connect(ctx context.Context, path, params string) (*Store, error) {
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: params}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -89,10 +92,6 @@ func connect(ctx context.Context, path string) (*Store, error) {
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		db.Close()
-		return nil, err
 	}
 	return &Store{db: db}, nil
 }
@@ -113,24 +112,28 @@ func (s *Store) ServerID(ctx context.Context) (string, error) {
 	return id, err
 }
 
-// Snapshot writes a consistent copy of the live database to dest, which must
-// not exist. It is safe while the server runs.
+// Snapshot writes a consistent copy of the live database to dest. It is safe
+// while the server runs and while other snapshots are written: each writes
+// its own temporary file, and dest appears only when complete. If dest
+// exists, the error wraps fs.ErrExist.
 func (s *Store) Snapshot(ctx context.Context, dest string) error {
-	if _, err := os.Stat(dest); err == nil {
-		return fmt.Errorf("snapshot: %s already exists", dest)
-	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := dest + ".tmp"
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	f, err := os.CreateTemp(dir, "."+filepath.Base(dest)+".*.tmp") // 0600
+	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	f.Close()
+	defer os.Remove(tmp)
+	// VACUUM INTO accepts an existing empty file.
 	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
 		return fmt.Errorf("snapshot: %w", err)
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		return err
+	if err := os.Link(tmp, dest); err != nil { // never replaces an existing snapshot
+		return fmt.Errorf("snapshot: %w", err)
 	}
-	return os.Rename(tmp, dest)
+	return nil
 }

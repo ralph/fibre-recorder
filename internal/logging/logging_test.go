@@ -11,7 +11,7 @@ import (
 func TestSecretNeverPrints(t *testing.T) {
 	var buf bytes.Buffer
 	New(&buf, slog.LevelInfo).Info("paired", "token", Secret("s3cret-token"))
-	out := buf.String() + fmt.Sprintf("%v %s", Secret("s3cret-token"), Secret("s3cret-token"))
+	out := buf.String() + fmt.Sprintf("%v %s %#v %q %x %d %+v", Secret("s3cret-token"), Secret("s3cret-token"), Secret("s3cret-token"), Secret("s3cret-token"), Secret("s3cret-token"), Secret("s3cret-token"), struct{ T Secret }{"s3cret-token"})
 	if strings.Contains(out, "s3cret") {
 		t.Fatalf("secret leaked: %s", out)
 	}

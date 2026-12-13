@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,5 +49,23 @@ func TestReadyz(t *testing.T) {
 		if strings.Contains(body, leak) {
 			t.Errorf("body leaks %q: %s", leak, body)
 		}
+	}
+}
+
+func TestReadyzNeedsAFolder(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "recordings")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get(t, NewHandler(Health{DB: fakeDB{}, MediaRoot: file}), "/readyz"); code != http.StatusServiceUnavailable {
+		t.Errorf("recordings path is a file: got %d %s", code, body)
+	}
+	noSearch := t.TempDir()
+	if err := os.Chmod(noSearch, 0o200); err != nil { // writable, but can't be entered
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(noSearch, 0o700) })
+	if code, body := get(t, NewHandler(Health{DB: fakeDB{}, MediaRoot: noSearch}), "/readyz"); code != http.StatusServiceUnavailable {
+		t.Errorf("folder without search permission: got %d %s", code, body)
 	}
 }

@@ -77,24 +77,33 @@ func Newest(dir string) (time.Time, error) {
 	return t, nil
 }
 
-// Rotate deletes the oldest daily snapshots so that keep remain.
-func Rotate(dir string, keep int) error {
+// Rotate deletes the oldest daily snapshots so that keep remain. It never
+// deletes protect (the snapshot just written), even if a clock that was once
+// ahead left newer-looking names.
+func Rotate(dir string, keep int, protect string) error {
 	names, err := snapshots(dir)
 	if err != nil {
 		return err
 	}
-	for len(names) > keep {
-		if err := os.Remove(filepath.Join(dir, names[0])); err != nil {
+	excess := len(names) - keep
+	for _, n := range names {
+		if excess <= 0 {
+			break
+		}
+		if n == protect {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, n)); err != nil {
 			return err
 		}
-		names = names[1:]
+		excess--
 	}
 	return nil
 }
 
 // NextDue is how long to wait before the next daily snapshot.
 func NextDue(newest, now time.Time) time.Duration {
-	if newest.IsZero() {
+	if newest.IsZero() || newest.After(now) { // none yet, or the clock was ahead then
 		return 0
 	}
 	return max(newest.Add(Interval).Sub(now), 0)
@@ -103,14 +112,13 @@ func NextDue(newest, now time.Time) time.Duration {
 // Once takes a snapshot now and, if keep > 0, rotates. It returns the path.
 func Once(ctx context.Context, clk clock.Clock, s Snapshotter, dir string, keep int) (string, error) {
 	dest := filepath.Join(dir, Name(clk.Now()))
-	if _, err := os.Stat(dest); err == nil {
+	if err := s.Snapshot(ctx, dest); errors.Is(err, fs.ErrExist) {
 		return dest, nil // taken this second already, e.g. by the server and `fibre-recorder backup` at once
-	}
-	if err := s.Snapshot(ctx, dest); err != nil {
+	} else if err != nil {
 		return "", err
 	}
 	if keep > 0 {
-		if err := Rotate(dir, keep); err != nil {
+		if err := Rotate(dir, keep, filepath.Base(dest)); err != nil {
 			return dest, err
 		}
 	}

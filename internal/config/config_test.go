@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -117,5 +118,15 @@ func TestValidate(t *testing.T) {
 		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
 			t.Errorf("%s: want error containing %q, got %v", c.name, c.want, err)
 		}
+	}
+}
+
+func TestLoadRefusesNonRegularFile(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), FileName)
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip("no FIFOs here:", err)
+	}
+	if _, err := Load(Defaults("linux", ""), fifo, nil, nil); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("got %v, want a refusal without blocking", err)
 	}
 }

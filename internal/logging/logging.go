@@ -2,6 +2,7 @@
 package logging
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
@@ -18,6 +19,9 @@ type Secret string
 
 func (Secret) LogValue() slog.Value { return slog.StringValue("•••") }
 func (Secret) String() string       { return "•••" }
+
+// Format makes every fmt verb (%#v, %d, %x, …) print "•••".
+func (Secret) Format(f fmt.State, _ rune) { io.WriteString(f, "•••") }
 
 // RedactURL keeps only the scheme and host of a URL, so playlist, guide and
 // stream addresses (which can carry credentials in the path or query) can be

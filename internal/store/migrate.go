@@ -51,11 +51,21 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, backupDir string) error
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT`); err != nil {
+	// Nothing is written before the snapshot below: the ledger is created in
+	// the migration transaction.
+	var hasLedger bool
+	var objects int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FILTER (WHERE name = 'schema_migrations'), count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'`).Scan(&hasLedger, &objects); err != nil {
 		return err
 	}
 	applied := map[int]bool{}
+	if !hasLedger {
+		if objects > 0 {
+			return fmt.Errorf("the database has tables but no fibre-recorder migration history: is it another program's file?")
+		}
+		return s.apply(ctx, all)
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT version FROM schema_migrations`)
 	if err != nil {
 		return err
@@ -92,7 +102,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, backupDir string) error
 	if len(pending) == 0 {
 		return nil
 	}
-	if len(applied) > 0 { // an existing database: keep a copy before changing it
+	{ // an existing database: keep a copy before changing it
 		name := fmt.Sprintf("pre-migration-%03d-%s.db", pending[0].version, time.Now().UTC().Format("20060102T150405Z"))
 		if err := s.Snapshot(ctx, filepath.Join(backupDir, name)); err != nil {
 			return fmt.Errorf("snapshot before migration: %w", err)
@@ -109,6 +119,10 @@ func (s *Store) apply(ctx context.Context, pending []migration) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT`); err != nil {
+		return err
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, m := range pending {
 		if _, err := tx.ExecContext(ctx, m.sql); err != nil {

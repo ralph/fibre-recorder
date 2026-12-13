@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -89,18 +90,26 @@ func Serve(ctx context.Context, o Options) error {
 	// Runs before the deferred st.Close: no snapshot may outlive the database.
 	defer func() { cancel(); <-backupDone }()
 
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		return err
-	}
 	srv := &http.Server{
 		Handler:           api.NewHandler(api.Health{DB: st, MediaRoot: cfg.Paths.Recordings}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	if cfg.TLS.CertFile != "" { // load before listening, so a bad key never looks ready
+		cert, err := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile)
+		if err != nil {
+			return fmt.Errorf("tls: %w", err)
+		}
+		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	}
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	errc := make(chan error, 1)
 	go func() {
-		if cfg.TLS.CertFile != "" {
-			errc <- srv.ServeTLS(ln, cfg.TLS.CertFile, cfg.TLS.KeyFile)
+		if srv.TLSConfig != nil {
+			errc <- srv.ServeTLS(ln, "", "")
 		} else {
 			errc <- srv.Serve(ln)
 		}
@@ -131,11 +140,8 @@ func Serve(ctx context.Context, o Options) error {
 // reload re-reads the config. Settings that need a restart are reported, and
 // the running server keeps their old values.
 func reload(o Options, current *atomic.Pointer[config.Config], log *slog.Logger) {
-	if _, err := os.Stat(o.ConfigPath); err != nil {
-		log.Error("config reload failed; keeping the current settings", "err", err)
-		return
-	}
-	next, err := LoadConfig(o)
+	// Unlike LoadConfig, a missing file is an error here, not "use defaults".
+	next, err := config.Load(config.Defaults(o.GOOS, o.Home), o.ConfigPath, o.Environ, o.Sets)
 	if err != nil {
 		log.Error("config reload failed; keeping the current settings", "err", err)
 		return

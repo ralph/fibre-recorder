@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/store"
 )
 
 func TestServeStartsAndStops(t *testing.T) {
@@ -52,7 +53,7 @@ func TestServeStartsAndStops(t *testing.T) {
 			t.Errorf("%s not created: %v", f, err)
 		}
 	}
-	waitForFile(t, filepath.Join(data, "backups"))
+	waitForSnapshot(t, filepath.Join(data, "backups"))
 
 	cancel()
 	select {
@@ -78,17 +79,42 @@ func TestServeRejectsBadConfig(t *testing.T) {
 	}
 }
 
-// waitForFile waits until dir holds at least one file (the first daily snapshot).
-func waitForFile(t *testing.T, dir string) {
+// waitForSnapshot waits for the first daily snapshot to be published, then
+// checks that it is a usable copy of the database.
+func waitForSnapshot(t *testing.T, dir string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if entries, _ := os.ReadDir(dir); len(entries) > 0 {
+		if names, _ := filepath.Glob(filepath.Join(dir, "fibre-recorder-*.db")); len(names) > 0 {
+			st, err := store.OpenExisting(context.Background(), names[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if id, err := st.ServerID(context.Background()); err != nil || id == "" {
+				t.Fatalf("snapshot has no server id: %q, %v", id, err)
+			}
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("nothing appeared in %s", dir)
+			t.Fatalf("no snapshot appeared in %s", dir)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestServeRejectsBadTLSBeforeListening(t *testing.T) {
+	dir := t.TempDir()
+	ready := false
+	err := Serve(context.Background(), Options{
+		ConfigPath: filepath.Join(dir, "fibre-recorder.toml"),
+		Sets: []string{"listen=127.0.0.1:0", "paths.data=" + dir, "paths.recordings=" + filepath.Join(dir, "rec"),
+			"tls.cert_file=" + filepath.Join(dir, "missing.crt"), "tls.key_file=" + filepath.Join(dir, "missing.key")},
+		GOOS:  "linux",
+		Log:   io.Discard,
+		Ready: func(string) { ready = true },
+	})
+	if err == nil || ready {
+		t.Fatalf("missing TLS files: err %v, ready %v; want an error before ready", err, ready)
 	}
 }

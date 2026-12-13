@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"syscall"
 	"time"
 )
 
-// wOK is access(2)'s W_OK.
-const wOK = 0x2
+// access(2)'s W_OK and X_OK: creating a file needs both on the folder.
+const (
+	wOK = 0x2
+	xOK = 0x1
+)
 
 // Pinger is anything that can say it's reachable (the store).
 type Pinger interface {
@@ -45,7 +49,7 @@ func (h Health) ready(w http.ResponseWriter, r *http.Request) {
 	}
 	// access(2) asks the kernel without writing, so frequent health probes
 	// don't keep a NAS's disks awake. (Windows support is M3.)
-	if err := syscall.Access(h.MediaRoot, wOK); err != nil {
+	if fi, err := os.Stat(h.MediaRoot); err != nil || !fi.IsDir() || syscall.Access(h.MediaRoot, wOK|xOK) != nil {
 		checks["recordings"], status = "not writable", http.StatusServiceUnavailable
 	}
 	body := map[string]any{"status": "ok", "checks": checks}

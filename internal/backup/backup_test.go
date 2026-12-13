@@ -18,7 +18,11 @@ var t0 = time.Date(2026, 12, 13, 3, 0, 0, 0, time.UTC)
 type fileSnapshotter struct{ made chan string }
 
 func (f fileSnapshotter) Snapshot(_ context.Context, dest string) error {
-	if err := os.WriteFile(dest, []byte("db"), 0o600); err != nil {
+	file, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // like store: never replaces
+	if err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
 		return err
 	}
 	f.made <- filepath.Base(dest)
@@ -38,7 +42,7 @@ func TestRotateKeepsNewestAndIgnoresOtherFiles(t *testing.T) {
 		touch(t, dir, Name(t0.Add(time.Duration(i)*Interval)))
 	}
 	touch(t, dir, "pre-migration-002-20261201T000000Z.db")
-	if err := Rotate(dir, 2); err != nil {
+	if err := Rotate(dir, 2, ""); err != nil {
 		t.Fatal(err)
 	}
 	entries, _ := os.ReadDir(dir)
@@ -173,5 +177,28 @@ func TestOnceSameSecondReturnsExisting(t *testing.T) {
 	second, err := Once(context.Background(), clk, snap, dir, 0)
 	if err != nil || second != first {
 		t.Fatalf("second snapshot in the same second: %q, %v; want %q, nil", second, err, first)
+	}
+}
+
+func TestRotateNeverDeletesTheNewSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	future := Name(t0.Add(30 * Interval)) // taken while the clock was a month ahead
+	now := Name(t0)
+	touch(t, dir, future)
+	touch(t, dir, now)
+	if err := Rotate(dir, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, now)); err != nil {
+		t.Error("the snapshot just written was deleted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, future)); err == nil {
+		t.Error("the future-dated snapshot should have gone")
+	}
+}
+
+func TestNextDueWithAFutureSnapshot(t *testing.T) {
+	if d := NextDue(t0.Add(30*Interval), t0); d != 0 {
+		t.Errorf("newest snapshot is dated in the future: got %v, want 0", d)
 	}
 }
