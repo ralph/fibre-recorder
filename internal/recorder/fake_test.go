@@ -98,7 +98,6 @@ type fakeProcess struct {
 	mu       sync.Mutex
 	once     sync.Once
 	err      error
-	lost     int // segments at the end that are never written
 	segments []ffmpeg.Segment
 }
 
@@ -202,7 +201,6 @@ type bench struct {
 	job    Job
 	events []string
 	free   int64
-	logs   strings.Builder
 }
 
 func newBench(t *testing.T, dir string, window time.Duration, s []step) *bench {
