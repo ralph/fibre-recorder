@@ -108,7 +108,7 @@ func (b *bench) multicast(l link, m []byte) error {
 // The bench is a clock that can jump, as after a sleep.
 func (b *bench) Now() time.Time                         { b.mu.Lock(); defer b.mu.Unlock(); return time.Now().Add(b.slept) }
 func (b *bench) After(d time.Duration) <-chan time.Time { return time.After(d) }
-func (b *bench) send(to netip.AddrPort, m []byte) error {
+func (b *bench) send(_ link, to netip.AddrPort, m []byte) error {
 	return b.record(to.String(), m)
 }
 func (b *bench) record(to string, m []byte) error {
@@ -121,12 +121,12 @@ func (b *bench) record(to string, m []byte) error {
 	b.out = append(b.out, s)
 	return nil
 }
-func (b *bench) receive(p []byte) (int, netip.AddrPort, error) {
+func (b *bench) receive(p []byte) (int, int, netip.AddrPort, error) {
 	select {
 	case m := <-b.in:
-		return copy(p, m.data), m.from, m.err
+		return copy(p, m.data), m.index, m.from, m.err
 	case <-b.closed:
-		return 0, netip.AddrPort{}, net.ErrClosed
+		return 0, 0, netip.AddrPort{}, net.ErrClosed
 	}
 }
 func (b *bench) Close() error { close(b.closed); return nil }
@@ -166,6 +166,16 @@ func (b *bench) expect(want ...string) []sent {
 	return got
 }
 
+// index is the interface on which messages from an address arrive.
+func (b *bench) index(from string) int {
+	for _, l := range b.nets {
+		if l.has(netip.MustParseAddrPort(from).Addr()) {
+			return l.index
+		}
+	}
+	return home.index
+}
+
 // ask sends a question, with what is known already.
 func (b *bench) ask(from, name string, typ dnsmessage.Type, known ...dnsmessage.Resource) {
 	b.Helper()
@@ -178,7 +188,7 @@ func (b *bench) ask(from, name string, typ dnsmessage.Type, known ...dnsmessage.
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.in <- packet{from: netip.MustParseAddrPort(from), data: p}
+	b.in <- packet{index: b.index(from), from: netip.MustParseAddrPort(from), data: p}
 }
 
 func question(name string, typ dnsmessage.Type) dnsmessage.Question {
@@ -282,12 +292,45 @@ func TestAnswers(t *testing.T) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		b.in <- packet{from: netip.MustParseAddrPort("192.168.1.77:5353"), data: p}
+		b.in <- packet{index: home.index, from: netip.MustParseAddrPort("192.168.1.77:5353"), data: p}
 		b.ask("203.0.113.5:5353", serviceType, dnsmessage.TypePTR)
 		b.ask("203.0.113.5:40000", serviceType, dnsmessage.TypePTR)
 		time.Sleep(2 * time.Second)
 		b.expect()
 	})
+}
+
+// Two networks can have the same addresses.
+func TestSameSubnet(t *testing.T) {
+	other := link{"eth1", 8, []netip.Prefix{netip.MustParsePrefix("192.168.1.20/24")}}
+	onBench(t, []link{home, other}, func(b *bench, _ func()) {
+		b.settle()
+		b.ask("192.168.1.77:5353", serviceType, dnsmessage.TypePTR)
+		time.Sleep(2 * time.Second)
+		b.expect("eth0" + all)
+	})
+}
+
+// A printer called "Model 2.0" in the same message.
+func TestDotInLabel(t *testing.T) {
+	name := "\x09Model 2.0\x04_ipp\x04_tcp\x05local\x00"
+	pack := func(q, known string) []byte {
+		b := []byte{0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0}
+		b = append(b, name+"\x00\x21\x00\x01"...) // SRV
+		b = append(b, q+"\x00\x0c\x00\x01"...)    // PTR
+		for _, to := range []string{name, known} {
+			b = append(b, q+"\x00\x0c\x00\x01\x00\x00\x11\x94\x00"+string(rune(len(to)))+to...)
+		}
+		return b
+	}
+	service := "\x0f_fibre-recorder\x04_tcp\x05local\x00"
+	n := Service{ID: serverID, Name: func() string { return "NAS" }}.names()
+	if q, ours := parse(pack(service, name), n); !ours || q.question.Name.String() != serviceType {
+		t.Errorf("%+v, %v", q, ours)
+	}
+	if _, ours := parse(pack(service, "\x0eNAS [1a2b3c4d]"+service), n); ours {
+		t.Error("the known answer after the printer was missed")
+	}
 }
 
 // Who knows the answer doesn't get it again, unless it's about to forget it.

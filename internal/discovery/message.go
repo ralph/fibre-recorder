@@ -132,12 +132,20 @@ func parse(b []byte, n names) (q query, ours bool) {
 	if err != nil || h.OpCode != 0 {
 		return query{}, false
 	}
-	questions, err := p.AllQuestions()
-	if err != nil {
-		return query{}, false
-	}
+	// The parser refuses names with a dot within a label, such as that of a
+	// printer called "Model 2.0". They aren't ours, but may come first.
 	var wantMeta, wantType, wantOther bool
-	for _, question := range questions {
+	for {
+		question, err := p.Question()
+		if err == dnsmessage.ErrSectionDone {
+			break
+		}
+		if err != nil {
+			if p.SkipQuestion() != nil {
+				return query{}, false
+			}
+			continue
+		}
 		is := func(name string, types ...dnsmessage.Type) bool {
 			class := question.Class &^ uniqueBit
 			return (class == dnsmessage.ClassINET || class == dnsmessage.ClassANY) &&
@@ -160,15 +168,24 @@ func parse(b []byte, n names) (q query, ours bool) {
 	}
 	// Whoever knows the answer already says so (RFC 6762 §7.1).
 	for ours {
-		r, err := p.Answer()
-		if err != nil {
-			break // there are no more, or they are damaged
+		h, err := p.AnswerHeader()
+		if err == dnsmessage.ErrSectionDone {
+			break
 		}
-		ptr, ok := r.Body.(*dnsmessage.PTRResource)
-		if !ok || r.Header.TTL < ttlNames/2 {
+		var ptr dnsmessage.PTRResource
+		if err == nil && h.Type == dnsmessage.TypePTR {
+			ptr, err = p.PTRResource()
+		}
+		if err != nil || h.Type != dnsmessage.TypePTR {
+			if p.SkipAnswer() != nil {
+				break // they are damaged
+			}
 			continue
 		}
-		name, known := r.Header.Name.String(), ptr.PTR.String()
+		if h.TTL < ttlNames/2 {
+			continue
+		}
+		name, known := h.Name.String(), ptr.PTR.String()
 		if strings.EqualFold(name, serviceType) && strings.EqualFold(known, n.instance) {
 			wantType = false
 		}

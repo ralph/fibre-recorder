@@ -72,8 +72,10 @@ type network interface {
 	leave(link) error
 	// multicast sends to everybody on a link.
 	multicast(link, []byte) error
-	send(netip.AddrPort, []byte) error
-	receive([]byte) (int, netip.AddrPort, error)
+	// send sends to one address there.
+	send(link, netip.AddrPort, []byte) error
+	// receive also returns the index of the interface.
+	receive([]byte) (size, index int, from netip.AddrPort, err error)
 	Close() error
 }
 
@@ -93,9 +95,10 @@ func Run(ctx context.Context, s Service, clk clock.Clock, log *slog.Logger) {
 
 // packet is a question, or what went wrong while waiting for one.
 type packet struct {
-	from netip.AddrPort
-	data []byte
-	err  error
+	index int // of the interface
+	from  netip.AddrPort
+	data  []byte
+	err   error
 }
 
 func run(ctx context.Context, s Service, n network, clk clock.Clock, log *slog.Logger) {
@@ -135,7 +138,7 @@ func run(ctx context.Context, s Service, n network, clk clock.Clock, log *slog.L
 func receive(ctx context.Context, n network, clk clock.Clock, packets chan<- packet) {
 	b := make([]byte, 9000) // the most there can be (RFC 6762 §17)
 	for {
-		size, from, err := n.receive(b)
+		size, index, from, err := n.receive(b)
 		if errors.Is(err, net.ErrClosed) {
 			return
 		}
@@ -146,7 +149,7 @@ func receive(ctx context.Context, n network, clk clock.Clock, packets chan<- pac
 		select {
 		case <-ctx.Done():
 			return
-		case packets <- packet{from, bytes.Clone(b[:size]), err}:
+		case packets <- packet{index, from, bytes.Clone(b[:size]), err}:
 		}
 		if err != nil {
 			select {
@@ -282,13 +285,13 @@ func (r *responder) handle(p packet, now time.Time) {
 	for _, a := range r.active {
 		// Only neighbours: answers are larger than questions, and somebody
 		// on the internet could have them sent to others.
-		if !a.has(from) {
+		if a.index != p.index || !a.has(from) {
 			continue
 		}
 		if p.from.Port() != mdnsPort { // a simple DNS client, e.g. dig
 			b, err := answer{names: r.names, port: r.service.Listen.Port(), addrs: a.ips(), id: q.id, question: &q.question}.pack()
 			if err == nil {
-				err = r.net.send(netip.AddrPortFrom(from, p.from.Port()), b)
+				err = r.net.send(a.link, netip.AddrPortFrom(from, p.from.Port()), b)
 			}
 			if err != nil {
 				r.warn(a.name, err)

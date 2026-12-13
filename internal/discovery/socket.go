@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"syscall"
+	"time"
 
 	"golang.org/x/net/ipv4"
 )
@@ -53,7 +54,7 @@ func listen() (*socket, error) {
 	}
 	s := &socket{c.(*net.UDPConn), ipv4.NewPacketConn(c)}
 	// Some take only what comes from this far away: from neighbours.
-	if err := errors.Join(s.multi.SetTTL(255), s.multi.SetMulticastTTL(255)); err != nil {
+	if err := errors.Join(s.multi.SetTTL(255), s.multi.SetMulticastTTL(255), s.multi.SetControlMessage(ipv4.FlagInterface, true)); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -108,12 +109,25 @@ func (s *socket) multicast(l link, b []byte) error {
 	if err := s.multi.SetMulticastInterface(l.netInterface()); err != nil {
 		return err
 	}
-	return s.send(group, b)
+	return s.send(l, group, b)
 }
 
-func (s *socket) send(to netip.AddrPort, b []byte) error {
-	_, err := s.WriteToUDPAddrPort(b, to)
+func (s *socket) send(l link, to netip.AddrPort, b []byte) error {
+	// Writing hardly ever waits, but the recorder must stop even then.
+	if err := s.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+	_, err := s.multi.WriteTo(b, &ipv4.ControlMessage{IfIndex: l.index}, net.UDPAddrFromAddrPort(to))
 	return err
 }
 
-func (s *socket) receive(b []byte) (int, netip.AddrPort, error) { return s.ReadFromUDPAddrPort(b) }
+func (s *socket) receive(b []byte) (size, index int, from netip.AddrPort, err error) {
+	size, about, addr, err := s.multi.ReadFrom(b)
+	if err != nil {
+		return 0, 0, from, err
+	}
+	if about != nil {
+		index = about.IfIndex
+	}
+	return size, index, addr.(*net.UDPAddr).AddrPort(), nil
+}
