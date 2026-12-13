@@ -5,11 +5,15 @@ package m3u
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"strings"
 	"unicode/utf8"
+
+	"fibre-recorder/internal/weburl"
 )
 
 // MaxLine is the longest line kept; longer ones (inline images, junk) are
@@ -31,7 +35,7 @@ type Playlist struct {
 
 // Entry is one channel.
 type Entry struct {
-	Name      string
+	Name      string // never empty: the title, else tvg-name, tvg-id or "Channel N"
 	Number    string // tvg-chno or channel-number
 	Group     string // group-title or #EXTGRP
 	Logo      string // tvg-logo, if absolute http(s)
@@ -62,7 +66,7 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 			return nil, err
 		}
 		line = strings.TrimSpace(line)
-		upper := strings.ToUpper(line)
+		upper := strings.ToUpper(line[:min(len(line), len("#EXTVLCOPT:"))]) // enough for every tag below
 		switch {
 		case line == "":
 		case strings.HasPrefix(upper, "#EXTM3U"):
@@ -93,9 +97,8 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 			}
 			cur.URL = absHTTP(line, base)
 			if cur.URL != "" {
-				if cur.Name == "" {
-					cur.Name = cur.TvgName
-				}
+				// A bare URL list has no names: fall back so every channel has one.
+				cur.Name = cmp.Or(cur.Name, cur.TvgName, cur.TvgID, fmt.Sprintf("Channel %d", len(p.Entries)+1))
 				p.Entries = append(p.Entries, cur)
 			}
 			cur, inEntry = Entry{}, false
@@ -201,27 +204,7 @@ func clean(s string, max int) string {
 
 // absHTTP resolves ref against base and keeps it only if it is an absolute
 // http or https URL of acceptable length.
-func absHTTP(ref string, base *url.URL) string {
-	ref = strings.TrimSpace(ref)
-	if ref == "" || len(ref) > maxURL {
-		return ""
-	}
-	u, err := url.Parse(ref)
-	if err != nil {
-		return ""
-	}
-	if base != nil {
-		u = base.ResolveReference(u)
-	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return ""
-	}
-	out := u.String()
-	if _, err := url.Parse(out); err != nil { // resolving can make what no parser accepts ("//::")
-		return ""
-	}
-	return out
-}
+func absHTTP(ref string, base *url.URL) string { return weburl.Abs(ref, base, maxURL) }
 
 // lineReader yields lines without their endings, skipping lines longer
 // than MaxLine instead of failing.

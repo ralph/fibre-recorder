@@ -73,9 +73,25 @@ func TestLongLinesAndJunk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The overlong #EXTINF is skipped, so its URL stands alone and keeps no name.
-	if len(p.Entries) != 2 || p.Entries[0].Name != "" || p.Entries[1].Name != "Namewithcontrol\uFFFD" || p.Entries[1].TvgID != "xy" {
+	// The overlong #EXTINF is skipped, so its URL stands alone and gets a made-up name.
+	if len(p.Entries) != 2 || p.Entries[0].Name != "Channel 1" || p.Entries[1].Name != "Namewithcontrol\uFFFD" || p.Entries[1].TvgID != "xy" {
 		t.Errorf("%+v", p.Entries)
+	}
+}
+
+func TestNameFallbacks(t *testing.T) {
+	body := "#EXTM3U\nhttp://iptv.example.invalid/a.ts\n#EXTINF:-1 tvg-id=\"b.example\",\nhttp://iptv.example.invalid/b.ts\n" +
+		"#EXTINF:-1 tvg-id=\"c.example\" tvg-name=\"C\",\nhttp://iptv.example.invalid/c.ts\n"
+	p, err := Parse(strings.NewReader(body), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range p.Entries {
+		names = append(names, e.Name)
+	}
+	if got := strings.Join(names, "|"); got != "Channel 1|b.example|C" {
+		t.Errorf("names %s", got)
 	}
 }
 
@@ -106,7 +122,7 @@ func FuzzParse(f *testing.F) {
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				t.Fatalf("entry URL %q is not absolute http(s)", e.URL)
 			}
-			if len([]rune(e.Name)) > maxName || strings.ContainsAny(e.Name, "\x00\n\r") {
+			if e.Name == "" || len([]rune(e.Name)) > maxName || strings.ContainsAny(e.Name, "\x00\n\r") {
 				t.Fatalf("name %q", e.Name)
 			}
 		}

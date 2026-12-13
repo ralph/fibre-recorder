@@ -120,6 +120,37 @@ func TestHandlerErrorStops(t *testing.T) {
 	}
 }
 
+func TestWantedSkipsBeforeDecoding(t *testing.T) {
+	var got []string
+	err := Parse(strings.NewReader(sample+`<!-- trailing -->`), Handler{
+		Wanted:    func(c string) bool { return c != "one.example" },
+		Programme: func(p Programme) error { got = append(got, p.Title); return nil },
+	})
+	if err != nil || len(got) != 0 {
+		t.Errorf("%v, %v", got, err)
+	}
+	body := `<tv><programme start="20261213200000" channel="a"><title>A</title></programme>` +
+		`<programme start="20261213200000" channel="b"><title>B<sub>nested</sub></title></programme>` +
+		`<programme start="20261213210000" channel="a"><title>A2</title></programme></tv>`
+	got = nil
+	Parse(strings.NewReader(body), Handler{
+		Wanted:    func(c string) bool { return c == "a" },
+		Programme: func(p Programme) error { got = append(got, p.Title); return nil },
+	})
+	if strings.Join(got, "|") != "A|A2" {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestLatin1LongInput(t *testing.T) {
+	title := strings.Repeat("\xe9", 10000)
+	body := "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><tv><programme start=\"20261213200000\" channel=\"c\"><title>" + title + "</title></programme></tv>"
+	_, ps, err := collect(t, body)
+	if err != nil || len(ps) != 1 || ps[0].Title != strings.Repeat("é", maxTitle) {
+		t.Errorf("%v %d", err, len(ps))
+	}
+}
+
 func TestNoEntityExpansionBomb(t *testing.T) {
 	body := `<?xml version="1.0"?><!DOCTYPE tv [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>` +
 		`<tv><programme start="20261213200000" channel="c"><title>&b;</title></programme></tv>`

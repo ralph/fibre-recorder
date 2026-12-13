@@ -126,6 +126,7 @@ func Serve(ctx context.Context, o Options) error {
 			Library:  lib,
 			Admin:    admin,
 			Limiter:  auth.NewLimiter(clock.Real{}),
+			Clock:    clock.Real{},
 			Config:   current.Load,
 			ServerID: serverID,
 			Log:      log,

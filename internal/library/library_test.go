@@ -424,7 +424,7 @@ func TestGuidePaging(t *testing.T) {
 		if len(page) < 2 {
 			break
 		}
-		k, ok := ParseGuideCursor(CursorOf(page[1]).Key())
+		k, ok := ParseGuideCursor(CursorAfter(page[1].ChannelID, page[1].Start, page[1].Title).Key())
 		if !ok {
 			t.Fatal("cursor")
 		}
@@ -529,24 +529,28 @@ func TestDeleteCascades(t *testing.T) {
 func TestChangeDuringRefreshStaysDue(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	p := f.add(t)
-	f.net.set(plURL, list1)
-	// The client moves the playlist while the old URL is being fetched.
-	p.URL = plURL
-	f.lib.Update(ctx, p.ID, Input{URL: ptr(plURL + "&new=1")})
+	p := f.add(t) // playlist and guide due at t0
+	// While the refresh that was due at t0 runs, the client moves the
+	// playlist and asks for a guide refresh.
 	f.clk.Advance(time.Minute)
-	if err := f.lib.record(ctx, p.ID, "playlist", plURL, time.Hour, nil); err != nil {
+	f.lib.Update(ctx, p.ID, Input{URL: ptr(plURL + "&new=1")})
+	f.lib.RequestRefresh(ctx, p.ID)
+	if err := f.lib.record(ctx, p.ID, kindPlaylist, t0, time.Hour, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.lib.record(ctx, p.ID, "guide", "", time.Hour, errors.New("x")); err != nil {
+	if err := f.lib.record(ctx, p.ID, kindGuide, t0, time.Hour, errors.New("x")); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := f.lib.Get(ctx, p.ID)
-	if got.Playlist.NextAt.After(f.clk.Now()) || !got.Playlist.RefreshedAt.IsZero() {
-		t.Errorf("the old URL's refresh pushed the new one back: %+v", got.Playlist)
+	if got.Playlist.NextAt.After(f.clk.Now()) || !got.Playlist.RefreshedAt.IsZero() || got.Guide.Failures != 0 || got.Guide.NextAt.After(f.clk.Now()) {
+		t.Errorf("a stale refresh was stored: %+v", got)
 	}
-	if got.Guide.Failures != 1 {
-		t.Errorf("the guide's own outcome wasn't stored: %+v", got.Guide)
+	// The refresh that is due now is stored.
+	if err := f.lib.record(ctx, p.ID, kindGuide, got.Guide.NextAt, time.Hour, errors.New("x")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.lib.Get(ctx, p.ID); got.Guide.Failures != 1 || !got.Guide.NextAt.Equal(f.clk.Now().Add(firstRetry)) {
+		t.Errorf("the current refresh wasn't stored: %+v", got.Guide)
 	}
 }
 
@@ -559,5 +563,104 @@ func TestBareURLListGetsNames(t *testing.T) {
 	cs := f.channels(t, p.ID)
 	if cs["Channel 1"].ID == "" || cs["b.example"].ID == "" {
 		t.Errorf("%+v", cs)
+	}
+}
+
+func TestConcurrentClientRefAddsOnce(t *testing.T) {
+	f := newFixture(t)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	created := 0
+	errs := []error{}
+	for range 8 {
+		wg.Go(func() {
+			_, c, err := f.lib.Add(context.Background(), Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("same")})
+			mu.Lock()
+			defer mu.Unlock()
+			if c {
+				created++
+			}
+			if err != nil {
+				errs = append(errs, err)
+			}
+		})
+	}
+	wg.Wait()
+	ps, _ := f.lib.List(context.Background(), "", 10)
+	if created != 1 || len(errs) > 0 || len(ps) != 1 {
+		t.Errorf("created %d, errors %v, playlists %d", created, errs, len(ps))
+	}
+}
+
+func TestClientRefReplacesOptionalFields(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.lib.Add(ctx, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("r"), GuideURL: ptr(guideURL), ConnectionLimit: ptr(2)})
+	p, created, err := f.lib.Add(ctx, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("r")})
+	if err != nil || created || p.GuideURL != "" || p.ConnectionLimit != 0 {
+		t.Errorf("%+v %v %v", p, created, err)
+	}
+}
+
+func TestUnchangedChannelsAreNotRewritten(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, list1)
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	f.clk.Advance(time.Hour)
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	var rewritten int
+	f.lib.db.QueryRow(`SELECT count(*) FROM channels WHERE updated_at != ?`, store.Time(t0)).Scan(&rewritten)
+	if rewritten != 0 {
+		t.Errorf("an identical refresh rewrote %d channels", rewritten)
+	}
+}
+
+func TestOverlongProgrammesDropped(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p := f.add(t)
+	f.net.set(plURL, list1)
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	f.net.set(guideURL, `<tv>
+<programme start="`+at(0)+`" stop="`+at(25*time.Hour)+`" channel="one.example"><title>Filler</title></programme>
+<programme start="`+at(time.Hour)+`" channel="one.example"><title>Open</title></programme>
+<programme start="`+at(30*time.Hour)+`" stop="`+at(31*time.Hour)+`" channel="one.example"><title>Next day</title></programme>
+<programme start="`+at(31*time.Hour)+`" stop="`+at(32*time.Hour)+`" channel="one.example"><title>Day</title></programme>
+</tv>`)
+	f.lib.RefreshGuide(ctx, p.ID)
+	ps, _ := f.lib.Guide(ctx, nil, t0, t0.Add(48*time.Hour), GuideCursor{}, 100)
+	if titles(ps) != "Next day|Day" {
+		t.Errorf("%s", titles(ps))
+	}
+}
+
+func TestQueriesUseIndexes(t *testing.T) {
+	f := newFixture(t)
+	plan := func(q string, args ...any) string {
+		rows, err := f.lib.db.Query(`EXPLAIN QUERY PLAN `+q, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			rows.Scan(&id, &parent, &unused, &detail)
+			out = append(out, detail)
+		}
+		return strings.Join(out, "; ")
+	}
+	for q, want := range map[string]string{
+		`SELECT id FROM channels WHERE id > '' AND playlist_id = 'p' ORDER BY id LIMIT 10`:                         "channels_playlist",
+		`SELECT count(*) FROM channels c WHERE c.playlist_id = 'p' AND c.gone_at IS NULL`:                          "channels_listed",
+		`DELETE FROM programmes WHERE start < 'x' AND end < 'x'`:                                                   "programmes_time",
+		`SELECT title FROM programmes WHERE start < 'b' AND start > 'a' AND end > 'a' ORDER BY channel_id LIMIT 5`: "programmes_time",
+	} {
+		if got := plan(q); !strings.Contains(got, want) || strings.Contains(got, "TEMP B-TREE") && want == "channels_playlist" {
+			t.Errorf("%s\n  plan: %s\n  want %s", q, got, want)
+		}
 	}
 }

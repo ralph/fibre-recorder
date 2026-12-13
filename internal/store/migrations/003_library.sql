@@ -39,7 +39,8 @@ CREATE TABLE channels (
     updated_at  TEXT NOT NULL,
     gone_at     TEXT
 ) STRICT;
-CREATE INDEX channels_playlist ON channels (playlist_id, position);
+CREATE INDEX channels_playlist ON channels (playlist_id, id);            -- /channels?playlist= pages by id
+CREATE INDEX channels_listed ON channels (playlist_id) WHERE gone_at IS NULL; -- the channel count per playlist
 
 -- Guide entries. XMLTV has no programme id: identity is (channel, start, title).
 CREATE TABLE programmes (
@@ -54,7 +55,7 @@ CREATE TABLE programmes (
     image       TEXT,
     PRIMARY KEY (channel_id, start, title)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX programmes_time ON programmes (start, channel_id);
+CREATE INDEX programmes_time ON programmes (start, channel_id); -- the whole guide for a time range; pruning
 
 -- A guide refresh parses into this table in small transactions, then swaps
 -- it into programmes in one short one, so a large guide never holds the

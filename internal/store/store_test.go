@@ -262,3 +262,20 @@ func TestTimeSortsAsText(t *testing.T) {
 		t.Fatalf("ParseTime: %v, %v", got, err)
 	}
 }
+
+func TestIsUnique(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(context.Background(), filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	db := st.DB()
+	db.Exec(`CREATE TABLE u (k TEXT UNIQUE, n INTEGER NOT NULL)`)
+	db.Exec(`INSERT INTO u VALUES ('a', 1)`)
+	_, dup := db.Exec(`INSERT INTO u VALUES ('a', 2)`)
+	_, null := db.Exec(`INSERT INTO u VALUES ('b', NULL)`)
+	if !IsUnique(dup) || IsUnique(null) || IsUnique(nil) {
+		t.Errorf("dup %v, null %v", dup, null)
+	}
+}

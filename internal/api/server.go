@@ -21,7 +21,7 @@ type Deps struct {
 	Config   func() *config.Config // the live settings (SIGHUP replaces them)
 	ServerID string
 	Log      *slog.Logger
-	Clock    clock.Clock // nil: the system clock
+	Clock    clock.Clock
 }
 
 type server struct {
@@ -66,13 +66,6 @@ func (s *server) routes() []route {
 		{"GET", "/api/v1/channels/{id}", token, s.getChannel},
 		{"GET", "/api/v1/guide", token, s.guide},
 	}
-}
-
-func (s *server) clock() clock.Clock {
-	if s.Clock == nil {
-		return clock.Real{}
-	}
-	return s.Clock
 }
 
 // NewHandler returns the server's routes behind the exposure gate.

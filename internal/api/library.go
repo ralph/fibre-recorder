@@ -2,8 +2,9 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
-	"strconv"
+	"net/url"
 	"time"
 
 	"fibre-recorder/internal/library"
@@ -48,11 +49,11 @@ func toPlaylistJSON(p library.Playlist) playlistJSON {
 		ID: p.ID, Name: p.Name, ClientRef: p.ClientRef, URL: logging.RedactURL(p.URL),
 		ConnectionLimit: p.ConnectionLimit, Channels: p.Channels, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
-	switch {
-	case p.GuideURL != "":
-		j.GuideURL, j.GuideURLSource = logging.RedactURL(p.GuideURL), "client"
-	case p.M3UGuideURL != "":
-		j.GuideURL, j.GuideURLSource = logging.RedactURL(p.M3UGuideURL), "playlist"
+	if g := p.EffectiveGuideURL(); g != "" {
+		j.GuideURL, j.GuideURLSource = logging.RedactURL(g), "playlist"
+		if p.GuideURL != "" {
+			j.GuideURLSource = "client"
+		}
 	}
 	j.Refresh.Playlist = refreshJSON(p.Playlist)
 	j.Refresh.Guide = refreshJSON(p.Guide)
@@ -182,7 +183,7 @@ func (s *server) listChannels(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]channelJSON, len(cs))
 	for i, c := range cs {
-		rows[i] = channelJSON(c)
+		rows[i] = toChannelJSON(c)
 	}
 	writePage(w, r, rows, limit, func(c channelJSON) string { return c.ID })
 }
@@ -193,7 +194,14 @@ func (s *server) getChannel(w http.ResponseWriter, r *http.Request) {
 		s.libraryError(w, r, err, "channel")
 		return
 	}
-	writeJSON(w, http.StatusOK, channelJSON(c))
+	writeJSON(w, http.StatusOK, toChannelJSON(c))
+}
+
+// toChannelJSON names each field, so a field the library adds (capture
+// will want more) never reaches the API by accident.
+func toChannelJSON(c library.Channel) channelJSON {
+	return channelJSON{ID: c.ID, PlaylistID: c.PlaylistID, Position: c.Position, Name: c.Name, Number: c.Number,
+		Group: c.Group, Logo: c.Logo, TvgID: c.TvgID, GoneAt: c.GoneAt}
 }
 
 type programmeJSON struct {
@@ -221,25 +229,19 @@ func (s *server) guide(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	channels := q["channel"]
 	if len(channels) > maxGuideChannels {
-		problem(w, http.StatusBadRequest, codeInvalidRequest, "at most "+strconv.Itoa(maxGuideChannels)+" channels per request")
+		problem(w, http.StatusBadRequest, codeInvalidRequest, fmt.Sprintf("at most %d channels per request", maxGuideChannels))
 		return
 	}
-	from, to := s.clock().Now(), time.Time{}
-	for name, t := range map[string]*time.Time{"from": &from, "to": &to} {
-		if v := q.Get(name); v != "" {
-			parsed, err := time.Parse(time.RFC3339, v)
-			if err != nil {
-				problem(w, http.StatusBadRequest, codeInvalidRequest, name+" must be an RFC 3339 time")
-				return
-			}
-			*t = parsed
-		}
+	from, ok := timeParam(w, q, "from", s.Clock.Now())
+	if !ok {
+		return
 	}
-	if to.IsZero() {
-		to = from.Add(defaultGuideSpan)
+	to, ok := timeParam(w, q, "to", from.Add(defaultGuideSpan))
+	if !ok {
+		return
 	}
 	if !to.After(from) || to.Sub(from) > maxGuideRange {
-		problem(w, http.StatusBadRequest, codeInvalidRequest, "to must be after from, at most 48 hours")
+		problem(w, http.StatusBadRequest, codeInvalidRequest, fmt.Sprintf("to must be after from, at most %d hours", int(maxGuideRange.Hours())))
 		return
 	}
 	ps, err := s.Library.Guide(r.Context(), channels, from, to, cursor, limit+1)
@@ -249,9 +251,25 @@ func (s *server) guide(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]programmeJSON, len(ps))
 	for i, p := range ps {
-		rows[i] = programmeJSON(p)
+		rows[i] = programmeJSON{ChannelID: p.ChannelID, Start: p.Start, End: p.End, Title: p.Title, Subtitle: p.Subtitle,
+			Description: p.Description, Episode: p.Episode, Category: p.Category, Image: p.Image}
 	}
 	writePage(w, r, rows, limit, func(p programmeJSON) string {
-		return library.CursorOf(library.Programme(p)).Key()
+		return library.CursorAfter(p.ChannelID, p.Start, p.Title).Key()
 	})
+}
+
+// timeParam reads an optional RFC 3339 query parameter, answering 400
+// itself when it is malformed.
+func timeParam(w http.ResponseWriter, q url.Values, name string, def time.Time) (time.Time, bool) {
+	v := q.Get(name)
+	if v == "" {
+		return def, true
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		problem(w, http.StatusBadRequest, codeInvalidRequest, name+" must be an RFC 3339 time")
+		return time.Time{}, false
+	}
+	return t, true
 }

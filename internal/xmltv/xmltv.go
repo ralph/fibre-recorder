@@ -8,11 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"fibre-recorder/internal/weburl"
 )
 
 // Field caps, in runes. Longer values are cut.
@@ -50,6 +51,10 @@ var ErrNotXMLTV = errors.New("not an XMLTV guide")
 type Handler struct {
 	Channel   func(Channel) error
 	Programme func(Programme) error
+	// Wanted, if set, is asked for each programme's channel attribute
+	// before the programme is decoded: most of a large guide is often
+	// channels nobody asked for, and skipping them is much cheaper.
+	Wanted func(channel string) bool
 }
 
 // Parse reads r and calls h for each channel and programme. Elements it
@@ -95,6 +100,12 @@ func Parse(r io.Reader, h Handler) error {
 				}
 			}
 		case "programme":
+			if h.Wanted != nil && !h.Wanted(attr(se, "channel")) {
+				if err := d.Skip(); err != nil {
+					return fmt.Errorf("xmltv: %w", err)
+				}
+				continue
+			}
 			var p xmlProgramme
 			if err := d.DecodeElement(&p, &se); err != nil {
 				return fmt.Errorf("xmltv: %w", err)
@@ -110,6 +121,15 @@ func Parse(r io.Reader, h Handler) error {
 			}
 		}
 	}
+}
+
+func attr(se xml.StartElement, name string) string {
+	for _, a := range se.Attr {
+		if a.Name.Local == name {
+			return a.Value
+		}
+	}
+	return ""
 }
 
 type text struct {
@@ -265,14 +285,15 @@ func charsetReader(charset string, input io.Reader) (io.Reader, error) {
 // rarely used punctuation).
 type latin1 struct {
 	r   io.Reader
-	buf []byte
+	in  [4096]byte
+	buf []byte // converted, not yet returned
 }
 
 func (l *latin1) Read(p []byte) (int, error) {
 	if len(l.buf) == 0 {
-		in := make([]byte, max(len(p)/2, 1))
-		n, err := l.r.Read(in)
-		for _, b := range in[:n] {
+		n, err := l.r.Read(l.in[:min(len(p)/2+1, len(l.in))])
+		l.buf = l.buf[:0]
+		for _, b := range l.in[:n] {
 			l.buf = utf8.AppendRune(l.buf, rune(b))
 		}
 		if n == 0 {
@@ -302,14 +323,4 @@ func clean(s string, max int) string {
 	return s
 }
 
-func absHTTP(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > maxURL {
-		return ""
-	}
-	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return ""
-	}
-	return u.String()
-}
+func absHTTP(s string) string { return weburl.Abs(s, nil, maxURL) }

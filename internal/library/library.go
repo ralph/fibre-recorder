@@ -3,12 +3,12 @@
 package library
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -18,6 +18,7 @@ import (
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/store"
+	"fibre-recorder/internal/weburl"
 
 	"github.com/google/uuid"
 )
@@ -122,20 +123,73 @@ func cleanText(field, s string, max int, required bool) (string, error) {
 // the URL: it is a secret.
 func checkURL(field, s string, required bool) (string, error) {
 	s = strings.TrimSpace(s)
-	if s == "" {
-		if required {
-			return "", invalid("%s is required", field)
-		}
-		return "", nil
-	}
-	u, err := url.Parse(s)
 	switch {
+	case s == "" && required:
+		return "", invalid("%s is required", field)
+	case s == "":
+		return "", nil
 	case len(s) > MaxURL:
 		return "", invalid("%s is longer than %d characters", field, MaxURL)
-	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "":
+	case weburl.Abs(s, nil, MaxURL) == "":
 		return "", invalid("%s must be an absolute http or https URL", field)
 	}
 	return s, nil
+}
+
+// column is one checked playlist field and its value for SQL (nil for NULL).
+type column struct {
+	name string
+	val  any
+}
+
+// normalize checks the fields in is set and returns them as columns, in
+// a fixed order. An empty client_ref, guide_url or a connection_limit of 0
+// become NULL.
+func normalize(in Input) ([]column, error) {
+	var cols []column
+	text := func(name string, v *string, max int, required bool) error {
+		if v == nil {
+			return nil
+		}
+		s, err := cleanText(name, *v, max, required)
+		if required {
+			cols = append(cols, column{name, s})
+		} else {
+			cols = append(cols, column{name, null(s)})
+		}
+		return err
+	}
+	link := func(name string, v *string, required bool) error {
+		if v == nil {
+			return nil
+		}
+		s, err := checkURL(name, *v, required)
+		if required {
+			cols = append(cols, column{name, s})
+		} else {
+			cols = append(cols, column{name, null(s)})
+		}
+		return err
+	}
+	if err := cmp.Or(
+		text("name", in.Name, MaxName, true),
+		text("client_ref", in.ClientRef, MaxClientRef, false),
+		link("url", in.URL, true),
+		link("guide_url", in.GuideURL, false),
+	); err != nil {
+		return nil, err
+	}
+	if v := in.ConnectionLimit; v != nil {
+		if *v < 0 || *v > MaxConnectionLimit {
+			return nil, invalid("connection_limit must be 1 to %d, or 0 for none", MaxConnectionLimit)
+		}
+		var limit any
+		if *v > 0 {
+			limit = *v
+		}
+		cols = append(cols, column{"connection_limit", limit})
+	}
+	return cols, nil
 }
 
 const playlistColumns = `p.id, p.name, coalesce(p.client_ref, ''), p.url, coalesce(p.guide_url, ''), coalesce(p.m3u_guide_url, ''),
@@ -144,7 +198,7 @@ const playlistColumns = `p.id, p.name, coalesce(p.client_ref, ''), p.url, coales
 	coalesce(p.guide_refreshed_at, ''), p.guide_next_at, coalesce(p.guide_error, ''), p.guide_failures,
 	(SELECT count(*) FROM channels c WHERE c.playlist_id = p.id AND c.gone_at IS NULL)`
 
-func scanPlaylist(row interface{ Scan(...any) error }) (Playlist, error) {
+func scanPlaylist(row scanner) (Playlist, error) {
 	var p Playlist
 	var created, updated, pRef, pNext, gRef, gNext string
 	if err := row.Scan(&p.ID, &p.Name, &p.ClientRef, &p.URL, &p.GuideURL, &p.M3UGuideURL, &p.ConnectionLimit,
@@ -152,18 +206,14 @@ func scanPlaylist(row interface{ Scan(...any) error }) (Playlist, error) {
 		&gRef, &gNext, &p.Guide.Error, &p.Guide.Failures, &p.Channels); err != nil {
 		return Playlist{}, err
 	}
+	var err error
 	for _, f := range []struct {
 		s string
 		t *time.Time
 	}{{created, &p.CreatedAt}, {updated, &p.UpdatedAt}, {pRef, &p.Playlist.RefreshedAt}, {pNext, &p.Playlist.NextAt}, {gRef, &p.Guide.RefreshedAt}, {gNext, &p.Guide.NextAt}} {
-		if f.s == "" {
-			continue
-		}
-		t, err := store.ParseTime(f.s)
-		if err != nil {
+		if *f.t, err = optTime(f.s); err != nil {
 			return Playlist{}, err
 		}
-		*f.t = t
 	}
 	return p, nil
 }
@@ -180,90 +230,37 @@ func (l *Library) Get(ctx context.Context, id string) (Playlist, error) {
 // List returns up to limit playlists after the id after, in id order.
 func (l *Library) List(ctx context.Context, after string, limit int) ([]Playlist, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT `+playlistColumns+` FROM playlists p WHERE p.id > ? ORDER BY p.id LIMIT ?`, after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Playlist{}
-	for rows.Next() {
-		p, err := scanPlaylist(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	return collect(rows, err, scanPlaylist)
 }
 
 // Add stores a new playlist and schedules its first refresh. A client_ref
-// the library already has updates that playlist instead (created false):
-// a client syncing its playlists to several devices adds each once.
+// the library already has replaces that playlist instead (created false),
+// fields left out included: a client syncing its playlists to several
+// devices adds each once, with its whole current state.
 func (l *Library) Add(ctx context.Context, in Input) (p Playlist, created bool, err error) {
 	if in.Name == nil || in.URL == nil {
 		return Playlist{}, false, invalid("name and url are required")
 	}
-	if in.ClientRef != nil && strings.TrimSpace(*in.ClientRef) != "" {
-		var id string
-		err := l.db.QueryRowContext(ctx, `SELECT id FROM playlists WHERE client_ref = ?`, strings.TrimSpace(*in.ClientRef)).Scan(&id)
-		if err == nil {
-			p, err := l.Update(ctx, id, in)
+	cols, err := normalize(in)
+	if err != nil {
+		return Playlist{}, false, err
+	}
+	ref := ""
+	if in.ClientRef != nil {
+		ref = strings.TrimSpace(*in.ClientRef)
+	}
+	if ref != "" {
+		if p, err := l.replace(ctx, ref, in); !errors.Is(err, ErrNotFound) {
 			return p, false, err
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return Playlist{}, false, err
-		}
 	}
-	name, err := cleanText("name", *in.Name, MaxName, true)
+	id, err := l.insert(ctx, cols)
+	if store.IsUnique(err) && ref != "" {
+		// Another device added the same client_ref meanwhile.
+		p, err := l.replace(ctx, ref, in)
+		return p, false, err
+	}
 	if err != nil {
-		return Playlist{}, false, err
-	}
-	u, err := checkURL("url", *in.URL, true)
-	if err != nil {
-		return Playlist{}, false, err
-	}
-	var ref, guide any
-	if in.ClientRef != nil {
-		r, err := cleanText("client_ref", *in.ClientRef, MaxClientRef, false)
-		if err != nil {
-			return Playlist{}, false, err
-		}
-		if r != "" {
-			ref = r
-		}
-	}
-	if in.GuideURL != nil {
-		g, err := checkURL("guide_url", *in.GuideURL, false)
-		if err != nil {
-			return Playlist{}, false, err
-		}
-		if g != "" {
-			guide = g
-		}
-	}
-	limit, err := connectionLimit(in.ConnectionLimit)
-	if err != nil {
-		return Playlist{}, false, err
-	}
-	tx, err := l.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Playlist{}, false, err
-	}
-	defer tx.Rollback()
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM playlists`).Scan(&n); err != nil {
-		return Playlist{}, false, err
-	}
-	if n >= MaxPlaylists {
-		return Playlist{}, false, ErrTooMany
-	}
-	id := uuid.Must(uuid.NewV7()).String()
-	now := store.Time(l.clk.Now())
-	if _, err := tx.ExecContext(ctx, `INSERT INTO playlists
-		(id, name, client_ref, url, guide_url, connection_limit, created_at, updated_at, playlist_next_at, guide_next_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, name, ref, u, guide, limit, now, now, now, now); err != nil {
-		return Playlist{}, false, err
-	}
-	if err := tx.Commit(); err != nil {
 		return Playlist{}, false, err
 	}
 	l.poke()
@@ -271,76 +268,83 @@ func (l *Library) Add(ctx context.Context, in Input) (p Playlist, created bool, 
 	return p, true, err
 }
 
-func connectionLimit(v *int) (any, error) {
-	switch {
-	case v == nil || *v == 0:
-		return nil, nil
-	case *v < 0 || *v > MaxConnectionLimit:
-		return nil, invalid("connection_limit must be 1 to %d, or 0 for none", MaxConnectionLimit)
+// replace updates the playlist with client_ref ref to in, clearing the
+// optional fields in leaves out. ErrNotFound: no such client_ref.
+func (l *Library) replace(ctx context.Context, ref string, in Input) (Playlist, error) {
+	var id string
+	err := l.db.QueryRowContext(ctx, `SELECT id FROM playlists WHERE client_ref = ?`, ref).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Playlist{}, ErrNotFound
 	}
-	return *v, nil
+	if err != nil {
+		return Playlist{}, err
+	}
+	in.GuideURL = cmp.Or(in.GuideURL, new(string))
+	in.ConnectionLimit = cmp.Or(in.ConnectionLimit, new(int))
+	return l.Update(ctx, id, in)
 }
 
-// Update changes a playlist. A new url makes the playlist (and so its
-// guide) due now; a new guide_url makes the guide due now.
-func (l *Library) Update(ctx context.Context, id string, in Input) (Playlist, error) {
-	sets := []string{}
-	args := []any{}
-	set := func(col string, v any) { sets = append(sets, col+" = ?"); args = append(args, v) }
+func (l *Library) insert(ctx context.Context, cols []column) (string, error) {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM playlists`).Scan(&n); err != nil {
+		return "", err
+	}
+	if n >= MaxPlaylists {
+		return "", ErrTooMany
+	}
+	id := uuid.Must(uuid.NewV7()).String()
 	now := store.Time(l.clk.Now())
-	if in.Name != nil {
-		name, err := cleanText("name", *in.Name, MaxName, true)
-		if err != nil {
-			return Playlist{}, err
-		}
-		set("name", name)
+	names := []string{"id", "created_at", "updated_at", "playlist_next_at", "guide_next_at"}
+	vals := []any{id, now, now, now, now}
+	for _, c := range cols {
+		names = append(names, c.name)
+		vals = append(vals, c.val)
 	}
-	if in.URL != nil {
-		u, err := checkURL("url", *in.URL, true)
-		if err != nil {
-			return Playlist{}, err
-		}
-		sets = append(sets, "playlist_next_at = CASE WHEN url = ? THEN playlist_next_at ELSE ? END")
-		args = append(args, u, now)
-		set("url", u)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO playlists (`+strings.Join(names, ", ")+`) VALUES (?`+strings.Repeat(", ?", len(names)-1)+`)`, vals...); err != nil {
+		return "", err
 	}
-	if in.GuideURL != nil {
-		g, err := checkURL("guide_url", *in.GuideURL, false)
-		if err != nil {
-			return Playlist{}, err
-		}
-		var v any
-		if g != "" {
-			v = g
-		}
-		sets = append(sets, "guide_next_at = CASE WHEN guide_url IS ? THEN guide_next_at ELSE ? END")
-		args = append(args, v, now)
-		set("guide_url", v)
+	return id, tx.Commit()
+}
+
+// Update changes the fields in sets. A new url makes the playlist (and so
+// its guide) due now; a new guide_url makes the guide due now.
+func (l *Library) Update(ctx context.Context, id string, in Input) (Playlist, error) {
+	cols, err := normalize(in)
+	if err != nil {
+		return Playlist{}, err
 	}
-	if in.ConnectionLimit != nil {
-		v, err := connectionLimit(in.ConnectionLimit)
-		if err != nil {
-			return Playlist{}, err
-		}
-		set("connection_limit", v)
-	}
-	if in.ClientRef != nil {
-		r, err := cleanText("client_ref", *in.ClientRef, MaxClientRef, false)
-		if err != nil {
-			return Playlist{}, err
-		}
-		if r != "" {
-			set("client_ref", r)
-		}
-	}
-	if len(sets) > 0 {
-		set("updated_at", now)
-		args = append(args, id)
-		res, err := l.db.ExecContext(ctx, `UPDATE playlists SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
-		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE constraint failed: playlists.client_ref") {
-				return Playlist{}, invalid("client_ref is used by another playlist")
+	if len(cols) > 0 {
+		now := store.Time(l.clk.Now())
+		// SET expressions all see the row as it was, so the CASEs compare
+		// against the old URLs.
+		sets := []string{"updated_at = ?"}
+		args := []any{now}
+		for _, c := range cols {
+			switch c.name {
+			case "url":
+				sets = append(sets, "playlist_next_at = CASE WHEN url = ? THEN playlist_next_at ELSE ? END")
+				args = append(args, c.val, now)
+			case "guide_url":
+				sets = append(sets, "guide_next_at = CASE WHEN guide_url IS ? THEN guide_next_at ELSE ? END")
+				args = append(args, c.val, now)
+			case "client_ref":
+				if c.val == nil {
+					continue // a client_ref is never removed
+				}
 			}
+			sets = append(sets, c.name+" = ?")
+			args = append(args, c.val)
+		}
+		res, err := l.db.ExecContext(ctx, `UPDATE playlists SET `+strings.Join(sets, ", ")+` WHERE id = ?`, append(args, id)...)
+		if store.IsUnique(err) {
+			return Playlist{}, invalid("client_ref is used by another playlist")
+		}
+		if err != nil {
 			return Playlist{}, err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
@@ -383,4 +387,40 @@ func (l *Library) poke() {
 	case l.wake <- struct{}{}:
 	default:
 	}
+}
+
+// scanner is a *sql.Row or *sql.Rows.
+type scanner interface{ Scan(...any) error }
+
+// collect scans every row; err is the query's.
+func collect[T any](rows *sql.Rows, err error, scan func(scanner) (T, error)) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []T{}
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// optTime reads a stored time; "" is the zero time.
+func optTime(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	return store.ParseTime(s)
+}
+
+// null is s, or NULL when s is empty.
+func null(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
