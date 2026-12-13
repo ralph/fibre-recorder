@@ -597,11 +597,15 @@ func TestEmptyRun(t *testing.T) {
 
 func TestSameFormat(t *testing.T) {
 	a := []Track{{Format: Format{Type: "video", Codec: "h264", Width: 1280, Config: "x"}, Language: "deu", Profile: "Main"}, {Format: Format{Type: "audio", Codec: "aac"}}}
-	b := []Track{{Format: Format{Type: "video", Codec: "h264", Width: 1280, Config: "x"}}, {Format: Format{Type: "audio", Codec: "aac"}}}
+	b := []Track{{Format: Format{Type: "video", Codec: "h264", Width: 1280, Config: "x"}, Language: "deu"}, {Format: Format{Type: "audio", Codec: "aac"}}}
 	if !SameFormat(a, b) || SameFormat(a, b[:1]) {
-		t.Error("tracks that differ in name only fit together")
+		t.Error("the same tracks fit together")
 	}
-	b[0].Config = "y"
+	b[0].Language = "eng"
+	if SameFormat(a, b) {
+		t.Error("another language doesn't fit")
+	}
+	b[0].Language, b[0].Config = "deu", "y"
 	if SameFormat(a, b) {
 		t.Error("another decoder configuration doesn't fit")
 	}

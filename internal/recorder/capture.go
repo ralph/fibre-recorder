@@ -480,9 +480,7 @@ func (l *loop) publish(ended bool) {
 		list = append(list, r.Run)
 		s.Duration += r.Duration()
 		s.Tracks = r.Tracks
-		for _, seg := range r.Segments {
-			s.Bytes += seg.Bytes
-		}
+		s.Bytes += r.Bytes()
 		for _, t := range r.Tracks {
 			s.ApplePlayable = s.ApplePlayable && ffmpeg.ApplePlays(t.Type, t.Codec)
 		}

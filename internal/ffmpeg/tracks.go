@@ -13,6 +13,17 @@ type Track struct {
 	Convert bool // to AAC; otherwise it's copied
 }
 
+// Output is what's known about the stream that ffmpeg makes of the track
+// before it has.
+func (t Track) Output() Stream {
+	s := t.Stream
+	s.TimeBase, s.Config = "", ""
+	if t.Convert {
+		s.Codec, s.Profile, s.Level = "aac", "", 0
+	}
+	return s
+}
+
 // Skipped is a stream that a run leaves out.
 type Skipped struct {
 	Input int
@@ -149,6 +160,9 @@ func args(inputs []Format, tracks []Track) []string {
 		a = append(a, "-avoid_negative_ts", "make_zero")
 	}
 	return append(a, "-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
+		// AVPlayer ignores edit lists in HLS, and audio usually starts before
+		// the picture. Without them the time is in the fragments.
+		"-hls_segment_options", "use_editlist=0",
 		"-hls_segment_type", "fmp4", "-hls_flags", "independent_segments+temp_file",
 		"-hls_fmp4_init_filename", InitFile, "-hls_segment_filename", segments, listFile)
 }

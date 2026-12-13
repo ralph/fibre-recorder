@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"fibre-recorder/internal/mpegts"
+	"fibre-recorder/internal/testutil/boxes"
 )
 
 // pes is one TS packet that starts a PES packet with a PTS.
@@ -20,28 +21,6 @@ func pes(streamID byte, pts int64, adaptation int) []byte {
 	copy(p[at:], []byte{0, 0, 1, streamID, 0, 0, 0x80, 0x80, 5,
 		0x21 | byte(pts>>30&7)<<1, byte(pts >> 22), 1 | byte(pts>>15)<<1, byte(pts >> 7), 1 | byte(pts)<<1})
 	return p
-}
-
-func box(kind string, parts ...[]byte) []byte {
-	b := make([]byte, 8)
-	copy(b[4:], kind)
-	for _, p := range parts {
-		b = append(b, p...)
-	}
-	binary.BigEndian.PutUint32(b, uint32(len(b)))
-	return b
-}
-
-func u32(v ...uint32) []byte {
-	var b []byte
-	for _, n := range v {
-		b = binary.BigEndian.AppendUint32(b, n)
-	}
-	return b
-}
-
-func trak(id, timescale uint32, handler string) []byte {
-	return box("trak", box("tkhd", u32(0, 0, 0, id)), box("mdia", box("mdhd", u32(0, 0, 0, timescale, 0)), box("hdlr", u32(0, 0), []byte(handler))))
 }
 
 func TestTS(t *testing.T) {
@@ -76,29 +55,29 @@ func TestTS(t *testing.T) {
 }
 
 func TestMP4(t *testing.T) {
-	init := append(box("ftyp"), box("moov", trak(1, 48_000, "soun"), trak(2, 90_000, "vide"))...)
+	init := append(boxes.Box("ftyp"), boxes.Box("moov", boxes.Trak(1, 48_000, "soun"), boxes.Trak(2, 90_000, "vide"))...)
 	traf := func(id uint32, version uint32, base []byte) []byte {
-		return box("traf", box("tfhd", u32(0, id)), box("tfdt", u32(version<<24), base))
+		return boxes.Box("traf", boxes.Box("tfhd", boxes.U32(0, id)), boxes.Box("tfdt", boxes.U32(version<<24), base))
 	}
 	big := binary.BigEndian.AppendUint64(nil, 90_000*100_000)
-	data := append(box("styp"), box("moof", box("mfhd"), traf(1, 0, u32(48_000)), traf(2, 1, big))...)
+	data := append(boxes.Box("styp"), boxes.Box("moof", boxes.Box("mfhd"), traf(1, 0, boxes.U32(48_000)), traf(2, 1, big))...)
 	if got, ok := First(init, data); !ok || got.t != 100_000*time.Second {
 		t.Errorf("video: %v %v", got.t, ok)
 	}
-	if got, ok := First(init, box("moof", traf(1, 0, u32(72_000)))); !ok || got.t != 1500*time.Millisecond {
+	if got, ok := First(init, boxes.Box("moof", traf(1, 0, boxes.U32(72_000)))); !ok || got.t != 1500*time.Millisecond {
 		t.Errorf("audio: %v %v", got.t, ok)
 	}
-	if _, ok := First(init, box("moof", traf(9, 0, u32(1)))); ok {
+	if _, ok := First(init, boxes.Box("moof", traf(9, 0, boxes.U32(1)))); ok {
 		t.Error("unknown track")
 	}
-	if _, ok := First(init, box("moof", traf(2, 1, []byte{255, 255, 255, 255, 255, 255, 255, 255}))); ok {
+	if _, ok := First(init, boxes.Box("moof", traf(2, 1, []byte{255, 255, 255, 255, 255, 255, 255, 255}))); ok {
 		t.Error("overflow accepted")
 	}
 }
 
 func FuzzFirst(f *testing.F) {
 	f.Add([]byte(nil), pes(0xe0, 5, 10))
-	f.Add(box("moov", trak(1, 1, "vide")), box("moof", box("traf", box("tfhd", u32(0, 1)), box("tfdt", u32(0, 7)))))
+	f.Add(boxes.Box("moov", boxes.Trak(1, 1, "vide")), boxes.Box("moof", boxes.Box("traf", boxes.Box("tfhd", boxes.U32(0, 1)), boxes.Box("tfdt", boxes.U32(0, 7)))))
 	f.Fuzz(func(t *testing.T, init, data []byte) {
 		if s, ok := First(init, data); ok && s.t < 0 {
 			t.Fatal(s)

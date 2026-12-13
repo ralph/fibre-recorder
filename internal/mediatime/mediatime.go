@@ -3,10 +3,9 @@
 package mediatime
 
 import (
-	"encoding/binary"
-	"math"
 	"time"
 
+	"fibre-recorder/internal/mp4"
 	"fibre-recorder/internal/mpegts"
 )
 
@@ -38,7 +37,8 @@ func First(init, data []byte) (Stamp, bool) {
 	if len(data) > 0 && data[0] == mpegts.SyncByte {
 		return firstTS(data)
 	}
-	return firstMP4(init, data)
+	at, ok := mp4.Start(init, data)
+	return Stamp{t: at}, ok
 }
 
 func firstTS(data []byte) (first Stamp, found bool) {
@@ -65,99 +65,4 @@ func firstTS(data []byte) (first Stamp, found bool) {
 		}
 	}
 	return first, found
-}
-
-type track struct {
-	timescale uint32
-	video     bool
-}
-
-func firstMP4(init, data []byte) (first Stamp, found bool) {
-	tracks := map[uint32]track{}
-	for trak := range children(find(init, "moov"), "trak") {
-		mdia := find(trak, "mdia")
-		id, ok1 := afterTimes(find(trak, "tkhd"))
-		scale, ok2 := afterTimes(find(mdia, "mdhd"))
-		hdlr := find(mdia, "hdlr")
-		if ok1 && ok2 && scale > 0 {
-			tracks[id] = track{scale, len(hdlr) >= 12 && string(hdlr[8:12]) == "vide"}
-		}
-	}
-	for traf := range children(find(data, "moof"), "traf") {
-		tfhd, tfdt := find(traf, "tfhd"), find(traf, "tfdt")
-		if len(tfhd) < 8 || len(tfdt) < 8 {
-			continue
-		}
-		tr, ok := tracks[binary.BigEndian.Uint32(tfhd[4:])]
-		if !ok {
-			continue
-		}
-		base := uint64(binary.BigEndian.Uint32(tfdt[4:]))
-		if tfdt[0] == 1 {
-			if len(tfdt) < 12 {
-				continue
-			}
-			base = binary.BigEndian.Uint64(tfdt[4:])
-		}
-		sec, rest := base/uint64(tr.timescale), base%uint64(tr.timescale)
-		if sec > math.MaxInt64/uint64(2*time.Second) {
-			continue
-		}
-		s := Stamp{t: time.Duration(sec)*time.Second + time.Duration(rest)*time.Second/time.Duration(tr.timescale)}
-		if tr.video {
-			return s, true
-		}
-		if !found {
-			first, found = s, true
-		}
-	}
-	return first, found
-}
-
-// afterTimes reads the 32-bit field after the creation and modification
-// times of a tkhd (its track id) or mdhd (its timescale). The times have 32
-// bits in version 0 of these boxes and 64 in version 1.
-func afterTimes(box []byte) (uint32, bool) {
-	if len(box) == 0 {
-		return 0, false
-	}
-	at := 4 + 2*4
-	if box[0] == 1 {
-		at = 4 + 2*8
-	}
-	if len(box) < at+4 {
-		return 0, false
-	}
-	return binary.BigEndian.Uint32(box[at:]), true
-}
-
-// find is the body of the first box of a type, nil without one.
-func find(b []byte, kind string) []byte {
-	for body := range children(b, kind) {
-		return body
-	}
-	return nil
-}
-
-// children yields the bodies of the boxes of a type directly in b. It stops
-// at the first box that doesn't fit.
-func children(b []byte, kind string) func(yield func([]byte) bool) {
-	return func(yield func([]byte) bool) {
-		for len(b) >= 8 {
-			size, head := uint64(binary.BigEndian.Uint32(b)), uint64(8)
-			switch {
-			case size == 1 && len(b) >= 16:
-				size, head = binary.BigEndian.Uint64(b[8:]), 16
-			case size == 0: // to the end
-				size = uint64(len(b))
-			}
-			if size < head || size > uint64(len(b)) {
-				return
-			}
-			if string(b[4:8]) == kind && !yield(b[head:size]) {
-				return
-			}
-			b = b[size:]
-		}
-	}
 }

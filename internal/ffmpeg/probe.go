@@ -2,7 +2,6 @@ package ffmpeg
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,18 +57,14 @@ func (t *Tools) Probe(format Format, parts ...[]byte) ([]Stream, error) {
 	for i, p := range parts {
 		readers[i] = bytes.NewReader(p)
 	}
-	var stderr tail
-	cmd := exec.CommandContext(ctx, t.ffprobe, "-hide_banner", "-loglevel", "error",
+	out, err := t.run(ctx, t.ffprobe, "", io.MultiReader(readers...), "-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "pipe", "-f", string(format),
 		"-show_data_hash", "sha256", "-show_streams", "-of", "json", "-i", "pipe:0")
-	cmd.Env = t.env
-	cmd.Stdin, cmd.Stderr = io.MultiReader(readers...), &stderr
-	out, err := cmd.Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.Exited() {
+		return nil, fmt.Errorf("%w: %w", ErrNoMedia, err)
+	}
 	if err != nil {
-		if exit := (*exec.ExitError)(nil); ctx.Err() == nil && errors.As(err, &exit) && exit.Exited() {
-			return nil, fmt.Errorf("%w: ffprobe: %s", ErrNoMedia, &stderr)
-		}
-		return nil, fmt.Errorf("ffprobe: %w", cmp.Or(ctx.Err(), err))
+		return nil, err
 	}
 	return parseProbe(out)
 }

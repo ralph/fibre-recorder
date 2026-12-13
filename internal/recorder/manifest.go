@@ -73,10 +73,14 @@ type Segment struct {
 	Bytes    int64   `json:"bytes"`
 }
 
+// Length is how long the segment is.
+func (s Segment) Length() time.Duration { return seconds(s.Duration) }
+
 // SameFormat reports whether two runs can be joined into one file: the same
-// tracks, set up the same way (spec §6.4).
+// tracks, set up the same way (spec §6.4), with the languages in the same
+// order.
 func SameFormat(a, b []Track) bool {
-	return slices.EqualFunc(a, b, func(a, b Track) bool { return a.Format == b.Format })
+	return slices.EqualFunc(a, b, func(a, b Track) bool { return a.Format == b.Format && a.Language == b.Language })
 }
 
 // Duration is how much media the run has.
@@ -86,6 +90,14 @@ func (m *Manifest) Duration() time.Duration {
 		s += seg.Duration
 	}
 	return seconds(s)
+}
+
+// Bytes is how much space the run's segments take.
+func (m *Manifest) Bytes() (n int64) {
+	for _, s := range m.Segments {
+		n += s.Bytes
+	}
+	return n
 }
 
 func (m *Manifest) end() time.Time { return m.StartedAt.Add(m.Duration()) }
@@ -245,3 +257,6 @@ func livePlaylist(runs []Run, ended bool) []byte {
 	}
 	return []byte(b.String())
 }
+
+// RemoveRuns deletes all captured runs and the live playlist.
+func RemoveRuns(dir string) error { return os.RemoveAll(filepath.Join(dir, runsDir)) }

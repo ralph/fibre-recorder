@@ -213,7 +213,7 @@ func (r *run) describe(runner Runner) ([]Track, error) {
 	}
 	out := make([]Track, len(r.tracks))
 	for i, from := range r.tracks {
-		s := from.Stream
+		s := from.Output()
 		if err == nil {
 			s = streams[i]
 		} else {

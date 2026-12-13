@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +17,7 @@ import (
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/hls"
 	"fibre-recorder/internal/mediatime"
+	"fibre-recorder/internal/mp4"
 )
 
 const (
@@ -196,7 +196,7 @@ func checkSegment(b []byte, hasInit bool) ([]byte, error) {
 			if !hasInit {
 				return nil, fmt.Errorf("%w: fMP4 segments without an init section", ErrUnsupported)
 			}
-			if !complete(b) {
+			if !mp4.Whole(b) {
 				return nil, errors.New("a segment is cut short")
 			}
 			return b, nil
@@ -207,35 +207,6 @@ func checkSegment(b []byte, hasInit bool) ([]byte, error) {
 		}
 	}
 	return nil, errors.New("a segment is neither MPEG-TS nor fMP4")
-}
-
-// complete reports whether b is whole fMP4 boxes, with the media data after
-// each fragment's header.
-func complete(b []byte) bool {
-	pending := false
-	for len(b) > 0 {
-		if len(b) < 8 {
-			return false
-		}
-		size := uint64(binary.BigEndian.Uint32(b))
-		switch {
-		case size == 0: // to the end
-			size = uint64(len(b))
-		case size == 1 && len(b) >= 16:
-			size = binary.BigEndian.Uint64(b[8:])
-		}
-		if size < 8 || size > uint64(len(b)) {
-			return false
-		}
-		switch string(b[4:8]) {
-		case "moof":
-			pending = true
-		case "mdat":
-			pending = false
-		}
-		b = b[size:]
-	}
-	return !pending
 }
 
 // get downloads a resource, or a range of it.
