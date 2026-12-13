@@ -241,7 +241,7 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 
 ### 10.1 Docker (decision 17)
 
-Multi-stage build; runtime on a pinned Debian slim base with its `ffmpeg` package; `linux/amd64` and `linux/arm64`. Runs as a non-root user by default, honours `user:`. Port 8080. Health check on `/healthz`. Graceful shutdown on SIGTERM (running recordings stop cleanly and are resumed on start if their window is still open). Volumes: `/config` (config, database, admin token, backups) and `/recordings`.
+Multi-stage build; runtime on a pinned Debian slim base with its `ffmpeg` package; `linux/amd64` and `linux/arm64`. Runs as a non-root user by default, honours `user:`. **The port is configurable** (decision 21): the server listens on `listen` (default `:8080`, also `FIBRE_RECORDER_LISTEN`). With bridge networking, change the host side of the port mapping (`"18080:8080"`); with `network_mode: host` (needed for Bonjour), set `FIBRE_RECORDER_LISTEN`, because the container's port is the host's. Bonjour advertises the port actually listened on. The image's health check runs `fibre-recorder healthcheck`, which reads the same configuration and calls `/healthz` on the configured port, so changing the port never breaks it. Graceful shutdown on SIGTERM (running recordings stop cleanly and are resumed on start if their window is still open). Volumes: `/config` (config, database, admin token, backups) and `/recordings`.
 
 Sample `compose.yaml` (ships in the repository):
 
@@ -254,8 +254,10 @@ services:
     init: true
     user: "1026:100"                        # your UID:GID (Synology: run `id` over SSH)
     ports:
-      - "8080:8080"
+      - "8080:8080"                         # host:container; to use another port change the left side, e.g. "18080:8080"
     # network_mode: host                    # for Bonjour discovery on the LAN; remove "ports" then
+    # environment:
+    #   FIBRE_RECORDER_LISTEN: ":18080"     # with network_mode: host, choose the port here
     volumes:
       - ./config:/config                    # Synology e.g. /volume1/docker/fibre-recorder
       - ./recordings:/recordings            # Synology e.g. /volume1/video/Fibre Recorder
