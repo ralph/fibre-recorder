@@ -143,6 +143,24 @@ func TestPlaylistInUse(t *testing.T) {
 	})
 }
 
+// The filter of the list agrees with what the list says, also if nobody has
+// written yet that a recording's time is over.
+func TestFilter(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Minute})
+		b.stop()
+		for _, want := range []Status{StatusRecording, StatusFinalizing} {
+			for _, status := range Statuses {
+				got, err := b.s.List(b.Context(), Filter{Statuses: []Status{status}}, "", 10)
+				if err != nil || len(got) > 0 != (status == want) || len(got) > 0 && got[0].Status() != want {
+					b.Errorf("%s: %+v, %v", status, got, err)
+				}
+			}
+			time.Sleep(time.Minute)
+		}
+	})
+}
+
 // What is left to write after the end is no reason to call it partial.
 func TestStopAtTheEnd(t *testing.T) {
 	onBench(t, func(b *bench) {

@@ -191,10 +191,14 @@ func (s *Scheduler) work(ctx context.Context, open []*Recording, now, next time.
 			wake(r.EffectiveStart)
 			wake(r.EffectiveEnd)
 		case StateDeleting:
-			if j == nil || !j.erasing || j.over() && !now.Before(j.next) {
-				s.erase(r)
-			} else if j.over() {
+			switch {
+			case j == nil || !j.erasing:
+				s.erase(r, eraseEvery)
+			case !j.over() || j.err == nil: // it's at it, or has just done it
+			case now.Before(j.next):
 				wake(j.next)
+			default:
+				s.erase(r, min(2*j.wait, eraseMax))
 			}
 		default:
 			if j == nil {

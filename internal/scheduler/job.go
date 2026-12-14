@@ -383,17 +383,15 @@ func (r *Recording) settle(ctx context.Context, tx *sql.Tx, now time.Time, next 
 
 // erase has a recording's files deleted, and then the recording. The job
 // takes over from the one there is, and tries once; pass starts the next one
-// when it's time.
-// s.mu is held.
-func (s *Scheduler) erase(r *Recording) *job {
+// after wait. s.mu is held.
+func (s *Scheduler) erase(r *Recording, wait time.Duration) *job {
 	before := s.jobs[r.ID]
 	if before != nil && before.erasing && !before.over() {
 		return before
 	}
-	j := &job{cancel: func() {}, done: make(chan struct{}), erasing: true, wait: eraseEvery}
+	j := &job{cancel: func() {}, done: make(chan struct{}), erasing: true, wait: wait}
 	if before != nil {
 		j.capture = before.capture // it still has its connection
-		j.wait = min(max(j.wait, 2*before.wait), eraseMax)
 		before.cancel()
 	}
 	s.jobs[r.ID] = j

@@ -507,7 +507,7 @@ func (s *Scheduler) Delete(ctx context.Context, id string) (left *Recording, err
 		return nil, err
 	}
 	s.mu.Lock()
-	j := s.erase(left)
+	j := s.erase(left, eraseEvery)
 	s.mu.Unlock()
 	s.poke() // there's room for others
 	select {
@@ -545,6 +545,7 @@ type Filter struct {
 // List returns up to limit recordings after the id after, in the order they
 // were booked.
 func (s *Scheduler) List(ctx context.Context, f Filter, after string, limit int) ([]*Recording, error) {
+	now := s.now()
 	where, args := `WHERE r.id > ?`, []any{after}
 	if f.Channel != "" {
 		where += ` AND r.channel_id = ?`
@@ -552,6 +553,7 @@ func (s *Scheduler) List(ctx context.Context, f Filter, after string, limit int)
 	}
 	if len(f.Statuses) > 0 {
 		done := false
+		args = append(args, store.Time(now))
 		for _, status := range f.Statuses {
 			args = append(args, string(status))
 			done = done || !slices.Contains(slices.Collect(maps.Values(statusOf)), status)
@@ -561,7 +563,7 @@ func (s *Scheduler) List(ctx context.Context, f Filter, after string, limit int)
 			where += ` AND r.state <> 'done'` // which they aren't, and there's an index
 		}
 	}
-	rs, err := find(ctx, s.DB, s.now(), where+` ORDER BY r.id LIMIT ?`, append(args, limit)...)
+	rs, err := find(ctx, s.DB, now, where+` ORDER BY r.id LIMIT ?`, append(args, limit)...)
 	for _, r := range rs {
 		s.observe(r)
 	}

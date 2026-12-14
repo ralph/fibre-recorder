@@ -139,9 +139,9 @@ func (r *Recording) Status() Status {
 	return Status(r.Outcome)
 }
 
-// statusSQL is Status in SQL.
+// statusSQL is lapse and Status in SQL. The parameter is the time.
 var statusSQL = func() string {
-	expr := `CASE r.state`
+	expr := fmt.Sprintf(`CASE CASE WHEN r.state = '%s' AND r.effective_end <= ? THEN '%s' ELSE r.state END`, StateRecording, steps[stepEnd].to)
 	for _, state := range slices.Sorted(maps.Keys(statusOf)) {
 		expr += fmt.Sprintf(` WHEN '%s' THEN '%s'`, state, statusOf[state])
 	}
