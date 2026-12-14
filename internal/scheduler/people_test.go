@@ -82,7 +82,7 @@ func names(r *Recording) string {
 func TestJoin(t *testing.T) {
 	onBench(t, func(b *bench) {
 		ada, ben := b.person("ada"), b.person("ben")
-		b.guide("one 20:15 22:00 Film", "one 22:00 23:00 Film", "two 20:15 22:00 Film")
+		b.guide("one 20:15 22:00 Film", "one 20:15 22:00 Other", "one 22:00 23:00 Film", "two 20:15 22:00 Film")
 		film := Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("20:15"), "Film"}}
 		r, created := b.books(ada, film)
 		if !created || names(r) != "ada" || !r.Mine {
@@ -111,6 +111,7 @@ func TestJoin(t *testing.T) {
 		// Others don't join: another showing, another channel, times of its own.
 		for name, req := range map[string]Request{
 			"later":     {ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("22:00"), "Film"}},
+			"title":     {ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("20:15"), "Other"}},
 			"two":       {ChannelID: b.channels["Two"], Programme: &ProgrammeRef{b.at("20:15"), "Film"}},
 			"by time":   {ChannelID: b.channels["One"], Start: b.at("20:15"), End: b.at("22:00")},
 			"no follow": {ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("20:15"), "Film"}, FollowGuide: new(bool)},
@@ -140,7 +141,9 @@ func TestJoin(t *testing.T) {
 		if _, err := b.s.Cancel(b.Context(), ada, r.ID); err != nil { // they share everything
 			t.Fatal(err)
 		}
-		b.goTo("21:01")
+		if got := b.must(r); got.State != StateEnding {
+			t.Fatalf("it's %s", got.State)
+		}
 		if got, created := b.books(ben, Request{ChannelID: b.channels["One"], Now: true}); !created || got.ID == r.ID {
 			t.Errorf("the other one was stopped: %v, %+v", created, got)
 		}
