@@ -278,6 +278,40 @@ func TestSeparate(t *testing.T) {
 	})
 }
 
+// What was in the way is in the history, but not whose it was.
+func TestSeparateHistory(t *testing.T) {
+	onBench(t, func(b *bench) {
+		ada, ben := b.person("ada"), b.person("ben")
+		b.set(func(c *config.Recording) { c.Separate, c.MaxConcurrent = true, 1 })
+		b.guide("one 20:15 21:00 Film", "two 21:00 22:00 Show", "three 22:00 23:00 Match")
+		film, _ := b.books(ben, Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("20:15"), "Film"}})
+		show, _ := b.books(ada, Request{ChannelID: b.channels["Two"], Programme: &ProgrammeRef{b.at("21:00"), "Show"}})
+		match, _ := b.books(ada, Request{ChannelID: b.channels["Three"], Programme: &ProgrammeRef{b.at("22:00"), "Match"}})
+		b.goTo("23:30")
+		details := func(by string, r *Recording) (out string) {
+			_, events, err := b.s.Get(b.Context(), by, r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range events {
+				if e.Kind == EventConflict {
+					out += string(e.Detail)
+				}
+			}
+			return out
+		}
+		if got := details(ben, film); got == "" || strings.Contains(got, show.ID) || !strings.Contains(got, `"others":1`) {
+			t.Errorf("Ben's film: %s", got)
+		}
+		if got := details(ada, show); !strings.Contains(got, match.ID) || strings.Contains(got, film.ID) || !strings.Contains(got, `"others":0`) {
+			t.Errorf("Ada's show: %s", got)
+		}
+		if got := details(auth.Admin, film); !strings.Contains(got, show.ID) {
+			t.Errorf("the admin: %s", got)
+		}
+	})
+}
+
 // Two people can have the same key, and one that brings back what its owner
 // has left doesn't.
 func TestKeysOfPeople(t *testing.T) {

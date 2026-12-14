@@ -3,12 +3,14 @@ package scheduler
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/store"
 )
 
 // Whose recordings these are, and who may see them (decision 34). Nothing
@@ -53,6 +55,31 @@ func (s *Scheduler) discreet(err error, by string) error {
 		conflict.Others = all - len(conflict.Recordings)
 	}
 	return err
+}
+
+// hush takes out of the events which recordings of others were in the way.
+func (s *Scheduler) hush(ctx context.Context, events []Event, by string) error {
+	for i, e := range events {
+		if e.Kind != EventConflict {
+			continue
+		}
+		var detail map[string]any
+		if err := json.Unmarshal(e.Detail, &detail); err != nil {
+			return err
+		}
+		rows, err := s.DB.QueryContext(ctx, `SELECT value FROM json_each(?, '$.recordings') JOIN recording_people ON recording_id = value AND person_id = ?`,
+			string(e.Detail), by)
+		own, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
+		if err != nil {
+			return err
+		}
+		all, _ := detail["recordings"].([]any)
+		detail["recordings"], detail["others"] = append([]string{}, own...), len(all)-len(own)
+		if events[i].Detail, err = json.Marshal(detail); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // want notes that a recording is somebody's, too.

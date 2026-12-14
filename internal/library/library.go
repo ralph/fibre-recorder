@@ -494,7 +494,7 @@ func (l *Library) Update(ctx context.Context, by, id string, in Input) (Playlist
 }
 
 // InUseError is a playlist that can't be deleted, because these recordings
-// still need its channels.
+// still need its channels: those that the client may know of.
 type InUseError struct{ Recordings []string }
 
 func (e *InUseError) Error() string {
@@ -516,17 +516,23 @@ func (l *Library) Delete(ctx context.Context, by, id string) error {
 			}
 		}
 		// Those are the scheduler's Recording.claims, after its lapse. Those of
-		// others can go on if the playlist does.
-		rows, err := tx.QueryContext(ctx, `SELECT r.id FROM recordings r JOIN channels c ON c.id = r.channel_id
-			WHERE c.playlist_id = ? AND r.state <> 'done' AND (r.state IN ('scheduled', 'waiting') OR r.state = 'recording' AND r.effective_end > ?)
-			AND (NOT ? OR EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND person_id = ?))
-			ORDER BY r.id`, id, store.Time(l.clk.Now()), others, by)
+		// others can go on if the playlist does. So can one that others want,
+		// too, if it's shared: then nobody can leave it to them. With separate
+		// recordings, which ones of others are in the way stays a secret.
+		separate := l.cfg().Recording.Separate
+		rows, err := tx.QueryContext(ctx, `SELECT iif(?5 OR mine, id, '') FROM (
+			SELECT r.id, EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND person_id = ?4) AS mine,
+				EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND person_id <> ?4) AS theirs
+			FROM recordings r JOIN channels c ON c.id = r.channel_id
+			WHERE c.playlist_id = ?1 AND r.state <> 'done' AND (r.state IN ('scheduled', 'waiting') OR r.state = 'recording' AND r.effective_end > ?2))
+			WHERE NOT ?3 OR mine AND (?6 OR NOT theirs) ORDER BY id`,
+			id, store.Time(l.clk.Now()), others, by, !separate || by == auth.Admin, separate)
 		used, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
 		if err != nil {
 			return err
 		}
 		if len(used) > 0 {
-			return &InUseError{used}
+			return &InUseError{slices.DeleteFunc(used, func(id string) bool { return id == "" })}
 		}
 		if others {
 			_, err = tx.ExecContext(ctx, `DELETE FROM playlist_people WHERE playlist_id = ? AND person_id = ?`, id, by)

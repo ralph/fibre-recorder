@@ -1012,6 +1012,16 @@ func TestSharedPlaylist(t *testing.T) {
 	}
 	inUse(ada, "ada")
 	inUse(auth.Admin, "ada ben")
+	// One that Ben wants, too, goes on without her. If everybody has their
+	// own, she can leave it to him first.
+	f.recording(t, "both", channel, "scheduled", t0.Add(time.Hour))
+	if _, err := f.lib.db.Exec(`INSERT INTO recording_people (recording_id, person_id) VALUES ('both', 'ada'), ('both', 'ben')`); err != nil {
+		t.Fatal(err)
+	}
+	inUse(ada, "ada")
+	f.cfg.Recording.Separate = true
+	inUse(ada, "ada both")
+	f.cfg.Recording.Separate = false
 	over(ada)
 	if err := f.lib.Delete(ctx, ada, p.ID); err != nil {
 		t.Fatal(err)
@@ -1021,8 +1031,17 @@ func TestSharedPlaylist(t *testing.T) {
 	}
 	want(ben, p.ID, "Ben's", "ref", newURL, "", 2)
 	want(auth.Admin, p.ID, "Ben's", "ref", newURL, "", 2)
+	inUse(ben, "ben both")
+	over("both")
 	inUse(ben, "ben")
 	over(ben)
+	f.recording(t, "admin's", channel, "scheduled", t0.Add(time.Hour))
+	inUse(ben, "admin's")
+	f.cfg.Recording.Separate = true
+	inUse(ben, "")
+	inUse(auth.Admin, "admin's")
+	f.cfg.Recording.Separate = false
+	over("admin's")
 	if err := f.lib.Delete(ctx, ben, p.ID); err != nil {
 		t.Fatal(err)
 	}

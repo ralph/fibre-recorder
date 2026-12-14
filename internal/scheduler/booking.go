@@ -571,6 +571,9 @@ func (s *Scheduler) Get(ctx context.Context, by, id string) (*Recording, []Event
 		err = row.Scan(moment{&e.At}, &e.Kind, parsed{&e.Detail})
 		return e, err
 	})
+	if err == nil && s.separate(by) {
+		err = s.hush(ctx, events, by)
+	}
 	return r, events, err
 }
 

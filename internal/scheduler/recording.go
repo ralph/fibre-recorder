@@ -192,8 +192,8 @@ const selectRecording = `SELECT id, origin, channel_name, programme, created_at,
 
 // sourceColumns are the source and the limit of a channel c. Playlists can
 // come to the same address one after the other: it's the same subscription,
-// and the first of them stands for it, as the address is a secret. If they say different limits, the
-// lowest is safe.
+// and the first of them stands for it, as the address is a secret. If they
+// say different limits, the lowest is safe.
 const sourceColumns = `
 	coalesce((SELECT min(q.id) FROM playlists p JOIN playlists q ON q.url = p.url WHERE p.id = c.playlist_id), ''),
 	coalesce((SELECT min(q.connection_limit) FROM playlists p JOIN playlists q ON q.url = p.url WHERE p.id = c.playlist_id), 0)`

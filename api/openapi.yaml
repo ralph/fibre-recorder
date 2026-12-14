@@ -348,7 +348,9 @@ paths:
       description: |
         If others have it, too, it stays for them, unless it's the admin who
         deletes it. The caller's own scheduled and running recordings have to
-        be cancelled first (409).
+        be cancelled first (409), but not those that others want as well,
+        unless `separate` is on: then they can be deleted, which leaves them
+        to the others.
       parameters:
         - $ref: "#/components/parameters/ID"
       responses:
@@ -861,7 +863,8 @@ components:
           description: |
             With `conflict`: the recordings in the way (`id`, `title`,
             `channel_name`, `effective_start`, `effective_end`, `status`).
-            With `playlist_in_use`: their ids.
+            With `playlist_in_use`: their ids, but for those that the caller
+            doesn't get to see (`separate`).
           items: { type: [object, string] }
         others:
           type: integer
@@ -1109,7 +1112,7 @@ components:
                     type: string
                     description: More may be added; skip those you don't know.
                     examples: [scheduled, changed, moved_by_guide, guide_ambiguous, conflict, late_start, started, gap, reconnected, part_started, audio_converted, track_skipped, stopped, cancelled, mp4_pending, finished, failed]
-                  detail: { type: object, description: Depends on the kind. }
+                  detail: { type: object, description: "Depends on the kind. With `conflict`, `recordings` has the ids of what was in the way, and `others` (`separate`) how many more there were." }
 
     Track:
       type: object
