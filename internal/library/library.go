@@ -399,7 +399,7 @@ func (l *Library) Delete(ctx context.Context, id string) error {
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT r.id FROM recordings r JOIN channels c ON c.id = r.channel_id
-		WHERE c.playlist_id = ? AND r.open = 1 AND r.status IN ('scheduled', 'recording') ORDER BY r.id`, id)
+		WHERE c.playlist_id = ? AND r.state <> 'done' AND r.state IN ('scheduled', 'waiting', 'recording') ORDER BY r.id`, id)
 	used, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
 	if err != nil {
 		return err

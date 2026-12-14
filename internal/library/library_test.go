@@ -523,21 +523,18 @@ func TestDeleteWithRecordings(t *testing.T) {
 	for _, c := range f.channels(t, p.ID) {
 		channel = c.ID
 	}
-	for i, r := range []struct {
-		status string
-		open   bool
-	}{{"scheduled", true}, {"recording", true}, {"finalizing", true}, {"completed", false}} {
+	for i, state := range []string{"scheduled", "waiting", "recording", "ending", "done"} {
 		if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
-			asked_at, effective_start, effective_end, status, open, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', '', ?, ?, '', '')`,
-			string(rune('a'+i)), channel, r.status, r.open); err != nil {
+			asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', '', ?, '', '')`,
+			string(rune('a'+i)), channel, state); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var used *InUseError
-	if err := f.lib.Delete(ctx, p.ID); !errors.As(err, &used) || strings.Join(used.Recordings, " ") != "a b" {
+	if err := f.lib.Delete(ctx, p.ID); !errors.As(err, &used) || strings.Join(used.Recordings, " ") != "a b c" {
 		t.Errorf("%v", err)
 	}
-	if _, err := f.lib.db.Exec(`DELETE FROM recordings WHERE id IN ('a', 'b')`); err != nil {
+	if _, err := f.lib.db.Exec(`DELETE FROM recordings WHERE id IN ('a', 'b', 'c')`); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.lib.Delete(ctx, p.ID); err != nil {

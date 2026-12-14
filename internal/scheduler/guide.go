@@ -19,7 +19,7 @@ const (
 // follow moves a recording with its programme, if the guide has it at
 // another time now (spec §6.5).
 func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
-	if !r.FollowGuide || !r.occupies(now) {
+	if !r.FollowGuide || !r.claims() {
 		return nil
 	}
 	first := r.Programme.Start
@@ -30,7 +30,7 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 		s.Log.Error("the guide can't be followed", "recording", r.ID, "err", err)
 		return nil
 	}
-	running := r.Status == StatusRecording || r.Origin == Now
+	running := r.State == StateRecording || r.Origin == Now
 	best, ambiguous := nearest(found, r, running)
 	if ambiguous {
 		// Once is enough, until it's clear again.
@@ -93,7 +93,7 @@ func nearest(found []library.Programme, r *Recording, running bool) (best *libra
 // freshenGuide has the guide loaded more often around a recording that
 // follows it.
 func (s *Scheduler) freshenGuide(ctx context.Context, r *Recording, now time.Time) {
-	if !r.FollowGuide || !r.occupies(now) || now.Before(r.EffectiveStart.Add(-guideLead)) {
+	if !r.FollowGuide || !r.claims() || now.Before(r.EffectiveStart.Add(-guideLead)) {
 		return
 	}
 	if err := s.Library.FreshenGuide(ctx, r.playlist); err != nil && ctx.Err() == nil {

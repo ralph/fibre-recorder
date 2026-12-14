@@ -67,22 +67,36 @@ type loop struct {
 	retry    <-chan time.Time
 	failures int
 
-	dated   bool // the stream has a clock we believe
-	judged  bool // we know whether it has
-	reached bool // and it has passed the end
+	dated  bool // the stream has a clock we believe
+	judged bool // we know whether it has
 
-	ended struct { // how it ended, once that's decided
-		yes, stopped bool
-		at           time.Time // the end it had then
-	}
+	why   why       // it ended
+	endAt time.Time // the end it had then
 
 	started  bool
 	told     map[string]bool // events that are sent once
 	lastErr  error           // the last thing that went wrong,
 	reason   Reason          // and what that means for a recording without media
-	fatal    bool            // trying again won't help
-	diskFull bool
 	diskNext time.Time
+}
+
+// why is the reason a capture ends for good. The first one counts.
+type why int
+
+const (
+	goesOn   why = iota
+	timeOver     // by our clock, or by the stream's
+	stopped      // by the user
+	diskFull
+	hopeless // trying again won't help
+)
+
+// end ends the capture for good. Whatever SetEnd and Stop say from now on
+// comes too late; at is the end that was known.
+func (l *loop) end(w why, at time.Time) {
+	if l.why == goesOn {
+		l.why, l.endAt = w, at
+	}
 }
 
 // capture runs a job to its end.
@@ -107,7 +121,7 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 			break
 		}
 		if l.complete() && (job.Source != nil || r.Clock.Now().Sub(began) >= repairWait) {
-			return Result{Outcome: Failed, Reasons: []Reason{Internal}, End: l.ended.at, Err: err}
+			return Result{Outcome: Failed, Reasons: []Reason{Internal}, End: l.endAt, Err: err}
 		}
 		// The disk may be back in time.
 		r.Log.Error("the recording's folder can't be used yet", "dir", job.Dir, "err", err)
@@ -173,21 +187,23 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 // over reports whether capture ends now.
 func (l *loop) over() bool { return l.ctx.Err() != nil || l.complete() }
 
-// complete reports whether there's nothing left to capture. Once that's so it
-// stays so, whatever SetEnd and Stop say then.
+// complete reports whether there's nothing left to capture.
 func (l *loop) complete() bool {
-	if l.ended.yes {
+	if l.why != goesOn {
 		return true
 	}
-	end, stopped := l.c.target()
+	end, stop := l.c.target()
 	last := end
 	if l.dated {
 		last = end.Add(maxLag)
 	}
-	if stopped || l.fatal || l.diskFull || l.reached || !l.Clock.Now().Before(last) {
-		l.ended.yes, l.ended.stopped, l.ended.at = true, stopped, end
+	switch {
+	case stop:
+		l.end(stopped, end)
+	case !l.Clock.Now().Before(last):
+		l.end(timeOver, end)
 	}
-	return l.ended.yes
+	return l.why != goesOn
 }
 
 // A feed reads one connection of the source.
@@ -270,9 +286,11 @@ func (l *loop) broken(reason Reason, err error) {
 	}
 	// If media came but can't be recorded, that says more than the error.
 	l.endStream()
+	l.c.setPhase(Interrupted)
 	if errors.Is(err, source.ErrUnsupported) {
 		l.note(reason, err)
-		l.fatal = true
+		end, _ := l.c.target()
+		l.end(hopeless, end)
 		return
 	}
 	wait := min(firstWait<<min(l.failures, 10), maxWait)
@@ -298,7 +316,9 @@ func (l *loop) chunk(c read) error {
 			}
 		}
 		if end, _ := l.c.target(); l.dated && !c.Time.Before(end) {
-			l.reached = l.reached || c.Track == source.Main
+			if c.Track == source.Main {
+				l.end(timeOver, end)
+			}
 			return nil
 		}
 	}
@@ -417,6 +437,7 @@ func (l *loop) launch() error {
 	if err != nil {
 		return err
 	}
+	l.c.setPhase(Capturing)
 	l.Log.Info("recording", "dir", l.job.Dir, "run", r.Number, "tracks", len(r.tracks))
 	if !l.started {
 		l.started = true
@@ -585,7 +606,8 @@ func (l *loop) checkDisk() {
 	}
 	if free < l.Reserve {
 		l.Log.Error("the disk is full, the recording stops", "dir", l.job.Dir, "free", free, "reserve", l.Reserve)
-		l.diskFull = true
+		end, _ := l.c.target()
+		l.end(diskFull, end)
 	}
 }
 
@@ -605,7 +627,7 @@ func (l *loop) finish() Result {
 		l.update()
 	}
 	l.publish(!interrupted)
-	res := Result{Status: l.c.Status(), Interrupted: interrupted, End: l.ended.at, Err: l.lastErr}
+	res := Result{Status: l.c.Status(), Interrupted: interrupted, End: l.endAt, Err: l.lastErr}
 	if !interrupted {
 		l.judge(&res)
 	}
@@ -614,13 +636,14 @@ func (l *loop) finish() Result {
 
 // judge decides what became of the recording, from the media there is.
 func (l *loop) judge(res *Result) {
-	end, stopped := l.ended.at, l.ended.stopped
+	end := l.endAt
 	if len(l.runs) == 0 {
 		res.Outcome = Failed
 		reason := cmp.Or(l.reason, SourceUnavailable)
-		if l.diskFull {
+		switch l.why {
+		case diskFull:
 			reason = DiskFull
-		} else if stopped {
+		case stopped:
 			reason = StoppedByUser
 		}
 		res.Reasons = []Reason{reason}
@@ -640,14 +663,14 @@ func (l *loop) judge(res *Result) {
 			gaps += max(0, to.Sub(from))
 		}
 	}
-	if !stopped && !l.diskFull {
+	if l.why != stopped && l.why != diskFull {
 		gaps += max(0, end.Sub(l.runs[len(l.runs)-1].end()))
 	}
 	res.Missing = late + gaps
-	if stopped {
+	switch l.why {
+	case stopped:
 		res.Reasons = append(res.Reasons, StoppedByUser)
-	}
-	if l.diskFull {
+	case diskFull:
 		res.Reasons = append(res.Reasons, DiskFull)
 	}
 	if res.Missing > l.Tolerance {

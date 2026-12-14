@@ -3,6 +3,7 @@ package scheduler
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,6 +71,7 @@ type fakeCapture struct {
 	dead    bool
 	deaf    bool // SetEnd comes too late
 	began   time.Time
+	ended   time.Time
 	done    chan struct{}
 	res     recorder.Result
 }
@@ -86,14 +88,15 @@ func (c *fakeCapture) Done() <-chan struct{}   { return c.done }
 func (c *fakeCapture) Result() recorder.Result { return c.res }
 func (c *fakeCapture) Status() recorder.Status {
 	if c.dead {
-		return recorder.Status{}
+		return recorder.Status{Phase: recorder.Interrupted}
 	}
 	d := time.Since(c.began)
-	return recorder.Status{Duration: d, Bytes: int64(d.Seconds()) * 1000, ApplePlayable: true, Tracks: []recorder.Track{{Format: recorder.Format{Type: "video", Codec: "h264", Width: 1280}}}}
+	return recorder.Status{Phase: recorder.Capturing, Duration: d, Bytes: int64(d.Seconds()) * 1000, ApplePlayable: true, Tracks: []recorder.Track{{Format: recorder.Format{Type: "video", Codec: "h264", Width: 1280}}}}
 }
 
 func (c *fakeCapture) run(ctx context.Context, lag time.Duration) {
 	defer close(c.done)
+	defer func() { c.ended = time.Now() }()
 	past := !time.Now().Before(c.job.End)
 	runs, _ := recorder.LoadRuns(c.job.Dir)
 	before := len(runs) > 0
@@ -207,6 +210,8 @@ type bench struct {
 	channels map[string]string // name → id
 
 	mu       sync.Mutex
+	commits  int // left until the power goes, if it's set
+	dark     bool
 	captures []*fakeCapture
 	lag      time.Duration
 	dead     bool
@@ -265,6 +270,19 @@ func (b *bench) start() {
 	b.s = New(Options{DB: b.st.DB(), Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
 		Config: func() *config.Config { return &b.cfg }, Library: b.lib, Fetch: b.net, Free: fsutil.Free, Finalize: b.fin, Viewers: b.viewers})
 	b.s.statusEvery = time.Minute // each one is a real transaction
+	b.s.commit = func(tx *sql.Tx) error {
+		b.mu.Lock()
+		if b.commits > 0 && changes(b.s.DB, tx) {
+			b.commits--
+			b.dark = b.commits == 0
+		}
+		dark := b.dark
+		b.mu.Unlock()
+		if dark {
+			return errPowerCut
+		}
+		return tx.Commit()
+	}
 	b.s.capture = func(ctx context.Context, j recorder.Job) capture {
 		c := &fakeCapture{job: j, end: j.End, dead: b.dead, began: time.Now(), done: make(chan struct{})}
 		b.mu.Lock()
@@ -278,6 +296,42 @@ func (b *bench) start() {
 	go func() { defer close(done); b.s.Run(ctx) }()
 	b.stop = func() { cancel(); <-done }
 	synctest.Wait()
+}
+
+// changes reports whether a transaction has written more than how far a
+// recording is.
+func changes(db *sql.DB, tx *sql.Tx) bool {
+	const what = `SELECT (SELECT count(*) FROM recording_events) || (SELECT coalesce(group_concat(state || effective_end || dir || parts || coalesce(stopped_at, '')), '') FROM recordings)`
+	var before, after string
+	if err := errors.Join(db.QueryRow(what).Scan(&before), tx.QueryRow(what).Scan(&after)); err != nil {
+		panic(err)
+	}
+	return before != after
+}
+
+var errPowerCut = errors.New("the power is gone")
+
+// crash starts the scheduler again after a power cut: nothing has reached the
+// database since it began.
+func (b *bench) crash() {
+	b.Helper()
+	b.setDark(true)
+	b.stop()
+	b.setDark(false)
+	b.viewers = playback.New(func() string { return b.cfg.Paths.Recordings }, clock.Real{})
+	b.start()
+}
+
+func (b *bench) setDark(dark bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.dark, b.commits = dark, 0
+}
+
+func (b *bench) isDark() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.dark
 }
 
 // runLibrary has the library refresh what is due, until stop is called.
@@ -373,7 +427,7 @@ func (b *bench) expect(r *Recording, status, events string) *Recording {
 	time.Sleep(20 * time.Millisecond) // SQLite may be waiting for its lock
 	synctest.Wait()
 	got, kinds := b.get(r)
-	s := string(got.Status)
+	s := string(got.Status())
 	for _, r := range got.Reasons {
 		s += " " + string(r)
 	}
@@ -422,4 +476,16 @@ func (b *bench) started() []*fakeCapture {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.captures)
+}
+
+var errLeft = errors.New("it's still there")
+
+// delete deletes a recording, and returns errLeft if it's tried again later.
+func (b *bench) delete(id string) error {
+	b.Helper()
+	left, err := b.s.Delete(b.Context(), id)
+	if left != nil {
+		return errLeft
+	}
+	return err
 }

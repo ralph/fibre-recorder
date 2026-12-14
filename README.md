@@ -30,6 +30,8 @@ go run ./cmd/fibre-recorder serve --config .dev/config/fibre-recorder.toml --set
 
 The first start writes `.dev/config/fibre-recorder.toml` with every setting and its default. `.dev/` is git-ignored.
 
+Before a larger change to the scheduler, `FIBRE_EXPLORE=4 go test ./internal/scheduler -run TestExplore` goes through all sequences of four things that can happen to a recording. That takes some minutes; CI takes three.
+
 To try the image: `docker build -t fibre-recorder:test .`, then `packaging/docker/test.sh fibre-recorder:test`.
 
 [Design](docs/specs/2026-12-13-fibre-recorder-design.md) · [Decisions](docs/decisions.md) · [Roadmap](docs/plans/2026-12-13-roadmap.md) · [Releasing](docs/releasing.md) · [API](api/openapi.yaml)

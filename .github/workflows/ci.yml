@@ -32,6 +32,10 @@ jobs:
       - name: ffmpeg for the synthetic test streams
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ffmpeg
       - run: go test -race ./...
+      - name: Everything that can happen to a recording, three steps deep
+        run: go test ./internal/scheduler -run TestExplore
+        env:
+          FIBRE_EXPLORE: "3"
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: OpenAPI lint
         run: npx --yes @redocly/cli@2.91.0 lint api/openapi.yaml

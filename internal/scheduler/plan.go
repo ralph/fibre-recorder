@@ -10,11 +10,6 @@ import (
 // a connection needs to be free before that.
 const preflight = 30 * time.Second
 
-// occupies reports whether a recording has a claim to its time.
-func (r *Recording) occupies(now time.Time) bool {
-	return r.Status == StatusScheduled || r.Status == StatusRecording && r.StoppedAt.IsZero() && now.Before(r.EffectiveEnd)
-}
-
 // wants is the window with all of the padding.
 func (r *Recording) wants() (from, to time.Time) {
 	from = r.Start.Add(-r.PaddingBefore)
@@ -26,7 +21,7 @@ func (r *Recording) wants() (from, to time.Time) {
 
 // connects is when a recording opens its stream.
 func (r *Recording) connects() time.Time {
-	if r.Status == StatusRecording || r.Origin == Now {
+	if r.State == StateRecording || r.Origin == Now {
 		return r.EffectiveStart
 	}
 	return r.EffectiveStart.Add(-preflight)
@@ -42,10 +37,10 @@ func (r *Recording) connects() time.Time {
 // place, and the others go on as if it weren't there.
 func plan(recs []*Recording, limit int, now time.Time) (blocked map[string][]*Recording) {
 	blocked = map[string][]*Recording{}
-	order := slices.DeleteFunc(slices.Clone(recs), func(r *Recording) bool { return !r.occupies(now) })
+	order := slices.DeleteFunc(slices.Clone(recs), func(r *Recording) bool { return !r.claims() })
 	slices.SortFunc(order, func(a, b *Recording) int {
 		// What runs, runs.
-		if a, b := a.Status == StatusRecording, b.Status == StatusRecording; a != b {
+		if a, b := a.State == StateRecording, b.State == StateRecording; a != b {
 			if a {
 				return -1
 			}
@@ -59,7 +54,7 @@ next:
 		from, to := r.wants()
 		r.rival = ""
 		r.EffectiveEnd = to
-		if r.Status == StatusRecording {
+		if r.State == StateRecording {
 			placed = append(placed, r)
 			continue
 		}

@@ -562,8 +562,9 @@ paths:
       summary: Change a recording
       description: |
         Anything while it's scheduled; new times end following the guide.
-        While it's recording, only `end_at`, and only to later. After that
-        it's a 409 (`invalid_state`).
+        While it's `recording`, only `end_at`, and only to later. After that
+        it's a 409 (`invalid_state`). `actions` says what is possible: `edit`
+        or `extend`.
       parameters:
         - $ref: "#/components/parameters/ID"
       requestBody:
@@ -595,11 +596,21 @@ paths:
       tags: [recordings]
       operationId: deleteRecording
       summary: Delete a recording and its files
-      description: "Not while it's `recording` or `finalizing` (409, `invalid_state`)."
+      description: |
+        Possible in every status but `recording` (409, `invalid_state`): stop
+        it first. Asking again is fine.
       parameters:
         - $ref: "#/components/parameters/ID"
       responses:
         "204": { description: Deleted. }
+        "202":
+          description: |
+            Its files can't be deleted for now, for example because a disk is
+            away. The server goes on trying; until then the recording is
+            `deleting`, and can't be played.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recording" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -613,8 +624,9 @@ paths:
       summary: Call off a recording, or stop it
       description: |
         A scheduled one becomes `cancelled`. A running one gets `stopped_at`
-        and ends within some seconds; what is there stays as a `partial`
-        recording. Calling it again changes nothing.
+        and is `finalizing` at once; what is there stays as a `partial`
+        recording. One that is ending already isn't changed, nor is it by
+        calling this again.
       parameters:
         - $ref: "#/components/parameters/ID"
       responses:
@@ -840,8 +852,15 @@ components:
 
     Refresh:
       type: object
-      required: [next_at, failures]
+      required: [state, next_at, failures]
       properties:
+        state:
+          type: string
+          description: |
+            `pending`: it's due, or going on right now; with `refreshed_at`,
+            there is something from before. `failed`: see `error`; it's tried
+            again at `next_at`. `none`: there's no guide.
+          enum: [pending, ok, failed, none]
         refreshed_at: { type: string, format: date-time, description: The last success. }
         next_at: { type: string, format: date-time }
         error: { type: string, description: "The last failure, redacted; absent after a success." }
@@ -901,14 +920,17 @@ components:
     RecordingStatus:
       type: string
       description: |
-        `completed`: all of it. `partial`: there are media, but `reasons` says
-        what's wrong. `failed`: there's nothing to play.
-      enum: [scheduled, recording, finalizing, completed, partial, failed, cancelled]
+        `recording`: its time is on (`phase` says how it goes). `finalizing`:
+        its time is over, or it was stopped, and what is there is being put
+        together. `completed`: all of it. `partial`: there are media, but
+        `reasons` says what's wrong. `failed`: there's nothing to play.
+        `deleting`: its files can't be deleted yet.
+      enum: [scheduled, recording, finalizing, completed, partial, failed, cancelled, deleting]
 
     Recording:
       type: object
       required: [id, origin, title, channel_name, follow_guide, start_at, end_at, padding_before_seconds, padding_after_seconds,
-        effective_start, effective_end, status, playback_available, apple_playable, duration_seconds, bytes, created_at, updated_at]
+        effective_start, effective_end, status, actions, playback_available, apple_playable, duration_seconds, bytes, created_at, updated_at]
       properties:
         id: { type: string }
         origin: { type: string, enum: [programme, manual, now] }
@@ -936,6 +958,24 @@ components:
         effective_start: { type: string, format: date-time, description: "With padding, less what neighbours need." }
         effective_end: { type: string, format: date-time }
         status: { $ref: "#/components/schemas/RecordingStatus" }
+        phase:
+          type: string
+          description: |
+            More about the status. While `scheduled`: `waiting`, if it's time
+            to start, but other recordings are in the way. While `recording`:
+            `connecting` for the first time, `capturing`, or `interrupted`: the
+            stream broke or doesn't work, and is tried again. Otherwise
+            absent. More may be added.
+          examples: [waiting, connecting, capturing, interrupted]
+        actions:
+          type: array
+          description: |
+            What can be done with it now. `edit`: PATCH, anything. `extend`:
+            PATCH, a later `end_at`. `cancel`: call it off, or stop it.
+            `delete`. `play`. More may be added.
+          items:
+            type: string
+            examples: [edit, extend, cancel, delete, play]
         reasons:
           type: array
           items:
@@ -947,6 +987,16 @@ components:
         duration_seconds: { type: number, description: Of the media so far. }
         bytes: { type: integer }
         tracks: { type: array, items: { $ref: "#/components/schemas/Track" } }
+        video_file:
+          type: object
+          description: |
+            The MP4 file, or files (`parts`), that are made after the
+            recording. Absent as long as there are none to expect. It can be
+            played without them.
+          required: [state]
+          properties:
+            state: { type: string, enum: [making, waiting, ready] }
+            reason: { type: string, enum: [no_space, error], description: "Why it's `waiting`; it's tried again." }
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }

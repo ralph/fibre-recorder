@@ -27,11 +27,12 @@ type playlistResp struct {
 	GuideURLSource string `json:"guide_url_source"`
 	Channels       int    `json:"channels"`
 	Refresh        struct {
-		Playlist struct {
+		Playlist, Guide struct {
+			State       string `json:"state"`
 			RefreshedAt string `json:"refreshed_at"`
 			NextAt      string `json:"next_at"`
 			Error       string `json:"error"`
-		} `json:"playlist"`
+		}
 	} `json:"refresh"`
 }
 
@@ -112,6 +113,36 @@ func TestPlaylistLifecycle(t *testing.T) {
 	}
 	wantProblem(t, f.do("GET", "/api/v1/playlists/"+p.ID, f.admin, ""), http.StatusNotFound, "not_found")
 	wantProblem(t, f.do("GET", "/api/v1/channels/"+one, f.admin, ""), http.StatusNotFound, "not_found")
+}
+
+// A client can tell what it has to wait for.
+func TestRefreshState(t *testing.T) {
+	f := newFixture(t, nil)
+	f.net[testPlaylistURL] = "#EXTM3U\n#EXTINF:-1,One\nhttp://iptv.example.invalid/1.ts\n"
+	p := decode[playlistResp](t, f.do("POST", "/api/v1/playlists", f.admin, `{"name":"Home","url":"`+testPlaylistURL+`"}`).Body.String())
+	expect := func(playlist, guide string) {
+		t.Helper()
+		rec := f.do("GET", "/api/v1/playlists/"+p.ID, f.admin, "")
+		if r := decode[playlistResp](t, rec.Body.String()).Refresh; r.Playlist.State != playlist || r.Guide.State != guide {
+			t.Errorf("%s, want %s and %s", rec.Body, playlist, guide)
+		}
+	}
+	expect("pending", "pending")
+	refresh := func() {
+		f.lib.RefreshPlaylist(t.Context(), p.ID)
+		f.lib.RefreshGuide(t.Context(), p.ID)
+	}
+	refresh()
+	expect("ok", "none")
+	f.do("PATCH", "/api/v1/playlists/"+p.ID, f.admin, `{"guide_url":"`+testGuideURL+`"}`)
+	expect("ok", "pending")
+	refresh()
+	expect("ok", "failed")
+	delete(f.net, testPlaylistURL)
+	refresh()
+	expect("failed", "failed")
+	f.do("POST", "/api/v1/playlists/"+p.ID+"/refresh", f.admin, "")
+	expect("pending", "pending")
 }
 
 func TestPlaylistErrors(t *testing.T) {

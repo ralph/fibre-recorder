@@ -29,15 +29,28 @@ type job struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	capture capture // nil if it was over before; Scheduler.mu guards it
+	erasing bool    // it deletes the recording
+	err     error   // why it couldn't; valid once done is closed
 }
 
-// begin starts to work on a recording: the capture if its time isn't over,
-// else whatever there's left to do after a restart.
+func (j *job) over() bool { return closed(j.done) }
+
+func closed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// begin starts to work on a recording: the capture if its time is on, else
+// whatever there's left to do after a restart.
 func (s *Scheduler) begin(ctx context.Context, r *Recording) *job {
 	ctx, cancel := context.WithCancel(ctx)
 	j := &job{cancel: cancel, done: make(chan struct{})}
 	rec := *r
-	over := !r.occupies(s.Clock.Now())
+	over := r.State != StateRecording
 	var events chan recorder.Event
 	if !over {
 		j.capture, events = s.start(ctx, &rec, r.EffectiveEnd, s.open(&rec))
@@ -47,11 +60,11 @@ func (s *Scheduler) begin(ctx context.Context, r *Recording) *job {
 		defer cancel()
 		defer s.poke() // there's room for others
 		if over {
-			if !s.resume(ctx, &rec) {
+			if !s.resume(ctx, cancel, &rec) {
 				return
 			}
 		} else {
-			done, again := s.watch(ctx, &rec, j.capture, events)
+			done, again := s.watch(ctx, cancel, &rec, j.capture, events)
 			for again { // its end was moved at the last moment
 				var c capture
 				c, events = s.start(ctx, &rec, rec.EffectiveEnd, s.open(&rec))
@@ -59,7 +72,7 @@ func (s *Scheduler) begin(ctx context.Context, r *Recording) *job {
 				j.capture = c
 				s.mu.Unlock()
 				s.poke() // the end may have moved once more
-				done, again = s.watch(ctx, &rec, c, events)
+				done, again = s.watch(ctx, cancel, &rec, c, events)
 			}
 			if !done {
 				return
@@ -103,8 +116,9 @@ func (s *Scheduler) start(ctx context.Context, r *Recording, end time.Time, src 
 
 // watch stores what a capture does, until it ends. done means that its files
 // can be made, again that it has to go on: it ended before it heard of a
-// later end. If it's neither, there's nothing more to do for now.
-func (s *Scheduler) watch(ctx context.Context, r *Recording, c capture, events chan recorder.Event) (done, again bool) {
+// later end. If it's neither, there's nothing more to do for now. Either way
+// the capture is over: it doesn't write any more, nor has it a connection.
+func (s *Scheduler) watch(ctx context.Context, cancel context.CancelFunc, r *Recording, c capture, events chan recorder.Event) (done, again bool) {
 	timer := s.Clock.After(s.statusEvery)
 	for {
 		var batch []recorder.Event
@@ -137,17 +151,21 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c capture, events c
 			if !over || res.Interrupted {
 				return nil
 			}
-			if r.StoppedAt.IsZero() && r.EffectiveEnd.After(res.End) && now.Before(r.EffectiveEnd) {
+			if r.State == StateRecording && r.EffectiveEnd.After(res.End) && now.Before(r.EffectiveEnd) {
 				again = true
 				return nil
 			}
 			return s.captured(ctx, tx, r, res, now)
 		})
+		if !ok {
+			cancel()
+			<-c.Done()
+		}
 		if over || !ok {
-			if ok && !again && r.Status != StatusFinalizing && !res.Interrupted {
+			if ok && r.State == StateDone {
 				s.removeEmpty(r)
 			}
-			return ok && r.Status == StatusFinalizing, ok && again
+			return ok && r.State == StateJoining, ok && again
 		}
 	}
 }
@@ -166,7 +184,10 @@ func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res 
 	stopped := !r.StoppedAt.IsZero()
 	if res.Outcome == recorder.Failed {
 		if stopped {
-			r.Status, r.Open, r.FinishedAt = StatusCancelled, false, now
+			r.Outcome, r.FinishedAt = Cancelled, now
+			if err := r.advance(stepCancel); err != nil {
+				return err
+			}
 			return addEvent(ctx, tx, r.ID, now, EventCancelled, nil)
 		}
 		detail := map[string]any{}
@@ -176,7 +197,7 @@ func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res 
 		return s.fail(ctx, tx, r, now, res.Reasons[0], detail)
 	}
 	reasons := slices.Clone(res.Reasons)
-	if i := slices.Index(reasons, recorder.LateStart); i >= 0 && r.Waiting {
+	if i := slices.Index(reasons, recorder.LateStart); i >= 0 && r.Waited {
 		reasons[i] = Conflict
 	}
 	if stopped && !slices.Contains(reasons, recorder.StoppedByUser) {
@@ -190,8 +211,7 @@ func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res 
 			r.Outcome = recorder.Partial
 		}
 	}
-	r.Status = StatusFinalizing
-	return nil
+	return r.advance(stepCapture)
 }
 
 // removeEmpty deletes the folder of a recording without media.
@@ -206,8 +226,8 @@ func (s *Scheduler) removeEmpty(r *Recording) {
 
 // resume goes on with a recording whose capture was over before the server
 // started. What a power cut has done to the runs is repaired first.
-func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
-	if len(r.Parts) > 0 {
+func (s *Scheduler) resume(ctx context.Context, cancel context.CancelFunc, r *Recording) bool {
+	if r.State == StateTidying {
 		return true
 	}
 	if info, ok, _ := finalize.Load(s.folder(r)); ok {
@@ -216,8 +236,8 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 		}
 		// The database is an older copy: the files know more.
 		return s.update(ctx, r, func(context.Context, *sql.Tx, time.Time) error {
-			r.Status, r.Outcome, r.Reasons = StatusFinalizing, info.Outcome, info.Reasons
-			return nil
+			r.Outcome, r.Reasons = info.Outcome, info.Reasons
+			return r.advance(stepCapture)
 		})
 	}
 	if r.PlaybackAvailable() { // there was media, so there has to be a folder
@@ -243,8 +263,8 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 		end = earlier(end, r.StoppedAt)
 	}
 	c, events := s.start(ctx, r, end, nil)
-	if r.Status == StatusRecording {
-		done, _ := s.watch(ctx, r, c, events) // its time is over
+	if r.State == StateEnding {
+		done, _ := s.watch(ctx, cancel, r, c, events)
 		return done
 	}
 	<-c.Done()
@@ -258,8 +278,8 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 	}
 	return s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
 		r.progress(res.Status)
-		if r.Status != StatusFinalizing {
-			return nil // it has its status; only the files are missing
+		if r.State == StatePending {
+			return nil // it has its outcome; only the files are missing
 		}
 		return s.captured(ctx, tx, r, res, now)
 	})
@@ -275,7 +295,7 @@ func (s *Scheduler) lost(ctx context.Context, r *Recording, why string) {
 // finish makes the recording's files and cleans up.
 func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 	dir := s.folder(r)
-	if len(r.Parts) == 0 {
+	if r.State != StateTidying {
 		info, err := s.Finalize.Run(ctx, finalize.Job{Dir: dir, Info: r.info(), Pending: func(err error) {
 			reason := "error"
 			if errors.Is(err, finalize.ErrNoSpace) {
@@ -283,9 +303,10 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 			}
 			// It can be played as it is.
 			s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
-				if err := r.settle(ctx, tx, now); err != nil {
+				if err := r.settle(ctx, tx, now, stepDefer); err != nil {
 					return err
 				}
+				r.PendingReason = reason
 				return addEvent(ctx, tx, r.ID, now, EventMP4Pending, map[string]any{"reason": reason})
 			})
 		}})
@@ -297,8 +318,8 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 			return // interrupted
 		}
 		if !s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
-			r.Parts, r.Duration, r.Bytes = info.Parts, info.Duration(), info.Bytes()
-			return r.settle(ctx, tx, now)
+			r.Parts, r.Duration, r.Bytes, r.PendingReason = info.Parts, info.Duration(), info.Bytes(), ""
+			return r.settle(ctx, tx, now, stepJoin)
 		}) {
 			return
 		}
@@ -328,20 +349,68 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 	if failed {
 		return
 	}
-	s.update(ctx, r, func(context.Context, *sql.Tx, time.Time) error { r.Open = false; return nil })
+	s.update(ctx, r, func(context.Context, *sql.Tx, time.Time) error { return r.advance(stepTidy) })
 }
 
-// settle gives a recording its final status.
-func (r *Recording) settle(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	if r.Status != StatusFinalizing {
-		return nil
+// settle takes a step out of StateJoining: from now on, the recording shows
+// its outcome.
+func (r *Recording) settle(ctx context.Context, tx *sql.Tx, now time.Time, next step) error {
+	first := r.State == StateJoining
+	if err := r.advance(next); err != nil || !first {
+		return err
 	}
-	r.Status, r.FinishedAt = Status(r.Outcome), now
+	r.FinishedAt = now
 	var detail map[string]any
 	if len(r.Reasons) > 0 {
 		detail = map[string]any{"reasons": r.Reasons}
 	}
 	return addEvent(ctx, tx, r.ID, now, EventFinished, detail)
+}
+
+// erase has a recording's files deleted, and then the recording. The job
+// takes over from the one there is, and tries once; pass starts the next one.
+// s.mu is held.
+func (s *Scheduler) erase(r *Recording) *job {
+	before := s.jobs[r.ID]
+	if before != nil && before.erasing && !before.over() {
+		return before
+	}
+	j := &job{done: make(chan struct{}), erasing: true}
+	if before != nil {
+		j.capture = before.capture // it still has its connection
+		if !before.erasing {
+			before.cancel()
+		}
+	}
+	s.jobs[r.ID] = j
+	rec := *r
+	go func() {
+		defer close(j.done)
+		if before != nil {
+			<-before.done
+		}
+		if j.err = s.remove(&rec); j.err != nil {
+			s.Log.Error("a recording can't be deleted yet", "recording", rec.ID, "err", j.err)
+			return
+		}
+		s.Log.Info("a recording is deleted", "recording", rec.ID)
+		s.poke()
+	}()
+	return j
+}
+
+func (s *Scheduler) remove(r *Recording) error {
+	s.Viewers.End(r.ID) // an open file can keep a network folder from being deleted
+	if r.Dir != "" {
+		if err := s.removeFolder(r); err != nil {
+			return err
+		}
+	}
+	ctx := context.Background() // the files are gone
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM recordings WHERE id = ? AND state = ?`, r.ID, string(StateDeleting))
+		return err
+	})
 }
 
 // info describes the recording for its folder.
@@ -356,18 +425,20 @@ func (r *Recording) info() finalize.Info {
 
 // update changes a recording in the database and in r. f gets it as it is
 // now. If the database can't be written, it's tried again: what a capture
-// came to mustn't get lost. It returns false if the recording is gone, or
-// if ctx ended first; the first try is made even then.
+// came to mustn't get lost. It returns false if the recording is gone or is
+// being deleted, or if ctx ended first; the first try is made even then.
 func (s *Scheduler) update(ctx context.Context, r *Recording, f func(ctx context.Context, tx *sql.Tx, now time.Time) error) bool {
 	write := context.WithoutCancel(ctx)
 	for {
 		now := s.now()
 		err := s.tx(write, func(tx *sql.Tx) error {
-			fresh, err := load(write, tx, r.ID)
+			fresh, err := load(write, tx, now, r.ID)
 			if err != nil {
 				return err
 			}
-			*r = *fresh
+			if *r = *fresh; r.State == StateDeleting {
+				return ErrNotFound
+			}
 			if err := f(write, tx, now); err != nil {
 				return err
 			}
@@ -380,6 +451,9 @@ func (s *Scheduler) update(ctx context.Context, r *Recording, f func(ctx context
 			return false
 		}
 		s.Log.Error("a recording can't be stored", "recording", r.ID, "err", err)
+		if errors.Is(err, ErrState) {
+			return false // trying again won't help
+		}
 		select {
 		case <-ctx.Done():
 			return false

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fibre-recorder/internal/playback"
+	"fibre-recorder/internal/scheduler"
 )
 
 // mediaPath is where the playback sessions are, followed by the token.
@@ -22,7 +23,11 @@ func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
 		s.recordingError(w, r, err)
 		return
 	}
-	// What is there is on the disk, whatever the status.
+	if rec.State == scheduler.StateDeleting {
+		problem(w, http.StatusConflict, codeInvalidState, "the recording is being deleted")
+		return
+	}
+	// What is there is on the disk, whatever the state.
 	session, err := s.Playback.Create(playback.Recording{ID: rec.ID, Dir: rec.Dir}, caller(r).DeviceID)
 	switch {
 	case errors.Is(err, playback.ErrNoMedia):

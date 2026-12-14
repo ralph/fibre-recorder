@@ -279,3 +279,59 @@ func TestIsUnique(t *testing.T) {
 		t.Errorf("dup %v, null %v", dup, null)
 	}
 }
+
+// A recording is the same after the states were put into one column.
+func TestRecordingStates(t *testing.T) {
+	dir := t.TempDir()
+	path, backups := filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups")
+	before := fstest.MapFS{}
+	for _, name := range []string{"001_init.sql", "002_auth.sql", "003_library.sql", "004_recordings.sql"} {
+		b, err := fs.ReadFile(migrationsFS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = &fstest.MapFile{Data: b}
+	}
+	s, err := open(t.Context(), path, backups, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][]string{ // the state it should get, and what it has
+		{"scheduled", "scheduled", "0", "", "[]", "1"},
+		{"waiting", "scheduled", "1", "", "[]", "1"},
+		{"recording", "recording", "1", "", "[]", "1"},
+		{"ending", "recording", "0", "2026-12-13T20:00:00.000Z", "[]", "1"},
+		{"joining", "finalizing", "0", "2026-12-13T20:00:00.000Z", "[]", "1"},
+		{"pending partial", "partial", "0", "", "[]", "1"},
+		{"tidying completed", "completed", "0", "", "[{}]", "1"},
+		{"done completed", "completed", "0", "", "[{}]", "0"},
+		{"done failed", "failed", "0", "", "[]", "0"},
+		{"done cancelled", "cancelled", "0", "", "[]", "0"},
+	} {
+		if _, err := s.DB().Exec(`INSERT INTO recordings (id, status, waiting, stopped_at, parts, open, origin, title, channel_name, follow_guide, start_at, end_at,
+			padding_before, padding_after, asked_at, effective_start, effective_end, created_at, updated_at)
+			VALUES (?, ?, ?, nullif(?, ''), ?, ?, 'now', '', '', 0, '', '', 0, 0, '', '', '', '', '')`, c[0], c[1], c[2], c[3], c[4], c[5]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(t.Context(), path, backups); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, err := s.DB().Query(`SELECT id, rtrim(state || ' ' || outcome) FROM recordings`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for ; rows.Next(); n++ {
+		var want, got string
+		if err := rows.Scan(&want, &got); err != nil || got != want {
+			t.Errorf("%q, want %q; %v", got, want, err)
+		}
+	}
+	if n != 10 {
+		t.Errorf("%d recordings", n)
+	}
+}
