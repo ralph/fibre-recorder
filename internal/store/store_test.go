@@ -280,7 +280,6 @@ func TestIsUnique(t *testing.T) {
 	}
 }
 
-// A recording is the same after the states were put into one column.
 // migrationsTo are the migrations as they were at a version.
 func migrationsTo(t *testing.T, version int) fs.FS {
 	out := fstest.MapFS{}
@@ -295,6 +294,7 @@ func migrationsTo(t *testing.T, version int) fs.FS {
 	return out
 }
 
+// A recording is the same after the states were put into one column.
 func TestRecordingStates(t *testing.T) {
 	dir := t.TempDir()
 	path, backups := filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups")

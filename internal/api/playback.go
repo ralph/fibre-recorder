@@ -18,7 +18,7 @@ import (
 const mediaPath = "/media/s/"
 
 func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
-	rec, _, err := s.Recordings.Get(r.Context(), caller(r).Person.ID, r.PathValue("id"))
+	rec, _, err := s.Recordings.Get(r.Context(), by(r), r.PathValue("id"))
 	if err != nil {
 		s.recordingError(w, r, err)
 		return
@@ -113,7 +113,7 @@ func acceptsGzip(r *http.Request) bool {
 }
 
 func (s *server) thumbnail(w http.ResponseWriter, r *http.Request) {
-	rec, _, err := s.Recordings.Get(r.Context(), caller(r).Person.ID, r.PathValue("id"))
+	rec, _, err := s.Recordings.Get(r.Context(), by(r), r.PathValue("id"))
 	if err != nil {
 		s.recordingError(w, r, err)
 		return

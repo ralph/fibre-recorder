@@ -10,16 +10,11 @@ import (
 )
 
 type deviceJSON struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Person     personJSON `json:"person"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastSeenAt time.Time  `json:"last_seen_at,omitzero"`
-}
-
-type personJSON struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Person     auth.Person `json:"person"`
+	CreatedAt  time.Time   `json:"created_at"`
+	LastSeenAt time.Time   `json:"last_seen_at,omitzero"`
 }
 
 // pair is the one call without a token: a pairing code buys a device token.
@@ -45,7 +40,7 @@ func (s *server) pair(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 	default:
 		s.Log.Info("device paired", "device", d.ID, "name", d.Name, "person", d.Person.ID, "client", clientIP(r).String())
-		writeJSON(w, http.StatusCreated, map[string]any{"device_id": d.ID, "token": token, "person": personJSON(d.Person)})
+		writeJSON(w, http.StatusCreated, map[string]any{"device_id": d.ID, "token": token, "person": d.Person})
 	}
 }
 
@@ -74,7 +69,7 @@ func (s *server) listDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]deviceJSON, len(devices))
 	for i, d := range devices {
-		rows[i] = deviceJSON{d.ID, d.Name, personJSON(d.Person), d.CreatedAt, d.LastSeenAt}
+		rows[i] = deviceJSON(d)
 	}
 	writePage(w, r, rows, limit, func(d deviceJSON) string { return d.ID })
 }

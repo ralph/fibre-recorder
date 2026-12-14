@@ -46,7 +46,10 @@ const Admin = "admin"
 
 // Person is whom recordings and playlists belong to (decision 34). Their
 // devices come and go.
-type Person struct{ ID, Name string }
+type Person struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
 
 // Device is a paired client. One device token per client: Fibre Tuner pairs
 // once per iCloud account and syncs the token to that account's devices.

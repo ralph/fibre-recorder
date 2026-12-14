@@ -185,14 +185,14 @@ func (p parsed) Scan(v any) error {
 }
 
 const selectRecording = `SELECT id, origin, channel_name, programme, created_at, updated_at, ` + columns + `,
-	(SELECT json_group_array(json_object('ID', id, 'Name', name)) FROM
+	(SELECT json_group_array(json_object('id', id, 'name', name)) FROM
 		(SELECT p.id, p.name FROM recording_people w JOIN people p ON p.id = w.person_id WHERE w.recording_id = r.id ORDER BY p.id)),
 	coalesce(c.playlist_id, ''), ` + sourceColumns + `
 	FROM recordings r LEFT JOIN (SELECT id AS channel, playlist_id FROM channels) c ON c.channel = r.channel_id `
 
 // sourceColumns are the source and the limit of a channel c. Playlists can
 // come to the same address one after the other: it's the same subscription,
-// and the first of them stands for it. If they say different limits, the
+// and the first of them stands for it, as the address is a secret. If they say different limits, the
 // lowest is safe.
 const sourceColumns = `
 	coalesce((SELECT min(q.id) FROM playlists p JOIN playlists q ON q.url = p.url WHERE p.id = c.playlist_id), ''),

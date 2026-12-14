@@ -141,14 +141,7 @@ func TestRevokedDeviceStopsWatching(t *testing.T) {
 	f := newFixture(t, nil)
 	_, one, _ := f.withChannels(t)
 	id := f.withMedia(t, one, scheduler.StateDone, recorder.Completed, map[string]string{"index.m3u8": "index"})
-	code, _, err := f.auth.NewPairingCode(t.Context(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, token, err := f.auth.Pair(t.Context(), code, "Phone", "Ada")
-	if err != nil {
-		t.Fatal(err)
-	}
+	d, token := f.pair(t, "Ada")
 	phone, admin := f.play(t, id, token).URL, f.play(t, id, f.admin).URL
 	if rec := f.do("DELETE", "/api/v1/devices/"+d.ID, f.admin, ""); rec.Code != http.StatusNoContent {
 		t.Fatal(rec.Body)
@@ -164,14 +157,7 @@ func TestRevokedWhileSending(t *testing.T) {
 	f := newFixture(t, nil)
 	_, one, _ := f.withChannels(t)
 	id := f.withMedia(t, one, scheduler.StateDone, recorder.Completed, map[string]string{"index.m3u8": "index", "recording.mp4": strings.Repeat("x", 64<<20)})
-	code, _, err := f.auth.NewPairingCode(t.Context(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, token, err := f.auth.Pair(t.Context(), code, "Phone", "Ada")
-	if err != nil {
-		t.Fatal(err)
-	}
+	d, token := f.pair(t, "Ada")
 	url := strings.Replace(f.play(t, id, token).URL, "index.m3u8", "recording.mp4", 1)
 	done := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

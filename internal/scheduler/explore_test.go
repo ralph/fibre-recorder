@@ -89,14 +89,18 @@ func (w *walk) look() *Recording {
 	return got
 }
 
-// agree checks that what could be done is what the recording said.
-func (w *walk) agree(before *Recording, a Action, err error) {
-	w.Helper()
+// agree checks that what could be done is what the recording said. With
+// none, nothing could.
+func (b *bench) agree(before *Recording, a Action, err error) {
+	b.Helper()
+	if before == nil {
+		before = &Recording{State: "gone"}
+	}
 	if errors.Is(err, errPowerCut) {
 		return
 	}
 	if listed := slices.Contains(before.Actions(), a); listed != (err == nil) {
-		w.Errorf("%s while %s, with the actions %v: %v", a, before.State, before.Actions(), err)
+		b.Errorf("%s while %s, with the actions %v: %v", a, before.State, before.Actions(), err)
 	}
 }
 
@@ -290,11 +294,6 @@ func TestExplorePeople(t *testing.T) {
 			who, what, _ := strings.Cut(op, " ")
 			r := &Recording{ID: last[who]}
 			before := b.sees(who, r)
-			agree := func(a Action, err error) {
-				if listed := before != nil && slices.Contains(before.Actions(), a); listed != (err == nil) {
-					b.Errorf("%s: %+v, %v", op, before, err)
-				}
-			}
 			switch {
 			case op == "crash":
 				b.crash()
@@ -312,11 +311,11 @@ func TestExplorePeople(t *testing.T) {
 			case what == "stops":
 				if before == nil || before.claims() {
 					_, err := b.s.Cancel(b.Context(), who, r.ID)
-					agree(ActionCancel, err)
+					b.agree(before, ActionCancel, err)
 				}
 			case what == "deletes":
 				_, err := b.s.Delete(b.Context(), who, r.ID)
-				agree(ActionDelete, err)
+				b.agree(before, ActionDelete, err)
 				if err == nil {
 					delete(wants[r.ID], who)
 				}

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/m3u"
 	"fibre-recorder/internal/store"
@@ -195,7 +194,7 @@ func (l *Library) record(ctx context.Context, id, kind string, gen int, interval
 func (l *Library) RefreshPlaylist(ctx context.Context, id string) error {
 	l.refreshMu.Lock()
 	defer l.refreshMu.Unlock()
-	p, err := l.Get(ctx, auth.Admin, id)
+	p, err := l.load(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -355,7 +354,7 @@ func syncChannels(ctx context.Context, tx *sql.Tx, playlistID string, entries []
 func (l *Library) RefreshGuide(ctx context.Context, id string) error {
 	l.refreshMu.Lock() // one import at a time: guide_staging is shared
 	defer l.refreshMu.Unlock()
-	p, err := l.Get(ctx, auth.Admin, id)
+	p, err := l.load(ctx, id)
 	if err != nil {
 		return err
 	}

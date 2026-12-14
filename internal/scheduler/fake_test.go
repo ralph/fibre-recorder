@@ -412,11 +412,10 @@ func (b *bench) book(programme string) *Recording {
 
 func (b *bench) create(req Request) *Recording {
 	b.Helper()
-	r, created, err := b.s.Create(b.Context(), auth.Admin, req, "")
-	if err != nil || !created {
-		b.Fatalf("%v, created: %v", err, created)
+	r, created := b.books(auth.Admin, req)
+	if !created {
+		b.Fatalf("joined %+v", r)
 	}
-	synctest.Wait()
 	return r
 }
 

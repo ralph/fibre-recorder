@@ -26,7 +26,7 @@ func (s *Scheduler) view(r *Recording, by string) bool {
 	if !s.separate(by) {
 		return true
 	}
-	r.shared = len(r.People) > 1
+	r.shared = r.shared || len(r.People) > 1 // it may have been viewed before
 	r.People = slices.DeleteFunc(r.People, func(p auth.Person) bool { return p.ID != by })
 	return r.Mine
 }
@@ -73,14 +73,13 @@ var errShared = fmt.Errorf("%w: others want this recording, too; delete it to le
 // same returns the recording that is what r would be: it follows the same
 // programme.
 func same(open []*Recording, r *Recording) *Recording {
-	i := slices.IndexFunc(open, func(o *Recording) bool {
-		return o.claims() && o.FollowGuide && r.FollowGuide && o.ChannelID == r.ChannelID &&
-			o.GuideStart.Equal(r.GuideStart) && o.Programme.Title == r.Programme.Title
-	})
-	if i < 0 {
-		return nil
+	for _, o := range open {
+		if o.claims() && o.FollowGuide && r.FollowGuide && o.ChannelID == r.ChannelID &&
+			o.GuideStart.Equal(r.GuideStart) && o.Programme.Title == r.Programme.Title {
+			return o
+		}
 	}
-	return open[i]
+	return nil
 }
 
 // join makes o, which is open, what r would have been as well: it gets the

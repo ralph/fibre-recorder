@@ -13,12 +13,19 @@ import (
 	"fibre-recorder/internal/library"
 )
 
-// person makes a person with the bench's playlist. The id is the name.
-func (b *bench) person(name string) string {
+// stranger makes a person without a playlist. The id is the name.
+func (b *bench) stranger(name string) string {
 	b.Helper()
 	if _, err := b.st.DB().Exec(`INSERT INTO people (id, name, created_at) VALUES (?1, ?1, '')`, name); err != nil {
 		b.Fatal(err)
 	}
+	return name
+}
+
+// person makes a person with the bench's playlist.
+func (b *bench) person(name string) string {
+	b.Helper()
+	b.stranger(name)
 	list := listURL
 	if _, created, err := b.lib.Add(b.Context(), name, library.Input{Name: &name, URL: &list}); err != nil || created {
 		b.Fatalf("created: %v, %v", created, err)
@@ -310,43 +317,41 @@ func TestKeysOfPeople(t *testing.T) {
 // the same address have one limit.
 func TestPlaylistsOfPeople(t *testing.T) {
 	onBench(t, func(b *bench) {
-		if _, err := b.st.DB().Exec(`INSERT INTO people (id, name, created_at) VALUES ('ada', 'Ada', '')`); err != nil {
-			t.Fatal(err)
-		}
+		ada := b.stranger("ada")
 		name, url, limit := "Mine", "http://two.example.invalid/", 2
 		b.net.bodies[url] = b.net.bodies[listURL]
-		p, _, err := b.lib.Add(b.Context(), "ada", library.Input{Name: &name, URL: &url, ConnectionLimit: &limit})
+		p, _, err := b.lib.Add(b.Context(), ada, library.Input{Name: &name, URL: &url, ConnectionLimit: &limit})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := b.lib.RefreshPlaylist(b.Context(), p.ID); err != nil {
 			t.Fatal(err)
 		}
-		cs, err := b.lib.Channels(b.Context(), "ada", "", "", 10)
+		cs, err := b.lib.Channels(b.Context(), ada, "", "", 10)
 		if err != nil || len(cs) != 3 {
 			t.Fatal(cs, err)
 		}
 		at := func(channel string) Request {
 			return Request{ChannelID: channel, Start: b.at("10:00"), End: b.at("11:00")}
 		}
-		if _, _, err := b.s.Create(b.Context(), "ada", at(b.channels["One"]), ""); !errors.Is(err, ErrNoChannel) {
+		if _, _, err := b.s.Create(b.Context(), ada, at(b.channels["One"]), ""); !errors.Is(err, ErrNoChannel) {
 			t.Errorf("a channel of the admin's: %v", err)
 		}
 		b.set(func(c *config.Recording) { c.MaxConcurrent = 9 })
 		b.create(at(b.channels["One"]))
-		b.books("ada", at(cs[0].ID))
-		b.books("ada", at(cs[1].ID))
-		if _, _, err := b.s.Create(b.Context(), "ada", at(cs[2].ID), ""); !errors.As(err, new(*ConflictError)) {
+		b.books(ada, at(cs[0].ID))
+		b.books(ada, at(cs[1].ID))
+		if _, _, err := b.s.Create(b.Context(), ada, at(cs[2].ID), ""); !errors.As(err, new(*ConflictError)) {
 			t.Errorf("a third on her own: %v", err)
 		}
 		// Now hers gets the address of the other one, where one is recording.
 		list, one := listURL, 1
-		if _, err := b.lib.Update(b.Context(), "ada", p.ID, library.Input{URL: &list}); err != nil {
+		if _, err := b.lib.Update(b.Context(), ada, p.ID, library.Input{URL: &list}); err != nil {
 			t.Fatal(err)
 		}
 		other := at(cs[2].ID)
 		other.Start, other.End = b.at("12:00"), b.at("13:00")
-		b.books("ada", other)
+		b.books(ada, other)
 		other.ChannelID = b.channels["Two"]
 		b.create(other)
 		other.ChannelID = b.channels["Three"]
@@ -359,7 +364,7 @@ func TestPlaylistsOfPeople(t *testing.T) {
 		other.Start, other.End = b.at("14:00"), b.at("15:00")
 		b.create(other)
 		other.ChannelID = cs[1].ID
-		if _, _, err := b.s.Create(b.Context(), "ada", other, ""); !errors.As(err, new(*ConflictError)) {
+		if _, _, err := b.s.Create(b.Context(), ada, other, ""); !errors.As(err, new(*ConflictError)) {
 			t.Errorf("the lower limit counts: %v", err)
 		}
 		b.goTo("12:30")

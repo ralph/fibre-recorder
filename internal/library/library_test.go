@@ -512,6 +512,16 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
+// recording puts a recording of a channel into the database.
+func (f *fixture) recording(t *testing.T, id, channel, state string, end time.Time) {
+	t.Helper()
+	if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
+		asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', ?, ?, '', '')`,
+		id, channel, store.Time(end), state); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Recordings that are scheduled or running keep their playlist; others
 // outlive it.
 func TestDeleteWithRecordings(t *testing.T) {
@@ -520,16 +530,9 @@ func TestDeleteWithRecordings(t *testing.T) {
 	p := f.add(t)
 	f.net.set(plURL, list1)
 	f.lib.RefreshPlaylist(ctx, p.ID)
-	channel := ""
-	for _, c := range f.channels(t, p.ID) {
-		channel = c.ID
-	}
+	channel := f.channels(t, p.ID)["One"].ID
 	for i, state := range []string{"scheduled", "waiting", "recording", "ending", "done", "recording"} { // the last one is over
-		if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
-			asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', ?, ?, '', '')`,
-			string(rune('a'+i)), channel, store.Time(t0.Add(time.Duration(5-i)*time.Hour)), state); err != nil {
-			t.Fatal(err)
-		}
+		f.recording(t, string(rune('a'+i)), channel, state, t0.Add(time.Duration(5-i)*time.Hour))
 	}
 	var used *InUseError
 	if err := f.lib.Delete(ctx, auth.Admin, p.ID); !errors.As(err, &used) || strings.Join(used.Recordings, " ") != "a b c" {
@@ -965,20 +968,33 @@ func TestSharedPlaylist(t *testing.T) {
 	want(ada, p.ID, "Ada's", "ref", newURL, "", 2)
 	want(ben, p.ID, "Ben's", "ref", newURL, "", 2)
 
+	// What the admin has put right isn't undone by an app that doesn't know.
+	fixed := newURL + "&fixed=1"
+	if _, err := f.lib.Update(ctx, auth.Admin, p.ID, Input{URL: &fixed}); err != nil {
+		t.Fatal(err)
+	}
+	add(ada, list("Ada's", newURL, "", 2), false)
+	want(ada, p.ID, "Ada's", "ref", fixed, "", 2)
+	if _, err := f.lib.Update(ctx, ada, p.ID, Input{URL: ptr(newURL)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The admin can name it, but by the client_ref an app finds its own.
+	if _, err := f.lib.Update(ctx, auth.Admin, p.ID, Input{ClientRef: ptr("other")}); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("the admin's client_ref: %v", err)
+	}
+	want(ada, p.ID, "Ada's", "ref", newURL, "", 2)
+
 	// A second one with the same address is Ada's own wish.
 	second := add(ada, Input{Name: ptr("Again"), URL: ptr(newURL)}, true)
 	if err := f.lib.Delete(ctx, ada, second.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	channel := ""
-	for _, c := range f.channels(t, p.ID) {
-		channel = c.ID
-	}
+	channel := f.channels(t, p.ID)["One"].ID
 	for _, r := range []string{ada, ben} {
-		if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
-			asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?1, 'manual', 'x', ?2, 'One', 0, '', '', 0, 0, '', '', '', 'scheduled', '', '');
-			INSERT INTO recording_people (recording_id, person_id) VALUES (?1, ?1)`, r, channel); err != nil {
+		f.recording(t, r, channel, "scheduled", t0.Add(time.Hour))
+		if _, err := f.lib.db.Exec(`INSERT INTO recording_people (recording_id, person_id) VALUES (?1, ?1)`, r); err != nil {
 			t.Fatal(err)
 		}
 	}

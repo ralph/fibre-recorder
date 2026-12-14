@@ -189,7 +189,8 @@ func TestBadJSONIsNotEchoed(t *testing.T) {
 
 func TestPairPerson(t *testing.T) {
 	f := newFixture(t, func(c *config.Config) { c.Recording.Separate = true })
-	ada, ben := f.pair(t, "Ada"), f.pair(t, "Ben")
+	_, ada := f.pair(t, "Ada")
+	_, ben := f.pair(t, "Ben")
 	code := decode[struct{ Code string }](t, f.do("POST", "/api/v1/pairing-codes", ada, "").Body.String()).Code
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"x","person_name":"Ben"}`), http.StatusConflict, "person_taken")
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"x"}`), http.StatusBadRequest, "invalid_request")

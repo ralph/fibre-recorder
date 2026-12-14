@@ -218,15 +218,15 @@ func TestDeleteLater(t *testing.T) {
 // With separate, others' recordings don't exist, whatever is asked.
 func TestSeparate(t *testing.T) {
 	f := newFixture(t, func(c *config.Config) { c.Recording.Separate = true; c.Recording.MaxConcurrent = 1 })
-	ada, ben := f.pair(t, "Ada"), f.pair(t, "Ben")
-	f.net[testPlaylistURL] = "#EXTM3U\n#EXTINF:-1,One\nhttp://iptv.example.invalid/1\n"
-	list := ""
+	_, ada := f.pair(t, "Ada")
+	_, ben := f.pair(t, "Ben")
+	_, channel, _ := f.withChannels(t)
 	for _, who := range []string{ada, ben} {
-		list = decode[struct{ ID string }](t, f.do("POST", "/api/v1/playlists", who, `{"name":"Home","url":"`+testPlaylistURL+`"}`).Body.String()).ID
+		if rec := f.do("POST", "/api/v1/playlists", who, `{"name":"Home","url":"`+testPlaylistURL+`"}`); rec.Code != http.StatusOK {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
 	}
-	f.refresh(t, list)
-	type page struct{ Items []struct{ ID string } }
-	channel := decode[page](t, f.do("GET", "/api/v1/channels", ada, "").Body.String()).Items[0].ID
+	type page = pageJSON[struct{ ID string }]
 	book := func(who, start, end string) *httptest.ResponseRecorder {
 		return f.do("POST", "/api/v1/recordings", who, `{"channel_id":"`+channel+`","title":"Secret","start_at":"`+start+`","end_at":"`+end+`"}`)
 	}
@@ -255,8 +255,8 @@ func TestSeparate(t *testing.T) {
 		}
 		wantProblem(t, mine, http.StatusNotFound, "not_found")
 	}
-	for query, want := range map[string]int{"": 0, "?mine=true": 0, "?status=scheduled": 0, "?channel=" + channel: 0} {
-		if got := decode[page](t, f.do("GET", "/api/v1/recordings"+query, ben, "").Body.String()).Items; len(got) != want {
+	for _, query := range []string{"", "?mine=true", "?status=scheduled", "?channel=" + channel} {
+		if got := decode[page](t, f.do("GET", "/api/v1/recordings"+query, ben, "").Body.String()).Items; len(got) != 0 {
 			t.Errorf("%q: %v", query, got)
 		}
 	}

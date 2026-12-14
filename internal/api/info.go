@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/buildinfo"
 )
 
@@ -29,7 +30,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) {
 		Exposure     string       `json:"exposure"`
 		Capabilities capabilities `json:"capabilities"`
 		Limits       limits       `json:"limits"`
-		Person       personJSON   `json:"person"`
+		Person       auth.Person  `json:"person"`
 		Separate     bool         `json:"separate"`
 	}{
 		ServerID:     s.ServerID,
@@ -42,7 +43,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) {
 			MaxConcurrent:      cfg.Recording.MaxConcurrent,
 			MaxDurationSeconds: int64(cfg.Recording.MaxDuration.Seconds()),
 		},
-		Person:   personJSON(caller(r).Person),
+		Person:   caller(r).Person,
 		Separate: cfg.Recording.Separate,
 	})
 }

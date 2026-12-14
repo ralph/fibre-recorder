@@ -181,20 +181,20 @@ type column struct {
 	val  any
 }
 
-// normalize checks the fields in is set and returns them as columns, in
-// a fixed order. An empty client_ref, guide_url or a connection_limit of 0
+// normalize checks the fields in is set and returns them as columns: those
+// that everybody who has the playlist has for themselves, and those that are
+// the same for all. An empty client_ref, guide_url or a connection_limit of 0
 // become NULL.
-func normalize(in Input) ([]column, error) {
-	var cols []column
+func normalize(in Input) (own, common []column, err error) {
 	text := func(name string, v *string, max int, required bool) error {
 		if v == nil {
 			return nil
 		}
 		s, err := cleanText(name, *v, max, required)
 		if required {
-			cols = append(cols, column{name, s})
+			own = append(own, column{name, s})
 		} else {
-			cols = append(cols, column{name, store.Null(s)})
+			own = append(own, column{name, store.Null(s)})
 		}
 		return err
 	}
@@ -204,9 +204,9 @@ func normalize(in Input) ([]column, error) {
 		}
 		s, err := checkURL(name, *v, required)
 		if required {
-			cols = append(cols, column{name, s})
+			common = append(common, column{name, s})
 		} else {
-			cols = append(cols, column{name, store.Null(s)})
+			common = append(common, column{name, store.Null(s)})
 		}
 		return err
 	}
@@ -216,19 +216,19 @@ func normalize(in Input) ([]column, error) {
 		link("url", in.URL, true),
 		link("guide_url", in.GuideURL, false),
 	); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if v := in.ConnectionLimit; v != nil {
 		if *v < 0 || *v > MaxConnectionLimit {
-			return nil, invalid("connection_limit must be 1 to %d, or 0 for none", MaxConnectionLimit)
+			return nil, nil, invalid("connection_limit must be 1 to %d, or 0 for none", MaxConnectionLimit)
 		}
 		var limit any
 		if *v > 0 {
 			limit = *v
 		}
-		cols = append(cols, column{"connection_limit", limit})
+		common = append(common, column{"connection_limit", limit})
 	}
-	return cols, nil
+	return own, common, nil
 }
 
 const playlistColumns = `p.id, l.name, coalesce(l.client_ref, ''), p.url, coalesce(p.guide_url, ''), coalesce(p.m3u_guide_url, ''),
@@ -266,9 +266,19 @@ const fromPlaylists = ` FROM playlists p JOIN playlist_people l ON l.playlist_id
 // of their playlists.
 const Has = `(?1 = '` + auth.Admin + `' OR EXISTS (SELECT 1 FROM playlist_people WHERE playlist_id = c.playlist_id AND person_id = ?1))`
 
+// load returns a playlist for the library itself, whoever has it: without a
+// name or a client_ref.
+func (l *Library) load(ctx context.Context, id string) (Playlist, error) {
+	return l.one(ctx, ` FROM playlists p, (SELECT '' AS name, NULL AS client_ref) l WHERE p.id = ?`, id)
+}
+
 // Get returns one of somebody's playlists.
 func (l *Library) Get(ctx context.Context, by, id string) (Playlist, error) {
-	p, err := scanPlaylist(l.db.QueryRowContext(ctx, `SELECT `+playlistColumns+fromPlaylists+` WHERE p.id = ?`, by, id))
+	return l.one(ctx, fromPlaylists+` WHERE p.id = ?`, by, id)
+}
+
+func (l *Library) one(ctx context.Context, from string, args ...any) (Playlist, error) {
+	p, err := scanPlaylist(l.db.QueryRowContext(ctx, `SELECT `+playlistColumns+from, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Playlist{}, ErrNotFound
 	}
@@ -297,10 +307,11 @@ func (l *Library) Add(ctx context.Context, by string, in Input) (p Playlist, cre
 	in.ClientRef = cmp.Or(in.ClientRef, new(string))
 	in.GuideURL = cmp.Or(in.GuideURL, new(string))
 	in.ConnectionLimit = cmp.Or(in.ConnectionLimit, new(int))
-	cols, err := normalize(in)
+	own, common, err := normalize(in)
 	if err != nil {
 		return Playlist{}, false, err
 	}
+	ref, url, guide, limit := value(own, "client_ref"), value(common, "url"), value(common, "guide_url"), value(common, "connection_limit")
 	var id string
 	err = l.tx(ctx, func(tx *sql.Tx) error {
 		// find sets id, if there is one.
@@ -311,28 +322,34 @@ func (l *Library) Add(ctx context.Context, by string, in Input) (p Playlist, cre
 			}
 			return err
 		}
-		if err := find(`SELECT playlist_id FROM playlist_people WHERE person_id = ? AND client_ref = ?`, by, value(cols, "client_ref")); err != nil {
+		if err := find(`SELECT playlist_id FROM playlist_people WHERE person_id = ? AND client_ref = ?`, by, ref); err != nil {
 			return err
 		}
 		if id != "" {
-			news, err := pick(ctx, tx, cols, `SELECT url IS NOT ?, guide_url IS NOT ?, connection_limit IS NOT ? FROM playlist_people WHERE playlist_id = ? AND person_id = ?`,
-				value(cols, "url"), value(cols, "guide_url"), value(cols, "connection_limit"), id, by)
+			news, err := pick(ctx, tx, common, `SELECT url IS NOT ?, guide_url IS NOT ?, connection_limit IS NOT ? FROM playlist_people WHERE playlist_id = ? AND person_id = ?`,
+				url, guide, limit, id, by)
 			if err != nil {
 				return err
 			}
-			return errors.Join(l.change(ctx, tx, id, news), noted(ctx, tx, id, by, cols))
+			return errors.Join(l.change(ctx, tx, id, news), noted(ctx, tx, id, by, slices.Concat(own, common)))
 		}
 		if err := find(`SELECT id FROM playlists p WHERE url = ? AND NOT EXISTS (SELECT 1 FROM playlist_people WHERE playlist_id = p.id AND person_id = ?) ORDER BY id LIMIT 1`,
-			value(cols, "url"), by); err != nil {
+			url, by); err != nil {
+			return err
+		}
+		// They have it from now on, and that's what they have said about it.
+		join := func() error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO playlist_people (playlist_id, person_id, name, client_ref, url, guide_url, connection_limit)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`, id, by, value(own, "name"), ref, url, guide, limit)
 			return err
 		}
 		if id != "" {
 			// It may say what the others haven't.
-			news, err := pick(ctx, tx, cols, `SELECT false, guide_url IS NULL, connection_limit IS NULL FROM playlists WHERE id = ?`, id)
+			news, err := pick(ctx, tx, common, `SELECT false, guide_url IS NULL, connection_limit IS NULL FROM playlists WHERE id = ?`, id)
 			if err != nil {
 				return err
 			}
-			return errors.Join(l.change(ctx, tx, id, news), joined(ctx, tx, id, by, cols))
+			return errors.Join(l.change(ctx, tx, id, news), join())
 		}
 		var n int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM playlists`).Scan(&n); err != nil {
@@ -344,8 +361,8 @@ func (l *Library) Add(ctx context.Context, by string, in Input) (p Playlist, cre
 		id, created = uuid.Must(uuid.NewV7()).String(), true
 		now := store.Time(l.clk.Now())
 		_, err := tx.ExecContext(ctx, `INSERT INTO playlists (id, url, guide_url, connection_limit, created_at, updated_at, playlist_next_at, guide_next_at)
-			VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?5, ?5)`, id, value(cols, "url"), value(cols, "guide_url"), value(cols, "connection_limit"), now)
-		return errors.Join(err, joined(ctx, tx, id, by, cols))
+			VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?5, ?5)`, id, url, guide, limit, now)
+		return errors.Join(err, join())
 	})
 	if err != nil {
 		return Playlist{}, false, err
@@ -368,9 +385,6 @@ func (l *Library) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
-// shared are the fields that are the same for everybody who has a playlist.
-var shared = []string{"url", "guide_url", "connection_limit"}
-
 // value is the column's, or nil.
 func value(cols []column, name string) any {
 	for _, c := range cols {
@@ -381,23 +395,15 @@ func value(cols []column, name string) any {
 	return nil
 }
 
-// pick returns those of the shared columns that a query says yes to.
-func pick(ctx context.Context, tx *sql.Tx, cols []column, query string, args ...any) ([]column, error) {
-	yes := make([]bool, len(shared))
-	if err := tx.QueryRowContext(ctx, query, args...).Scan(&yes[0], &yes[1], &yes[2]); err != nil {
+// pick returns those of the common columns that a query says yes to: for the
+// url, the guide_url and the connection_limit.
+func pick(ctx context.Context, tx *sql.Tx, common []column, query string, args ...any) ([]column, error) {
+	var url, guide, limit bool
+	if err := tx.QueryRowContext(ctx, query, args...).Scan(&url, &guide, &limit); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(cols), func(c column) bool { i := slices.Index(shared, c.name); return i < 0 || !yes[i] }), nil
-}
-
-// joined notes that somebody has a playlist now.
-func joined(ctx context.Context, tx *sql.Tx, id, by string, cols []column) error {
-	names, vals := []string{"playlist_id", "person_id"}, []any{id, by}
-	for _, c := range cols {
-		names, vals = append(names, c.name), append(vals, c.val)
-	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO playlist_people (`+strings.Join(names, ", ")+`) VALUES (?`+strings.Repeat(", ?", len(names)-1)+`)`, vals...)
-	return err
+	yes := map[string]bool{"url": url, "guide_url": guide, "connection_limit": limit}
+	return slices.DeleteFunc(slices.Clone(common), func(c column) bool { return !yes[c.name] }), nil
 }
 
 // noted stores what somebody has said about a playlist.
@@ -420,16 +426,15 @@ func noted(ctx context.Context, tx *sql.Tx, id, by string, cols []column) error 
 	return err
 }
 
-// change sets shared columns, for everybody who has the playlist. A new url
-// makes it (and so its guide) due now; a new guide_url makes the guide due
-// now.
-func (l *Library) change(ctx context.Context, tx *sql.Tx, id string, cols []column) error {
+// change sets common columns. A new url makes the playlist (and so its guide)
+// due now; a new guide_url makes the guide due now.
+func (l *Library) change(ctx context.Context, tx *sql.Tx, id string, common []column) error {
 	now := store.Time(l.clk.Now())
 	// SET expressions all see the row as it was, so the CASEs compare
 	// against the old URLs.
 	sets := []string{"updated_at = ?"}
 	args := []any{now}
-	for _, c := range cols {
+	for _, c := range common {
 		switch c.name {
 		case "url":
 			sets = append(sets, "playlist_next_at = CASE WHEN url = ? THEN playlist_next_at ELSE ? END",
@@ -458,22 +463,27 @@ func holder(ctx context.Context, tx *sql.Tx, by, id string) (person string, err 
 }
 
 // Update changes the fields in sets: the name and the client_ref for this
-// person, the others for everybody who has the playlist.
+// person, the others for everybody who has the playlist. The admin can also
+// name somebody else's.
 func (l *Library) Update(ctx context.Context, by, id string, in Input) (Playlist, error) {
-	cols, err := normalize(in)
+	own, common, err := normalize(in)
 	if err != nil {
 		return Playlist{}, err
 	}
-	if len(cols) > 0 {
+	if len(own)+len(common) > 0 {
 		err := l.tx(ctx, func(tx *sql.Tx) error {
 			who, err := holder(ctx, tx, by, id)
 			if err != nil {
 				return err
 			}
-			if err := noted(ctx, tx, id, who, cols); err != nil {
-				return err
+			said := slices.Concat(own, common)
+			if who != by {
+				if value(own, "client_ref") != nil {
+					return invalid("client_ref is for whoever has the playlist to set")
+				}
+				said = own // the rest isn't what they have said
 			}
-			return l.change(ctx, tx, id, slices.DeleteFunc(cols, func(c column) bool { return !slices.Contains(shared, c.name) }))
+			return errors.Join(noted(ctx, tx, id, who, said), l.change(ctx, tx, id, common))
 		})
 		if err != nil {
 			return Playlist{}, err
@@ -529,19 +539,17 @@ func (l *Library) Delete(ctx context.Context, by, id string) error {
 
 // RequestRefresh makes one of somebody's playlists and its guide due now.
 func (l *Library) RequestRefresh(ctx context.Context, by, id string) error {
-	err := l.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := holder(ctx, tx, by, id); err != nil {
-			return err
-		}
-		now := store.Time(l.clk.Now())
-		_, err := tx.ExecContext(ctx, `UPDATE playlists SET playlist_next_at = ?, guide_next_at = ?,
-			playlist_generation = playlist_generation + 1, guide_generation = guide_generation + 1 WHERE id = ?`, now, now, id)
+	res, err := l.db.ExecContext(ctx, `UPDATE playlists SET playlist_next_at = ?2, guide_next_at = ?2,
+		playlist_generation = playlist_generation + 1, guide_generation = guide_generation + 1
+		WHERE id = (SELECT p.id`+fromPlaylists+` WHERE p.id = ?3)`, by, store.Time(l.clk.Now()), id)
+	if err != nil {
 		return err
-	})
-	if err == nil {
-		l.poke()
 	}
-	return err
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	l.poke()
+	return nil
 }
 
 const (

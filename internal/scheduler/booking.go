@@ -454,7 +454,7 @@ func (s *Scheduler) Update(ctx context.Context, by, id string, c Change) (r *Rec
 				}
 				r.End = *c.End
 			}
-		case r.planned():
+		case r.shared && r.planned():
 			return errShared
 		default:
 			return fmt.Errorf("%w: the recording is over", ErrState)
@@ -490,7 +490,7 @@ func (s *Scheduler) Cancel(ctx context.Context, by, id string) (r *Recording, er
 			return err
 		}
 		switch {
-		case r.claims() && !r.allows(ActionCancel):
+		case r.shared && r.claims():
 			return errShared
 		case r.planned():
 			err = callOff(ctx, tx, r, now)
