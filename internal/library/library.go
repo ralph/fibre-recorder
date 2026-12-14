@@ -99,6 +99,33 @@ type RefreshState struct {
 	Failures   int    // in a row
 }
 
+// What Playlist.RefreshStates returns.
+const (
+	RefreshPending = "pending" // it's due, or it's going on
+	RefreshOK      = "ok"
+	RefreshFailed  = "failed"
+	RefreshNone    = "none" // there's no guide
+)
+
+// RefreshStates are the states of the playlist's and its guide's refresh.
+func (p Playlist) RefreshStates(now time.Time) (playlist, guide string) {
+	playlist, guide = p.Playlist.state(now), p.Guide.state(now)
+	if guide == RefreshOK && p.EffectiveGuideURL() == "" {
+		guide = RefreshNone
+	}
+	return playlist, guide
+}
+
+func (r RefreshState) state(now time.Time) string {
+	switch {
+	case !r.NextAt.After(now): // as refreshDue sees it
+		return RefreshPending
+	case r.Error != "":
+		return RefreshFailed
+	}
+	return RefreshOK
+}
+
 // Input is what a client sends to add or change a playlist. For a change,
 // nil fields stay as they are; GuideURL and ConnectionLimit set to their
 // zero value clear them.
@@ -398,8 +425,10 @@ func (l *Library) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	// Those are the scheduler's Recording.claims, after its lapse.
 	rows, err := tx.QueryContext(ctx, `SELECT r.id FROM recordings r JOIN channels c ON c.id = r.channel_id
-		WHERE c.playlist_id = ? AND r.open = 1 AND r.status IN ('scheduled', 'recording') ORDER BY r.id`, id)
+		WHERE c.playlist_id = ? AND r.state <> 'done' AND (r.state IN ('scheduled', 'waiting') OR r.state = 'recording' AND r.effective_end > ?)
+		ORDER BY r.id`, id, store.Time(l.clk.Now()))
 	used, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
 	if err != nil {
 		return err

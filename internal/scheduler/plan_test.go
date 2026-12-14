@@ -25,14 +25,15 @@ func at(s string) time.Time {
 // booked is a recording with the usual padding. Its playlist is the first
 // letter of the id.
 func booked(id, start, end string) *Recording {
-	r := &Recording{ID: id, Status: StatusScheduled, Origin: FromProgramme, Start: at(start), End: at(end), PaddingBefore: 2 * time.Minute, PaddingAfter: 10 * time.Minute, playlist: id[:1]}
+	r := &Recording{ID: id, State: StateScheduled, Origin: FromProgramme, Start: at(start), End: at(end), PaddingBefore: 2 * time.Minute, PaddingAfter: 10 * time.Minute, playlist: id[:1]}
 	r.EffectiveStart, r.EffectiveEnd = r.wants()
 	return r
 }
 
 func with(r *Recording, change func(*Recording)) *Recording { change(r); return r }
 
-func running(r *Recording) *Recording { r.Status = StatusRecording; return r }
+func running(r *Recording) *Recording { r.State = StateRecording; return r }
+func ending(r *Recording) *Recording  { r.State = StateEnding; return r }
 func limited(r *Recording) *Recording { r.limit = 1; return r }
 
 func TestPlan(t *testing.T) {
@@ -67,10 +68,10 @@ func TestPlan(t *testing.T) {
 			"a1 20:15:00-22:10:00 blocked by a2, a2 20:58:00-22:40:00"},
 		{"a late one takes over from padding", "21:47", []*Recording{running(limited(booked("a1", "20:15", "21:45"))), limited(booked("a2", "21:30", "23:00"))},
 			"a1 20:13:00-21:47:00, a2 21:28:00-23:10:00"},
-		{"what has ended stays so", "21:50", []*Recording{running(with(limited(booked("a1", "20:15", "21:45")), func(r *Recording) { r.EffectiveEnd = at("21:44:30") })),
+		{"what has ended stays so", "21:50", []*Recording{ending(with(limited(booked("a1", "20:15", "21:45")), func(r *Recording) { r.EffectiveEnd = at("21:44:30") })),
 			with(limited(booked("a2", "21:45", "23:00")), func(r *Recording) { r.EffectiveStart = at("21:45") })},
 			"a1 20:13:00-21:44:30, a2 21:45:00-23:10:00"},
-		{"a stopped one is out of the way", "21:00", []*Recording{running(with(limited(booked("a1", "20:15", "21:45")), func(r *Recording) { r.StoppedAt = at("20:59") })),
+		{"a stopped one is out of the way", "21:00", []*Recording{ending(limited(booked("a1", "20:15", "21:45"))),
 			limited(booked("a2", "21:10", "23:00"))},
 			"a1 20:13:00-21:55:00, a2 21:08:00-23:10:00"},
 		{"asked for at the last minute", "20:14", []*Recording{with(booked("a1", "20:15", "21:45"), func(r *Recording) { r.AskedAt = at("20:14") })},
@@ -109,7 +110,7 @@ func FuzzPlan(f *testing.F) {
 		var recs []*Recording
 		for i := 0; i+2 < len(b) && i < 36; i += 3 {
 			start := now.Add(time.Duration(b[i]) * time.Minute)
-			r := &Recording{ID: fmt.Sprintf("%02d", i), Status: StatusScheduled, Start: start.Add(time.Minute), End: start.Add(time.Duration(b[i+1]%60+2) * time.Minute),
+			r := &Recording{ID: fmt.Sprintf("%02d", i), State: StateScheduled, Start: start.Add(time.Minute), End: start.Add(time.Duration(b[i+1]%60+2) * time.Minute),
 				PaddingBefore: time.Duration(b[i+2]>>2%8) * time.Minute, PaddingAfter: time.Duration(b[i+2]>>5) * 3 * time.Minute,
 				playlist: "a", AskedAt: now}
 			if b[i+2]%2 == 1 { // a limit is the playlist's

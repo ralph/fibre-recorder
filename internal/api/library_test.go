@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,17 +26,17 @@ type playlistResp struct {
 	GuideURLSource string `json:"guide_url_source"`
 	Channels       int    `json:"channels"`
 	Refresh        struct {
-		Playlist struct {
+		Playlist, Guide struct {
+			State       string `json:"state"`
 			RefreshedAt string `json:"refreshed_at"`
 			NextAt      string `json:"next_at"`
 			Error       string `json:"error"`
-		} `json:"playlist"`
+		}
 	} `json:"refresh"`
 }
 
 func TestPlaylistLifecycle(t *testing.T) {
 	f := newFixture(t, nil)
-	ctx := context.Background()
 	f.net[testPlaylistURL] = "#EXTM3U url-tvg=\"" + testGuideURL + "\"\n" +
 		"#EXTINF:-1 tvg-id=\"one.example\" tvg-logo=\"https://img.example.invalid/1.png\" group-title=\"News\",One\nhttp://iptv.example.invalid/live/u/hunter2/1.ts\n" +
 		"#EXTINF:-1,Two\nhttp://iptv.example.invalid/live/u/hunter2/2.ts\n"
@@ -59,8 +58,7 @@ func TestPlaylistLifecycle(t *testing.T) {
 		t.Errorf("re-add: %d %s", rec.Code, rec.Body)
 	}
 
-	f.lib.RefreshPlaylist(ctx, p.ID)
-	f.lib.RefreshGuide(ctx, p.ID)
+	f.refresh(t, p.ID)
 	rec = f.do("GET", "/api/v1/playlists/"+p.ID, f.admin, "")
 	p = decode[playlistResp](t, rec.Body.String())
 	if p.Channels != 2 || p.GuideURL != "http://iptv.example.invalid/•••" || p.GuideURLSource != "playlist" || p.Refresh.Playlist.RefreshedAt == "" {
@@ -114,6 +112,32 @@ func TestPlaylistLifecycle(t *testing.T) {
 	wantProblem(t, f.do("GET", "/api/v1/channels/"+one, f.admin, ""), http.StatusNotFound, "not_found")
 }
 
+// A client can tell what it has to wait for.
+func TestRefreshState(t *testing.T) {
+	f := newFixture(t, nil)
+	f.net[testPlaylistURL] = "#EXTM3U\n#EXTINF:-1,One\nhttp://iptv.example.invalid/1.ts\n"
+	p := decode[playlistResp](t, f.do("POST", "/api/v1/playlists", f.admin, `{"name":"Home","url":"`+testPlaylistURL+`"}`).Body.String())
+	expect := func(playlist, guide string) {
+		t.Helper()
+		rec := f.do("GET", "/api/v1/playlists/"+p.ID, f.admin, "")
+		if r := decode[playlistResp](t, rec.Body.String()).Refresh; r.Playlist.State != playlist || r.Guide.State != guide {
+			t.Errorf("%s, want %s and %s", rec.Body, playlist, guide)
+		}
+	}
+	expect("pending", "pending")
+	f.refresh(t, p.ID)
+	expect("ok", "none")
+	f.do("PATCH", "/api/v1/playlists/"+p.ID, f.admin, `{"guide_url":"`+testGuideURL+`"}`)
+	expect("ok", "pending")
+	f.refresh(t, p.ID)
+	expect("ok", "failed")
+	delete(f.net, testPlaylistURL)
+	f.refresh(t, p.ID)
+	expect("failed", "failed")
+	f.do("POST", "/api/v1/playlists/"+p.ID+"/refresh", f.admin, "")
+	expect("pending", "pending")
+}
+
 func TestPlaylistErrors(t *testing.T) {
 	f := newFixture(t, nil)
 	rec := f.do("POST", "/api/v1/playlists", f.admin, `{"name":"x","url":"ftp://iptv.example.invalid/secret-path"}`)
@@ -162,7 +186,6 @@ func TestGuideParameters(t *testing.T) {
 
 func TestGuideCursorKeepsItsWindow(t *testing.T) {
 	f := newFixture(t, nil)
-	ctx := context.Background()
 	var m3u, guide strings.Builder
 	m3u.WriteString("#EXTM3U\n")
 	guide.WriteString("<tv>")
@@ -176,8 +199,7 @@ func TestGuideCursorKeepsItsWindow(t *testing.T) {
 	f.net[testGuideURL] = guide.String()
 	rec := f.do("POST", "/api/v1/playlists", f.admin, `{"name":"x","url":"`+testPlaylistURL+`","guide_url":"`+testGuideURL+`"}`)
 	id := decode[playlistResp](t, rec.Body.String()).ID
-	f.lib.RefreshPlaylist(ctx, id)
-	f.lib.RefreshGuide(ctx, id)
+	f.refresh(t, id)
 
 	first := decode[pageJSON[map[string]any]](t, f.do("GET", "/api/v1/guide?limit=1", f.admin, "").Body.String())
 	f.clk.Advance(2 * time.Hour) // the programmes have ended: a fresh default window has none

@@ -20,6 +20,7 @@ const (
 )
 
 type refreshJSON struct {
+	State       string    `json:"state"`
 	RefreshedAt time.Time `json:"refreshed_at,omitzero"`
 	NextAt      time.Time `json:"next_at"`
 	Error       string    `json:"error,omitempty"`
@@ -45,7 +46,7 @@ type playlistJSON struct {
 
 // toPlaylistJSON redacts the URLs: they often carry the subscription's
 // credentials (decision 2).
-func toPlaylistJSON(p library.Playlist) playlistJSON {
+func (s *server) toPlaylistJSON(p library.Playlist) playlistJSON {
 	j := playlistJSON{
 		ID: p.ID, Name: p.Name, ClientRef: p.ClientRef, URL: logging.RedactURL(p.URL),
 		ConnectionLimit: p.ConnectionLimit, Channels: p.Channels, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
@@ -56,16 +57,16 @@ func toPlaylistJSON(p library.Playlist) playlistJSON {
 			j.GuideURLSource = "client"
 		}
 	}
-	j.Refresh.Playlist = toRefreshJSON(p.Playlist)
-	j.Refresh.Guide = toRefreshJSON(p.Guide)
+	playlist, guide := p.RefreshStates(s.Clock.Now())
+	j.Refresh.Playlist, j.Refresh.Guide = toRefreshJSON(p.Playlist, playlist), toRefreshJSON(p.Guide, guide)
 	return j
 }
 
-// playlistInput is library.Input with JSON names (same fields, same order).
-func toRefreshJSON(r library.RefreshState) refreshJSON {
-	return refreshJSON{RefreshedAt: r.RefreshedAt, NextAt: r.NextAt, Error: r.Error, Failures: r.Failures}
+func toRefreshJSON(r library.RefreshState, state string) refreshJSON {
+	return refreshJSON{State: state, RefreshedAt: r.RefreshedAt, NextAt: r.NextAt, Error: r.Error, Failures: r.Failures}
 }
 
+// playlistInput is library.Input with JSON names (same fields, same order).
 type playlistInput struct {
 	Name            *string `json:"name"`
 	ClientRef       *string `json:"client_ref"`
@@ -104,7 +105,7 @@ func (s *server) addPlaylist(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "/api/v1/playlists/"+p.ID)
 		s.Log.Info("playlist added", "playlist", p.ID)
 	}
-	writeJSON(w, status, toPlaylistJSON(p))
+	writeJSON(w, status, s.toPlaylistJSON(p))
 }
 
 func (s *server) listPlaylists(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +120,7 @@ func (s *server) listPlaylists(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]playlistJSON, len(ps))
 	for i, p := range ps {
-		rows[i] = toPlaylistJSON(p)
+		rows[i] = s.toPlaylistJSON(p)
 	}
 	writePage(w, r, rows, limit, func(p playlistJSON) string { return p.ID })
 }
@@ -130,7 +131,7 @@ func (s *server) getPlaylist(w http.ResponseWriter, r *http.Request) {
 		s.libraryError(w, r, err, "playlist")
 		return
 	}
-	writeJSON(w, http.StatusOK, toPlaylistJSON(p))
+	writeJSON(w, http.StatusOK, s.toPlaylistJSON(p))
 }
 
 func (s *server) updatePlaylist(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +144,7 @@ func (s *server) updatePlaylist(w http.ResponseWriter, r *http.Request) {
 		s.libraryError(w, r, err, "playlist")
 		return
 	}
-	writeJSON(w, http.StatusOK, toPlaylistJSON(p))
+	writeJSON(w, http.StatusOK, s.toPlaylistJSON(p))
 }
 
 func (s *server) deletePlaylist(w http.ResponseWriter, r *http.Request) {

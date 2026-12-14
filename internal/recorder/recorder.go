@@ -93,8 +93,18 @@ const (
 	Internal          Reason = "internal"
 )
 
+// Phase is how the stream of a running capture is doing.
+type Phase string
+
+const (
+	Connecting  Phase = "connecting"  // for the first time
+	Capturing   Phase = "capturing"   // media are coming
+	Interrupted Phase = "interrupted" // it broke, or didn't work at all, and is tried again
+)
+
 // Status is what has been captured so far.
 type Status struct {
+	Phase    Phase
 	Duration time.Duration
 	Bytes    int64
 	Tracks   []Track // of the last run; nil: there is no media yet
@@ -129,7 +139,7 @@ type Capture struct {
 // Start begins to capture and returns at once. Cancelling ctx ends the
 // capture so that it can go on later.
 func (r *Recorder) Start(ctx context.Context, job Job) *Capture {
-	c := &Capture{end: job.End, done: make(chan struct{})}
+	c := &Capture{end: job.End, status: Status{Phase: Connecting}, done: make(chan struct{})}
 	go func() {
 		defer close(c.done)
 		c.result = capture(ctx, r, job, c)
@@ -157,10 +167,18 @@ func (c *Capture) target() (end time.Time, stopped bool) {
 	return c.end, c.stopped
 }
 
+// setStatus stores what has been captured. The phase has its own way.
 func (c *Capture) setStatus(s Status) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	s.Phase = c.status.Phase
 	c.status = s
+}
+
+func (c *Capture) setPhase(p Phase) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.status.Phase = p
 }
 
 // Status tells how far the capture is.

@@ -1,18 +1,23 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"fibre-recorder/internal/recorder"
+	"fibre-recorder/internal/scheduler"
 )
 
 type recordingResp struct {
 	ID              string         `json:"id"`
 	Title           string         `json:"title"`
 	Status          string         `json:"status"`
+	Phase           string         `json:"phase"`
+	Actions         []string       `json:"actions"`
+	VideoFile       *videoFileJSON `json:"video_file"`
 	ChannelID       string         `json:"channel_id"`
 	Programme       map[string]any `json:"programme"`
 	FollowGuide     bool           `json:"follow_guide"`
@@ -37,8 +42,7 @@ func (f *fixture) withChannels(t *testing.T) (playlist, one, two string) {
 		`" channel="one.example"><title>News</title><desc>Today.</desc><category>Info</category></programme></tv>`
 	rec := f.do("POST", "/api/v1/playlists", f.admin, `{"name":"Home","url":"`+testPlaylistURL+`"}`)
 	playlist = decode[playlistResp](t, rec.Body.String()).ID
-	f.lib.RefreshPlaylist(context.Background(), playlist)
-	f.lib.RefreshGuide(context.Background(), playlist)
+	f.refresh(t, playlist)
 	channels := decode[pageJSON[struct{ ID string }]](t, f.do("GET", "/api/v1/channels", f.admin, "").Body.String())
 	if len(channels.Items) != 2 {
 		t.Fatalf("%+v", channels)
@@ -152,5 +156,59 @@ func TestRecordingErrors(t *testing.T) {
 	wantProblem(t, f.do("GET", "/api/v1/recordings?status=gone", f.admin, ""), http.StatusBadRequest, "invalid_request")
 	if got := f.do("GET", "/api/v1/recordings", f.admin, "").Body.String(); !json.Valid([]byte(got)) || !strings.Contains(got, `"items":[]`) {
 		t.Errorf("%s", got)
+	}
+}
+
+// What a client has to know about the state of a recording.
+func TestRecordingStates(t *testing.T) {
+	f := newFixture(t, nil)
+	f.cfg.Recording.MaxConcurrent = 10
+	_, one, _ := f.withChannels(t)
+	for _, c := range []struct {
+		state                             scheduler.State
+		outcome                           recorder.Outcome
+		reason, parts                     string
+		status, phase, actions, file, why string
+	}{
+		{scheduler.StateWaiting, "", "", "[]", "scheduled", "waiting", "edit cancel delete play", "", ""},
+		{scheduler.StateRecording, "", "", "[]", "recording", "connecting", "extend cancel play", "", ""},
+		{scheduler.StateEnding, "", "", "[]", "finalizing", "", "delete play", "", ""},
+		{scheduler.StateJoining, recorder.Partial, "", "[]", "finalizing", "", "delete play", "making", ""},
+		{scheduler.StatePending, recorder.Partial, "no_space", "[]", "partial", "", "delete play", "waiting", "no_space"},
+		{scheduler.StateTidying, recorder.Completed, "", "[{}]", "completed", "", "delete play", "ready", ""},
+		{scheduler.StateDone, recorder.Failed, "", "[]", "failed", "", "delete", "", ""},
+	} {
+		id := f.withMedia(t, one, c.state, c.outcome, nil)
+		if _, err := f.db.Exec(`UPDATE recordings SET tracks = '[{}]', parts = ?, pending_reason = ? WHERE id = ?`, c.parts, c.reason, id); err != nil {
+			t.Fatal(err)
+		}
+		page := decode[pageJSON[recordingResp]](t, f.do("GET", "/api/v1/recordings", f.admin, "").Body.String())
+		for _, r := range []recordingResp{page.Items[len(page.Items)-1], decode[recordingResp](t, f.do("GET", "/api/v1/recordings/"+id, f.admin, "").Body.String())} {
+			file := videoFileJSON{}
+			if r.VideoFile != nil {
+				file = *r.VideoFile
+			}
+			if r.Status != c.status || r.Phase != c.phase || strings.Join(r.Actions, " ") != c.actions || string(file.State) != c.file || file.Reason != c.why {
+				t.Errorf("%s: %+v, %+v", c.state, r, file)
+			}
+		}
+	}
+}
+
+// If its files can't be deleted, a recording says that it's being deleted.
+func TestDeleteLater(t *testing.T) {
+	f := newFixture(t, nil)
+	_, one, _ := f.withChannels(t)
+	id := f.withMedia(t, one, scheduler.StateDone, recorder.Completed, nil)
+	// Not its folder: it's not touched.
+	if _, err := f.db.Exec(`UPDATE recordings SET dir = '2026/other' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.do("DELETE", "/api/v1/recordings/"+id, f.admin, "")
+	if r := decode[recordingResp](t, rec.Body.String()); rec.Code != http.StatusAccepted || r.Status != "deleting" || r.Actions == nil || len(r.Actions) != 0 {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	if page := decode[pageJSON[recordingResp]](t, f.do("GET", "/api/v1/recordings?status=deleting", f.admin, "").Body.String()); len(page.Items) != 1 {
+		t.Errorf("%+v", page)
 	}
 }

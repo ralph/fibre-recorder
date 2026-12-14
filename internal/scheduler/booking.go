@@ -107,13 +107,13 @@ func (s *Scheduler) Create(ctx context.Context, req Request, key string) (r *Rec
 		if r, err = s.book(ctx, tx, req, now); err != nil {
 			return err
 		}
-		open, err := findOpen(ctx, tx)
+		open, err := findOpen(ctx, tx, now)
 		if err != nil {
 			return err
 		}
 		scheduled := 0
 		for _, o := range open {
-			if o.Status == StatusScheduled {
+			if o.planned() {
 				scheduled++
 			}
 		}
@@ -155,7 +155,7 @@ func (s *Scheduler) Create(ctx context.Context, req Request, key string) (r *Rec
 		s.Log.Info("a recording is booked", "recording", r.ID, "start", r.EffectiveStart, "end", r.EffectiveEnd)
 		s.poke()
 	}
-	return r, created, nil
+	return s.observe(r), created, nil
 }
 
 // now is the time for what is written, as it's read later. So a booking's
@@ -179,13 +179,17 @@ func known(ctx context.Context, tx *sql.Tx, key string, print []byte, now time.T
 	if !bytes.Equal(before, print) || !id.Valid {
 		return nil, ErrKeyReused
 	}
-	return load(ctx, tx, id.String)
+	r, err := load(ctx, tx, now, id.String)
+	if err == nil && r.State == StateDeleting {
+		return nil, ErrKeyReused
+	}
+	return r, err
 }
 
 // book makes a recording from a request.
 func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, req Request, now time.Time) (*Recording, error) {
 	cfg := s.Config().Recording
-	r := &Recording{ID: uuid.Must(uuid.NewV7()).String(), ChannelID: req.ChannelID, Status: StatusScheduled, Open: true,
+	r := &Recording{ID: uuid.Must(uuid.NewV7()).String(), ChannelID: req.ChannelID, State: StateScheduled,
 		AskedAt: now, CreatedAt: now, UpdatedAt: now,
 		PaddingBefore: cfg.PaddingBefore.Duration, PaddingAfter: cfg.PaddingAfter.Duration}
 	var gone bool
@@ -377,13 +381,13 @@ type Change struct {
 func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recording, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
-		open, err := findOpen(ctx, tx)
+		open, err := findOpen(ctx, tx, now)
 		if err != nil {
 			return err
 		}
 		i := slices.IndexFunc(open, func(o *Recording) bool { return o.ID == id })
 		if i < 0 {
-			if r, err = load(ctx, tx, id); err != nil {
+			if r, err = load(ctx, tx, now, id); err != nil {
 				return err
 			}
 			return fmt.Errorf("%w: the recording is over", ErrState)
@@ -392,7 +396,7 @@ func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recordi
 		before := s.unplaced(open, now)
 		was := *r
 		switch {
-		case r.Status == StatusScheduled:
+		case r.allows(ActionEdit):
 			if c.Title != nil {
 				r.Title = *c.Title
 			}
@@ -411,7 +415,7 @@ func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recordi
 			if c.PaddingAfter != nil {
 				r.PaddingAfter = *c.PaddingAfter
 			}
-		case r.occupies(now):
+		case r.allows(ActionExtend):
 			if c.Title != nil || c.Start != nil || c.PaddingBefore != nil || c.PaddingAfter != nil {
 				return fmt.Errorf("%w: only end_at can be changed while it's recording", ErrState)
 			}
@@ -443,29 +447,29 @@ func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recordi
 		return nil, err
 	}
 	s.poke()
-	return r, nil
+	return s.observe(r), nil
 }
 
 // Cancel calls off a recording, or stops it if it's running: what is there
-// stays, as a partial recording.
+// stays, as a partial recording. If it's ending already, nothing changes.
 func (s *Scheduler) Cancel(ctx context.Context, id string) (r *Recording, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
-		if r, err = load(ctx, tx, id); err != nil {
+		if r, err = load(ctx, tx, now, id); err != nil {
 			return err
 		}
-		kind := EventStopped
 		switch {
-		case r.Status == StatusScheduled:
-			r.Status, r.Open, r.FinishedAt, kind = StatusCancelled, false, now, EventCancelled
-		case r.Status == StatusRecording && r.StoppedAt.IsZero():
+		case r.planned():
+			err = callOff(ctx, tx, r, now)
+		case r.State == StateRecording:
 			r.StoppedAt = now
-		case r.Status == StatusCancelled || !r.StoppedAt.IsZero():
-			return nil // it's done, or under way
+			err = errors.Join(r.advance(stepStop), addEvent(ctx, tx, r.ID, now, EventStopped, nil))
+		case r.State != StateDeleting && (r.Status() == StatusFinalizing || r.Outcome == Cancelled || !r.StoppedAt.IsZero()):
+			return nil // it's what the caller wants, or as good
 		default:
 			return fmt.Errorf("%w: the recording is over", ErrState)
 		}
-		if err := addEvent(ctx, tx, r.ID, now, kind, nil); err != nil {
+		if err != nil {
 			return err
 		}
 		return save(ctx, tx, r, now)
@@ -474,56 +478,56 @@ func (s *Scheduler) Cancel(ctx context.Context, id string) (r *Recording, err er
 		return nil, err
 	}
 	s.poke()
-	return r, nil
+	return s.observe(r), nil
 }
 
-// Delete removes a recording and its files.
-func (s *Scheduler) Delete(ctx context.Context, id string) error {
-	r, err := load(ctx, s.DB, id)
-	if err != nil {
+// callOff ends a recording that the user didn't want, before there were media.
+func callOff(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
+	if err := r.conclude(stepCancel, Cancelled, now); err != nil {
 		return err
 	}
-	if r.Status == StatusRecording || r.Status == StatusFinalizing {
-		return fmt.Errorf("%w: stop the recording first", ErrState)
-	}
-	if r.Status != StatusScheduled {
-		// Something may still be working on the files.
-		s.mu.Lock()
-		j := s.jobs[id]
-		s.mu.Unlock()
-		if j != nil {
-			j.cancel()
-			<-j.done
+	return addEvent(ctx, tx, r.ID, now, EventCancelled, nil)
+}
+
+// Delete removes a recording and its files. If the files can't be deleted for
+// now, it returns the recording as it is left: it's tried again until they
+// are.
+func (s *Scheduler) Delete(ctx context.Context, id string) (left *Recording, err error) {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		now := s.now()
+		if left, err = load(ctx, tx, now, id); err != nil || left.State == StateDeleting {
+			return err
 		}
-		s.Viewers.End(id) // an open file can keep a network folder from being deleted
-		if r.Dir != "" {
-			if err := s.removeFolder(r); err != nil {
-				return err
-			}
+		if left.advance(stepDelete) != nil {
+			return fmt.Errorf("%w: stop the recording first", ErrState)
 		}
-	}
-	ctx = context.WithoutCancel(ctx) // the files are gone
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM recordings WHERE id = ? AND status NOT IN (?, ?)`, id, string(StatusRecording), string(StatusFinalizing))
+		return save(ctx, tx, left, now)
+	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		if _, err := load(ctx, s.DB, id); err != nil {
-			return err // somebody else was faster
-		}
-		return fmt.Errorf("%w: the recording has just started", ErrState)
+	s.mu.Lock()
+	j := s.erase(left, eraseEvery)
+	s.mu.Unlock()
+	s.poke() // there's room for others
+	select {
+	case <-j.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	s.Log.Info("a recording is deleted", "recording", id)
-	s.poke()
-	return nil
+	if j.err != nil {
+		return left, nil
+	}
+	return nil, nil
 }
 
 // Get returns a recording with its events, oldest first.
 func (s *Scheduler) Get(ctx context.Context, id string) (*Recording, []Event, error) {
-	r, err := load(ctx, s.DB, id)
+	r, err := load(ctx, s.DB, s.now(), id)
 	if err != nil {
 		return nil, nil, err
 	}
+	s.observe(r)
 	rows, err := s.DB.QueryContext(ctx, `SELECT at, kind, detail FROM recording_events WHERE recording_id = ? ORDER BY id`, id)
 	events, err := store.Collect(rows, err, func(row store.Scanner) (e Event, err error) {
 		err = row.Scan(moment{&e.At}, &e.Kind, parsed{&e.Detail})
@@ -541,19 +545,27 @@ type Filter struct {
 // List returns up to limit recordings after the id after, in the order they
 // were booked.
 func (s *Scheduler) List(ctx context.Context, f Filter, after string, limit int) ([]*Recording, error) {
+	now := s.now()
 	where, args := `WHERE r.id > ?`, []any{after}
 	if f.Channel != "" {
 		where += ` AND r.channel_id = ?`
 		args = append(args, f.Channel)
 	}
 	if len(f.Statuses) > 0 {
-		where += ` AND r.status IN (?` + strings.Repeat(", ?", len(f.Statuses)-1) + `)`
-		for _, s := range f.Statuses {
-			args = append(args, string(s))
+		done := false
+		args = append(args, store.Time(now))
+		for _, status := range f.Statuses {
+			args = append(args, string(status))
+			done = done || !slices.Contains(slices.Collect(maps.Values(statusOf)), status)
 		}
-		if !slices.ContainsFunc(f.Statuses, func(s Status) bool { return s != StatusScheduled && s != StatusRecording && s != StatusFinalizing }) {
-			where += ` AND r.open = 1` // which they are, and there's an index
+		where += ` AND ` + statusSQL + ` IN (?` + strings.Repeat(`, ?`, len(f.Statuses)-1) + `)`
+		if !done {
+			where += ` AND r.state <> 'done'` // which they aren't, and there's an index
 		}
 	}
-	return find(ctx, s.DB, where+` ORDER BY r.id LIMIT ?`, append(args, limit)...)
+	rs, err := find(ctx, s.DB, now, where+` ORDER BY r.id LIMIT ?`, append(args, limit)...)
+	for _, r := range rs {
+		s.observe(r)
+	}
+	return rs, err
 }

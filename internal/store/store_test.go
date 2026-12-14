@@ -279,3 +279,64 @@ func TestIsUnique(t *testing.T) {
 		t.Errorf("dup %v, null %v", dup, null)
 	}
 }
+
+// A recording is the same after the states were put into one column.
+func TestRecordingStates(t *testing.T) {
+	dir := t.TempDir()
+	path, backups := filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups")
+	before := fstest.MapFS{}
+	old, _ := fs.Glob(migrationsFS(), "00[1-4]_*.sql")
+	for _, name := range old {
+		b, err := fs.ReadFile(migrationsFS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = &fstest.MapFile{Data: b}
+	}
+	s, err := open(t.Context(), path, backups, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := [][]string{ // the state it should get, with a # if there are two, and what it has
+		{"scheduled", "scheduled", "0", "", "[]", "1"},
+		{"waiting", "scheduled", "1", "", "[]", "1"},
+		{"recording", "recording", "1", "", "[]", "1"},
+		{"ending", "recording", "0", "2026-12-13T20:00:00.000Z", "[]", "1"},
+		{"recording#stopped when it was over", "recording", "0", "2026-12-13T21:00:01.000Z", "[]", "1"},
+		{"joining", "finalizing", "0", "2026-12-13T20:00:00.000Z", "[]", "1"},
+		{"pending partial", "partial", "0", "", "[]", "1"},
+		{"tidying completed", "completed", "0", "", "[{}]", "1"},
+		{"done completed", "completed", "0", "", "[{}]", "0"},
+		{"done failed", "failed", "0", "", "[]", "0"},
+		{"done cancelled", "cancelled", "0", "", "[]", "0"},
+	}
+	for _, c := range cases {
+		if _, err := s.DB().Exec(`INSERT INTO recordings (id, status, waiting, stopped_at, parts, open, origin, title, channel_name, follow_guide, start_at, end_at,
+			padding_before, padding_after, asked_at, effective_start, effective_end, created_at, updated_at)
+			VALUES (?, ?, ?, nullif(?, ''), ?, ?, 'now', '', '', 0, '', '', 0, 0, '', '', '2026-12-13T21:00:00.000Z', '', '')`, c[0], c[1], c[2], c[3], c[4], c[5]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.DB().Exec(`INSERT INTO recording_events (recording_id, at, kind, detail) VALUES ('pending partial', '', 'mp4_pending', '{"reason":"no_space"}')`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(t.Context(), path, backups); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var reasons string
+	if err := s.DB().QueryRow(`SELECT group_concat(id || pending_reason) FROM recordings WHERE pending_reason <> '' OR stopped_at >= effective_end`).Scan(&reasons); err != nil || reasons != "pending partialno_space" {
+		t.Errorf("%q, %v", reasons, err)
+	}
+	rows, err := s.DB().Query(`SELECT id, rtrim(state || ' ' || outcome) FROM recordings`)
+	states, err := Collect(rows, err, func(row Scanner) (c [2]string, err error) { err = row.Scan(&c[0], &c[1]); return c, err })
+	if err != nil || len(states) != len(cases) {
+		t.Errorf("%v, %v", states, err)
+	}
+	for _, c := range states {
+		if want, _, _ := strings.Cut(c[0], "#"); want != c[1] {
+			t.Errorf("%q, want %q", c[1], c[0])
+		}
+	}
+}

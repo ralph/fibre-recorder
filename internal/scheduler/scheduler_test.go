@@ -36,13 +36,17 @@ func TestProgramme(t *testing.T) {
 		if got, _ = b.get(r); !got.PlaybackAvailable() || !got.ApplePlayable || got.Duration < 17*time.Minute || got.Bytes == 0 || len(got.Tracks) != 1 {
 			b.Errorf("%+v", got)
 		}
-		b.goTo("21:55:01")
-		b.expect(r, "recording", "scheduled started")
+		b.goTo("21:55")
+		if got := b.expect(r, "finalizing", "scheduled started"); got.State != StateEnding {
+			b.Errorf("%+v", got)
+		}
 		b.goTo("21:55:02")
-		b.expect(r, "finalizing", "scheduled started")
+		if got := b.expect(r, "finalizing", "scheduled started"); got.State != StateJoining {
+			b.Errorf("%+v", got)
+		}
 		b.goTo("21:55:10")
 		got = b.expect(r, "completed", "scheduled started finished")
-		if len(got.Parts) != 1 || got.Duration != time.Minute || got.Bytes != 5 || got.Open || !got.PlaybackAvailable() || !got.FinishedAt.Equal(b.at("21:55:03")) {
+		if len(got.Parts) != 1 || got.Duration != time.Minute || got.Bytes != 5 || got.State != StateDone || !got.PlaybackAvailable() || !got.FinishedAt.Equal(b.at("21:55:03")) {
 			b.Errorf("%+v", got)
 		}
 		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 thumbnail.jpg" {
@@ -149,7 +153,7 @@ func TestOneConnection(t *testing.T) {
 		b.lag = 12 * time.Second
 		b.skipTo("20:00")
 		b.goTo("21:44:41")
-		b.expect(one, "recording", "scheduled conflict started")
+		b.expect(one, "finalizing", "scheduled conflict started")
 		b.expect(two, "scheduled", "scheduled conflict")
 		b.goTo("21:44:42")
 		b.expect(two, "recording", "scheduled conflict started")
@@ -188,12 +192,12 @@ func TestWaitsAndMoves(t *testing.T) {
 		show := b.book("Two 03:00 Show")
 		b.guide("one 01:00 02:00 Film", "two 01:20 01:50 Show")
 		b.goTo("01:30")
-		if got := b.expect(show, "scheduled", "scheduled moved_by_guide conflict"); !got.Waiting {
+		if got := b.expect(show, "scheduled", "scheduled moved_by_guide conflict"); got.State != StateWaiting {
 			b.Errorf("%+v", got)
 		}
 		b.guide("one 01:00 02:00 Film", "two 02:30 03:00 Show")
 		b.goTo("02:20")
-		if got := b.expect(show, "scheduled", "scheduled moved_by_guide conflict moved_by_guide"); got.Waiting {
+		if got := b.expect(show, "scheduled", "scheduled moved_by_guide conflict moved_by_guide"); got.State != StateScheduled {
 			b.Errorf("%+v", got)
 		}
 		b.goTo("03:15")
@@ -213,7 +217,7 @@ func TestNeverGetsAPlace(t *testing.T) {
 		b.skipTo("20:00")
 		b.goTo("22:11")
 		got := b.expect(two, "failed conflict", "scheduled conflict failed")
-		if got.Open {
+		if got.State != StateDone {
 			b.Errorf("%+v", got)
 		}
 	})
@@ -232,7 +236,7 @@ func TestRestart(t *testing.T) {
 		b.skipTo("20:00")
 		b.goTo("20:20")
 		b.stop() // in the middle of the film and the news
-		if got, _ := b.get(film); got.Status != StatusRecording || !got.PlaybackAvailable() {
+		if got, _ := b.get(film); got.State != StateRecording || !got.PlaybackAvailable() {
 			b.Errorf("%+v", got)
 		}
 		b.goTo("20:50")
@@ -266,7 +270,7 @@ func TestRestartWhileFinalizing(t *testing.T) {
 		b.finalizer(func(f *fakeFinalizer) { f.noThumb = true })
 		b.goTo("00:33")
 		b.expect(r, "partial stopped_by_user", "scheduled started stopped finished")
-		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4" || !b.must(r).Open {
+		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4" || b.must(r).State != StateTidying {
 			b.Errorf("files: %s", f)
 		}
 		b.finalizer(func(f *fakeFinalizer) { f.noThumb = false })
@@ -276,7 +280,7 @@ func TestRestartWhileFinalizing(t *testing.T) {
 		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 thumbnail.jpg" {
 			b.Errorf("files: %s", f)
 		}
-		if got, _ := b.get(r); got.Open || len(b.fin.jobs) != 2 {
+		if got, _ := b.get(r); got.State != StateDone || len(b.fin.jobs) != 2 {
 			b.Errorf("%+v, %d jobs", got, len(b.fin.jobs))
 		}
 	})
@@ -301,7 +305,7 @@ func TestStopAndCancel(t *testing.T) {
 	onBench(t, func(b *bench) {
 		r := b.create(Request{ChannelID: b.channels["One"], Now: true})
 		b.goTo("00:10")
-		if err := b.s.Delete(b.Context(), r.ID); !errors.Is(err, ErrState) {
+		if err := b.delete(r.ID); !errors.Is(err, ErrState) {
 			b.Errorf("delete: %v", err)
 		}
 		for range 2 {
@@ -316,7 +320,7 @@ func TestStopAndCancel(t *testing.T) {
 			b.Error(err) // it was
 		}
 		dir := filepath.Join(b.cfg.Paths.Recordings, b.must(r).Dir)
-		if err := b.s.Delete(b.Context(), r.ID); err != nil {
+		if err := b.delete(r.ID); err != nil {
 			b.Fatal(err)
 		}
 		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
@@ -343,7 +347,7 @@ func TestStopAndCancel(t *testing.T) {
 		r = b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Minute})
 		b.goTo("00:23")
 		b.expect(r, "failed source_unavailable", "scheduled failed")
-		if err := b.s.Delete(b.Context(), r.ID); err != nil {
+		if err := b.delete(r.ID); err != nil {
 			b.Error(err)
 		}
 	})
@@ -359,10 +363,10 @@ func TestPendingFiles(t *testing.T) {
 		two := b.create(Request{ChannelID: b.channels["Two"], Now: true, Duration: time.Minute})
 		b.goTo("00:05")
 		got := b.expect(one, "completed", "scheduled started finished mp4_pending")
-		if !got.Open || !got.PlaybackAvailable() || len(got.Parts) > 0 {
+		if got.State != StatePending || !got.PlaybackAvailable() || len(got.Parts) > 0 {
 			b.Errorf("%+v", got)
 		}
-		if err := b.s.Delete(b.Context(), two.ID); err != nil {
+		if err := b.delete(two.ID); err != nil {
 			b.Fatal(err)
 		}
 		b.stop()
@@ -370,7 +374,7 @@ func TestPendingFiles(t *testing.T) {
 		b.start()
 		b.goTo("00:06")
 		got = b.expect(one, "completed", "scheduled started finished mp4_pending")
-		if got.Open || len(got.Parts) != 1 {
+		if got.State != StateDone || len(got.Parts) != 1 {
 			b.Errorf("%+v", got)
 		}
 	})
@@ -390,7 +394,7 @@ func TestMissingFolder(t *testing.T) {
 		b.goTo("02:00")
 		b.start()
 		b.goTo("02:30")
-		b.expect(r, "recording", "scheduled started")
+		b.expect(r, "finalizing", "scheduled started")
 		if err := os.Rename(away, b.cfg.Paths.Recordings); err != nil {
 			b.Fatal(err)
 		}
@@ -514,7 +518,7 @@ func TestCleanupTakesNoPlace(t *testing.T) {
 		b.start()
 		r := b.create(Request{ChannelID: b.channels["Two"], Now: true, Duration: time.Hour})
 		b.goTo("02:01")
-		b.expect(old, "recording", "scheduled started")
+		b.expect(old, "finalizing", "scheduled started")
 		b.expect(r, "recording", "scheduled started")
 	})
 }
@@ -589,9 +593,28 @@ func TestLongerAtTheLastMoment(t *testing.T) {
 		b.goTo("02:09")
 		b.expect(r, "recording", "scheduled started changed started changed")
 		b.goTo("02:11")
-		if got := b.expect(r, "completed", "scheduled started changed started changed finished"); len(b.started()) != 2 || got.Open {
+		if got := b.expect(r, "completed", "scheduled started changed started changed finished"); len(b.started()) != 2 || got.State != StateDone {
 			b.Errorf("%d captures, %+v", len(b.started()), got)
 		}
+	})
+}
+
+// If the later end has passed as well once that's noticed, the rest is missing.
+func TestLongerTooLate(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.lag = 30 * time.Second
+		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
+		b.goTo("00:30")
+		first := b.started()[0]
+		first.mu.Lock()
+		first.deaf = true
+		first.mu.Unlock()
+		b.goTo("00:59:59")
+		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("01:00:20"))}); err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("01:05")
+		b.expect(r, "partial gaps", "scheduled started changed finished")
 	})
 }
 
@@ -663,14 +686,14 @@ func TestWatchedRuns(t *testing.T) {
 			b.Errorf("files: %s", f)
 		}
 		b.goTo("08:02") // six hours after it was last used
-		if f := b.files(r); strings.Contains(f, "runs") || b.must(r).Open {
+		if f := b.files(r); strings.Contains(f, "runs") || b.must(r).State != StateDone {
 			b.Errorf("files: %s", f)
 		}
 
 		// It can be deleted all the same.
 		id, token = watch("08:30")
 		b.goTo("10:00")
-		if err := b.s.Delete(b.Context(), id); err != nil {
+		if err := b.delete(id); err != nil {
 			b.Fatal(err)
 		}
 		if _, err := b.viewers.File(token, "index.m3u8", func() {}); err == nil || b.viewers.Watched(id) {

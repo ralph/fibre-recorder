@@ -12,12 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/scheduler"
 )
 
 // withMedia books a recording and makes it look recorded: the scheduler
 // doesn't run here. files go into its folder.
-func (f *fixture) withMedia(t *testing.T, channel string, status scheduler.Status, files map[string]string) (id string) {
+func (f *fixture) withMedia(t *testing.T, channel string, state scheduler.State, outcome recorder.Outcome, files map[string]string) (id string) {
 	t.Helper()
 	rec := f.do("POST", "/api/v1/recordings", f.admin, `{"channel_id":"`+channel+`","now":true,"duration_seconds":60}`)
 	id = decode[recordingResp](t, rec.Body.String()).ID
@@ -25,7 +26,7 @@ func (f *fixture) withMedia(t *testing.T, channel string, status scheduler.Statu
 		t.Fatal(rec.Body)
 	}
 	dir := "2026/One [" + id[len(id)-8:] + "]"
-	if _, err := f.db.Exec(`UPDATE recordings SET status = ?, dir = ? WHERE id = ?`, string(status), dir, id); err != nil {
+	if _, err := f.db.Exec(`UPDATE recordings SET state = ?, outcome = ?, dir = ? WHERE id = ?`, string(state), string(outcome), dir, id); err != nil {
 		t.Fatal(err)
 	}
 	for name, text := range files {
@@ -57,7 +58,7 @@ func TestPlayback(t *testing.T) {
 	f := newFixture(t, nil)
 	_, one, two := f.withChannels(t)
 	list := "#EXTM3U\n#EXTINF:6,\n001/seg-00000.m4s\n"
-	running := f.withMedia(t, one, scheduler.StatusRecording, map[string]string{"runs/live.m3u8": list, "runs/001/seg-00000.m4s": "0123456789"})
+	running := f.withMedia(t, one, scheduler.StateRecording, "", map[string]string{"runs/live.m3u8": list, "runs/001/seg-00000.m4s": "0123456789"})
 	p := f.play(t, running, f.admin)
 	base, ok := strings.CutSuffix(p.URL, "index.m3u8")
 	if !ok || !strings.HasPrefix(base, "/media/s/") || !p.Live || p.Format != "hls" || !p.ExpiresAt.Equal(t0.Add(6*time.Hour)) {
@@ -90,7 +91,7 @@ func TestPlayback(t *testing.T) {
 	}
 	wantProblem(t, f.do("GET", p.URL, "", "", from("203.0.113.7:50000")), http.StatusForbidden, "public_address_refused")
 
-	finished := f.withMedia(t, two, scheduler.StatusCompleted, map[string]string{"index.m3u8": "index", "recording.mp4": "video", "thumbnail.jpg": "picture"})
+	finished := f.withMedia(t, two, scheduler.StateDone, recorder.Completed, map[string]string{"index.m3u8": "index", "recording.mp4": "video", "thumbnail.jpg": "picture"})
 	if p = f.play(t, finished, f.admin); p.Live {
 		t.Errorf("%+v", p)
 	}
@@ -116,8 +117,16 @@ func TestNothingToPlay(t *testing.T) {
 	f := newFixture(t, nil)
 	f.cfg.Recording.MaxConcurrent = 10
 	_, one, _ := f.withChannels(t)
-	for _, status := range []scheduler.Status{scheduler.StatusScheduled, scheduler.StatusRecording, scheduler.StatusFailed, scheduler.StatusCancelled} {
-		id := f.withMedia(t, one, status, nil)
+	for _, c := range []struct {
+		state   scheduler.State
+		outcome recorder.Outcome
+		files   map[string]string
+	}{
+		{scheduler.StateScheduled, "", nil}, {scheduler.StateRecording, "", nil},
+		{scheduler.StateDone, recorder.Failed, nil}, {scheduler.StateDone, scheduler.Cancelled, nil},
+		{scheduler.StateDeleting, recorder.Completed, map[string]string{"index.m3u8": "index"}},
+	} {
+		id := f.withMedia(t, one, c.state, c.outcome, c.files)
 		wantProblem(t, f.do("POST", "/api/v1/recordings/"+id+"/playback", f.admin, ""), http.StatusConflict, "invalid_state")
 		wantProblem(t, f.do("GET", "/api/v1/recordings/"+id+"/thumbnail", f.admin, ""), http.StatusNotFound, "not_found")
 	}
@@ -131,7 +140,7 @@ func TestNothingToPlay(t *testing.T) {
 func TestRevokedDeviceStopsWatching(t *testing.T) {
 	f := newFixture(t, nil)
 	_, one, _ := f.withChannels(t)
-	id := f.withMedia(t, one, scheduler.StatusCompleted, map[string]string{"index.m3u8": "index"})
+	id := f.withMedia(t, one, scheduler.StateDone, recorder.Completed, map[string]string{"index.m3u8": "index"})
 	code, _, err := f.auth.NewPairingCode(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +163,7 @@ func TestRevokedDeviceStopsWatching(t *testing.T) {
 func TestRevokedWhileSending(t *testing.T) {
 	f := newFixture(t, nil)
 	_, one, _ := f.withChannels(t)
-	id := f.withMedia(t, one, scheduler.StatusCompleted, map[string]string{"index.m3u8": "index", "recording.mp4": strings.Repeat("x", 64<<20)})
+	id := f.withMedia(t, one, scheduler.StateDone, recorder.Completed, map[string]string{"index.m3u8": "index", "recording.mp4": strings.Repeat("x", 64<<20)})
 	code, _, err := f.auth.NewPairingCode(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)

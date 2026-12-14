@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,22 +13,6 @@ import (
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/store"
 )
-
-// Status is where a recording is in its life (spec §5).
-type Status string
-
-const (
-	StatusScheduled  Status = "scheduled"
-	StatusRecording  Status = "recording"
-	StatusFinalizing Status = "finalizing"
-	StatusCompleted  Status = "completed"
-	StatusPartial    Status = "partial"
-	StatusFailed     Status = "failed"
-	StatusCancelled  Status = "cancelled"
-)
-
-// Statuses are all there are.
-var Statuses = []Status{StatusScheduled, StatusRecording, StatusFinalizing, StatusCompleted, StatusPartial, StatusFailed, StatusCancelled}
 
 // Origin is how a recording was booked.
 type Origin string
@@ -87,20 +70,24 @@ type Recording struct {
 	// EffectiveStart and EffectiveEnd have the padding, less what
 	// neighbours need of it.
 	EffectiveStart, EffectiveEnd time.Time
-	Waiting                      bool // it was time to start, but others were in the way
-	StoppedAt                    time.Time
-	Status                       Status
-	Outcome                      recorder.Outcome // what Status becomes once it's finalized
+	State                        State
+	Waited                       bool             // others were in the way when it was time to start
+	StoppedAt                    time.Time        // by the user
+	Outcome                      recorder.Outcome // empty until that's known
 	Reasons                      []recorder.Reason
 	ApplePlayable                bool
 	Duration                     time.Duration
 	Bytes                        int64
 	Tracks                       []recorder.Track
-	Parts                        []finalize.Part // none until it's finalized
+	Parts                        []finalize.Part // none until they're made
+	PendingReason                string          // why they can't be made yet: "no_space" or "error"
 	Dir                          string          // relative to the recordings folder
-	Open                         bool            // there's something left to do
 	StartedAt, FinishedAt        time.Time
 	CreatedAt, UpdatedAt         time.Time
+
+	// Phase tells more about the state: whether it's waiting for a place,
+	// or how the stream is doing. It isn't stored.
+	Phase recorder.Phase
 
 	// Of the channel's playlist: its id, and how many streams it allows at
 	// once (0: any number).
@@ -112,11 +99,6 @@ type Recording struct {
 	stored []any // the columns as they are in the database
 }
 
-// PlaybackAvailable reports whether there is something to play.
-func (r *Recording) PlaybackAvailable() bool {
-	return len(r.Tracks) > 0 && r.Status != StatusFailed && r.Status != StatusCancelled
-}
-
 // Event is something that happened to a recording.
 type Event struct {
 	At     time.Time
@@ -126,17 +108,17 @@ type Event struct {
 
 // columns are what changes over time, in the order of values and scan.
 const columns = `title, channel_id, follow_guide, guide_start, start_at, end_at, padding_before, padding_after, asked_at,
-	effective_start, effective_end, waiting, stopped_at, status, outcome, reasons, apple_playable,
-	duration_ms, bytes, tracks, parts, dir, open, started_at, finished_at`
+	effective_start, effective_end, state, waited, stopped_at, outcome, reasons, apple_playable,
+	duration_ms, bytes, tracks, parts, pending_reason, dir, started_at, finished_at`
 
 var columnNames = strings.FieldsFunc(columns, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 
 func (r *Recording) values() []any {
 	return []any{r.Title, store.Null(r.ChannelID), r.FollowGuide, when(r.GuideStart), when(r.Start), when(r.End),
 		int64(r.PaddingBefore / time.Second), int64(r.PaddingAfter / time.Second), when(r.AskedAt),
-		when(r.EffectiveStart), when(r.EffectiveEnd), r.Waiting, when(r.StoppedAt), string(r.Status), string(r.Outcome),
+		when(r.EffectiveStart), when(r.EffectiveEnd), string(r.State), r.Waited, when(r.StoppedAt), string(r.Outcome),
 		list(r.Reasons), r.ApplePlayable, r.Duration.Milliseconds(), r.Bytes,
-		list(r.Tracks), list(r.Parts), r.Dir, r.Open, when(r.StartedAt), when(r.FinishedAt)}
+		list(r.Tracks), list(r.Parts), r.PendingReason, r.Dir, when(r.StartedAt), when(r.FinishedAt)}
 }
 
 // when is t for a column, or NULL.
@@ -204,8 +186,8 @@ func scan(row store.Scanner) (*Recording, error) {
 	var before, after, millis int64
 	err := row.Scan(&r.ID, &r.Origin, &r.ChannelName, parsed{&r.Programme}, moment{&r.CreatedAt}, moment{&r.UpdatedAt},
 		&r.Title, &channel, &r.FollowGuide, moment{&r.GuideStart}, moment{&r.Start}, moment{&r.End}, &before, &after, moment{&r.AskedAt},
-		moment{&r.EffectiveStart}, moment{&r.EffectiveEnd}, &r.Waiting, moment{&r.StoppedAt}, &r.Status, &r.Outcome, parsed{&r.Reasons},
-		&r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.Dir, &r.Open,
+		moment{&r.EffectiveStart}, moment{&r.EffectiveEnd}, &r.State, &r.Waited, moment{&r.StoppedAt}, &r.Outcome, parsed{&r.Reasons},
+		&r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.PendingReason, &r.Dir,
 		moment{&r.StartedAt}, moment{&r.FinishedAt}, &r.playlist, &r.limit)
 	if err != nil {
 		return nil, err
@@ -220,27 +202,34 @@ func scan(row store.Scanner) (*Recording, error) {
 // querier is a *sql.DB or *sql.Tx.
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func load(ctx context.Context, q querier, id string) (*Recording, error) {
-	r, err := scan(q.QueryRowContext(ctx, selectRecording+`WHERE r.id = ?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+// load returns a recording as it is now.
+func load(ctx context.Context, q querier, now time.Time, id string) (*Recording, error) {
+	rs, err := find(ctx, q, now, `WHERE r.id = ?`, id)
+	if err == nil && len(rs) == 0 {
+		err = ErrNotFound
 	}
-	return r, err
+	if err != nil {
+		return nil, err
+	}
+	return rs[0], nil
 }
 
 // find returns the recordings that match where, which can have an order and a
-// limit.
-func find(ctx context.Context, q querier, where string, args ...any) ([]*Recording, error) {
+// limit, as they are now.
+func find(ctx context.Context, q querier, now time.Time, where string, args ...any) ([]*Recording, error) {
 	rows, err := q.QueryContext(ctx, selectRecording+where, args...)
-	return store.Collect(rows, err, scan)
+	rs, err := store.Collect(rows, err, scan)
+	for _, r := range rs {
+		r.lapse(now)
+	}
+	return rs, err
 }
 
 // findOpen returns the recordings with something left to do.
-func findOpen(ctx context.Context, q querier) ([]*Recording, error) {
-	return find(ctx, q, `WHERE open = 1 ORDER BY id`)
+func findOpen(ctx context.Context, q querier, now time.Time) ([]*Recording, error) {
+	return find(ctx, q, now, `WHERE state <> 'done' ORDER BY id`)
 }
 
 func insert(ctx context.Context, tx *sql.Tx, r *Recording) error {

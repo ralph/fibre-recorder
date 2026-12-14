@@ -746,3 +746,27 @@ func TestRunFile(t *testing.T) {
 		}
 	}
 }
+
+func TestPhase(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 60*sec, steps(
+			failure(2*sec),         // tried again at 3 s
+			times(2, media(6*sec)), // there at 9 and 15 s
+			failure(5*sec),         // at 20 s, tried again at 21 s
+			reopened(media(6*sec)),
+			boundary(format("h264 640", 6*sec)),
+			times(20, media(6*sec))))
+		c := b.rec.Start(t.Context(), b.job)
+		for _, s := range []struct {
+			at   time.Duration
+			want Phase
+		}{{sec, Connecting}, {3 * sec, Interrupted}, {10 * sec, Capturing}, {19 * sec, Capturing}, {22 * sec, Interrupted}, {28 * sec, Capturing}, {34 * sec, Capturing}} {
+			time.Sleep(time.Until(b.start.Add(s.at + sec/2)))
+			if got := c.Status().Phase; got != s.want {
+				t.Errorf("%s after %v, want %s", got, s.at, s.want)
+			}
+		}
+		c.Stop()
+		<-c.Done()
+	})
+}

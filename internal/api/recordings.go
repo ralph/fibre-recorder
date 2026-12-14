@@ -27,6 +27,8 @@ type recordingJSON struct {
 	EffectiveStart    time.Time            `json:"effective_start"`
 	EffectiveEnd      time.Time            `json:"effective_end"`
 	Status            scheduler.Status     `json:"status"`
+	Phase             recorder.Phase       `json:"phase,omitempty"`
+	Actions           []scheduler.Action   `json:"actions"`
 	Reasons           []recorder.Reason    `json:"reasons,omitempty"`
 	StoppedAt         time.Time            `json:"stopped_at,omitzero"`
 	PlaybackAvailable bool                 `json:"playback_available"`
@@ -34,10 +36,17 @@ type recordingJSON struct {
 	DurationSeconds   float64              `json:"duration_seconds"`
 	Bytes             int64                `json:"bytes"`
 	Tracks            []trackJSON          `json:"tracks,omitempty"`
+	VideoFile         *videoFileJSON       `json:"video_file,omitempty"`
 	StartedAt         time.Time            `json:"started_at,omitzero"`
 	FinishedAt        time.Time            `json:"finished_at,omitzero"`
 	CreatedAt         time.Time            `json:"created_at"`
 	UpdatedAt         time.Time            `json:"updated_at"`
+}
+
+// videoFileJSON is how far the files are that outlive the recording.
+type videoFileJSON struct {
+	State  scheduler.FileState `json:"state"`
+	Reason string              `json:"reason,omitempty"`
 }
 
 // recordingDetailJSON is one recording on its own.
@@ -73,13 +82,17 @@ type eventJSON struct {
 }
 
 func toRecordingJSON(r *scheduler.Recording) recordingJSON {
+	var file *videoFileJSON
+	if state := r.Files(); state != "" {
+		file = &videoFileJSON{state, r.PendingReason}
+	}
 	return recordingJSON{
 		ID: r.ID, Origin: r.Origin, Title: r.Title, ChannelID: r.ChannelID, ChannelName: r.ChannelName, Programme: r.Programme,
 		FollowGuide: r.FollowGuide, StartAt: r.Start, EndAt: r.End,
 		PaddingBefore: int(r.PaddingBefore / time.Second), PaddingAfter: int(r.PaddingAfter / time.Second),
-		EffectiveStart: r.EffectiveStart, EffectiveEnd: r.EffectiveEnd, Status: r.Status, Reasons: r.Reasons, StoppedAt: r.StoppedAt,
+		EffectiveStart: r.EffectiveStart, EffectiveEnd: r.EffectiveEnd, Status: r.Status(), Phase: r.Phase, Actions: r.Actions(), Reasons: r.Reasons, StoppedAt: r.StoppedAt,
 		PlaybackAvailable: r.PlaybackAvailable(), ApplePlayable: r.ApplePlayable, DurationSeconds: r.Duration.Seconds(), Bytes: r.Bytes,
-		Tracks: toTracksJSON(r.Tracks), StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		Tracks: toTracksJSON(r.Tracks), VideoFile: file, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }
 
@@ -115,7 +128,7 @@ func (s *server) recordingError(w http.ResponseWriter, r *http.Request, err erro
 		}
 		others := make([]other, len(conflict.Recordings))
 		for i, o := range conflict.Recordings {
-			others[i] = other{o.ID, o.Title, o.ChannelName, o.EffectiveStart, o.EffectiveEnd, o.Status}
+			others[i] = other{o.ID, o.Title, o.ChannelName, o.EffectiveStart, o.EffectiveEnd, o.Status()}
 		}
 		problemWith(w, http.StatusConflict, codeConflict, err.Error(), map[string]any{"recordings": others})
 	case errors.Is(err, scheduler.ErrNotFound):
@@ -261,9 +274,13 @@ func (s *server) cancelRecording(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteRecording(w http.ResponseWriter, r *http.Request) {
-	if err := s.Recordings.Delete(r.Context(), r.PathValue("id")); err != nil {
+	left, err := s.Recordings.Delete(r.Context(), r.PathValue("id"))
+	switch {
+	case err != nil:
 		s.recordingError(w, r, err)
-		return
+	case left != nil:
+		writeJSON(w, http.StatusAccepted, toRecordingJSON(left))
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
-	w.WriteHeader(http.StatusNoContent)
 }

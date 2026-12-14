@@ -84,7 +84,7 @@ func TestRecordsForReal(t *testing.T) {
 	defer stop()
 
 	var events []Event
-	for deadline := time.Now().Add(40 * time.Second); r.Open; time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(40 * time.Second); r.State != StateDone; time.Sleep(50 * time.Millisecond) {
 		if r, events, err = s.Get(t.Context(), r.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ func TestRecordsForReal(t *testing.T) {
 	for _, e := range events {
 		kinds = append(kinds, e.Kind)
 	}
-	if r.Status != StatusCompleted || !r.PlaybackAvailable() || !r.ApplePlayable || r.Duration < 9*time.Second || len(r.Parts) != 1 || len(r.Tracks) != 2 {
+	if r.Status() != StatusCompleted || !r.PlaybackAvailable() || !r.ApplePlayable || r.Duration < 9*time.Second || len(r.Parts) != 1 || len(r.Tracks) != 2 {
 		t.Errorf("%+v", r)
 	}
 	if !slices.Contains(kinds, recorder.Started) || kinds[len(kinds)-1] != EventFinished {

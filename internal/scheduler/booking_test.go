@@ -70,8 +70,8 @@ func TestTooManyScheduled(t *testing.T) {
 		r := b.create(Request{ChannelID: b.channels["One"], Start: b.at("10:00"), End: b.at("11:00")})
 		b.stop()
 		if _, err := b.st.DB().Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-			INSERT INTO recordings (id, origin, title, channel_name, follow_guide, start_at, end_at, padding_before, padding_after, asked_at, effective_start, effective_end, status, open, created_at, updated_at)
-			SELECT id || i, origin, title, channel_name, 0, start_at, end_at, 0, 0, asked_at, effective_start, effective_end, status, 1, created_at, updated_at FROM recordings, n WHERE id = ?`,
+			INSERT INTO recordings (id, origin, title, channel_name, follow_guide, start_at, end_at, padding_before, padding_after, asked_at, effective_start, effective_end, state, created_at, updated_at)
+			SELECT id || i, origin, title, channel_name, 0, start_at, end_at, 0, 0, asked_at, effective_start, effective_end, state, created_at, updated_at FROM recordings, n WHERE id = ?`,
 			MaxScheduled-1, r.ID); err != nil {
 			b.Fatal(err)
 		}
@@ -98,7 +98,7 @@ func TestIdempotency(t *testing.T) {
 		}
 		b.goTo("00:10")
 		again, created, err := b.s.Create(b.Context(), req, "a")
-		if err != nil || created || again.ID != first.ID || again.Status != StatusRecording {
+		if err != nil || created || again.ID != first.ID || again.State != StateRecording {
 			b.Errorf("%+v, %v, %v", again, created, err)
 		}
 		other := req
@@ -134,7 +134,7 @@ func TestIdempotency(t *testing.T) {
 			b.Error(created, err)
 		}
 		// The key of a deleted recording doesn't book it again.
-		if err := b.s.Delete(b.Context(), first.ID); err != nil {
+		if err := b.delete(first.ID); err != nil {
 			b.Fatal(err)
 		}
 		if _, _, err := b.s.Create(b.Context(), req, "a"); !errors.Is(err, ErrKeyReused) {
@@ -263,10 +263,10 @@ func TestLongerAgainstOthers(t *testing.T) {
 func TestDelete(t *testing.T) {
 	onBench(t, func(b *bench) {
 		r := b.create(Request{ChannelID: b.channels["One"], Start: b.at("01:00"), End: b.at("02:00")})
-		if err := b.s.Delete(b.Context(), r.ID); err != nil {
+		if err := b.delete(r.ID); err != nil {
 			b.Fatal(err)
 		}
-		if err := b.s.Delete(b.Context(), r.ID); !errors.Is(err, ErrNotFound) {
+		if err := b.delete(r.ID); !errors.Is(err, ErrNotFound) {
 			b.Error(err)
 		}
 		b.goTo("01:30")
@@ -286,7 +286,7 @@ func TestDelete(t *testing.T) {
 			if _, err := b.st.DB().Exec(`UPDATE recordings SET dir = ? WHERE id = ?`, bad, r.ID); err != nil {
 				b.Fatal(err)
 			}
-			if err := b.s.Delete(b.Context(), r.ID); err == nil {
+			if err := b.delete(r.ID); err == nil {
 				b.Errorf("%q was deleted", bad)
 			}
 		}
@@ -296,7 +296,7 @@ func TestDelete(t *testing.T) {
 		if _, err := b.st.DB().Exec(`UPDATE recordings SET dir = ? WHERE id = ?`, dir, r.ID); err != nil {
 			b.Fatal(err)
 		}
-		if err := b.s.Delete(b.Context(), r.ID); err != nil {
+		if err := b.delete(r.ID); err != nil {
 			b.Error(err)
 		}
 	})
