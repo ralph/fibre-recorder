@@ -10,6 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/store"
 )
 
@@ -48,18 +50,18 @@ func TestCreateRefuses(t *testing.T) {
 			"following with an end":     {Request{ChannelID: one, Now: true, End: end, FollowGuide: new(true)}, ErrInvalid},
 			"far away":                  {Request{ChannelID: one, Start: start.AddDate(8000, 0, 0), End: end.AddDate(8000, 0, 0)}, ErrInvalid},
 		} {
-			if _, _, err := b.s.Create(b.Context(), c.req, "key"); !errors.Is(err, c.want) {
+			if _, _, err := b.s.Create(b.Context(), auth.Admin, c.req, "key"); !errors.Is(err, c.want) {
 				b.Errorf("%s: %v", name, err)
 			}
 		}
-		if all, err := b.s.List(b.Context(), Filter{}, "", 10); err != nil || len(all) != 0 {
+		if all, err := b.s.List(b.Context(), auth.Admin, Filter{}, "", 10); err != nil || len(all) != 0 {
 			b.Errorf("%d recordings, %v", len(all), err)
 		}
 		// The playlist doesn't have it any more.
 		if _, err := b.st.DB().Exec(`UPDATE channels SET gone_at = ? WHERE id = ?`, store.Time(time.Now()), one); err != nil {
 			b.Fatal(err)
 		}
-		if _, _, err := b.s.Create(b.Context(), Request{ChannelID: one, Start: start, End: end}, ""); !errors.Is(err, ErrInvalid) {
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, Request{ChannelID: one, Start: start, End: end}, ""); !errors.Is(err, ErrInvalid) {
 			b.Errorf("a channel that's gone: %v", err)
 		}
 	})
@@ -76,14 +78,14 @@ func TestTooManyScheduled(t *testing.T) {
 			b.Fatal(err)
 		}
 		req := Request{ChannelID: b.channels["One"], Start: b.at("12:00"), End: b.at("13:00")}
-		if _, _, err := b.s.Create(b.Context(), req, ""); !errors.Is(err, ErrTooMany) {
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, ""); !errors.Is(err, ErrTooMany) {
 			b.Error(err)
 		}
-		if _, err := b.s.Cancel(b.Context(), r.ID); err != nil {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, r.ID); err != nil {
 			b.Fatal(err)
 		}
 		// The others are in each other's way, but that isn't its fault.
-		if _, _, err := b.s.Create(b.Context(), req, ""); err != nil {
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, ""); err != nil {
 			b.Error(err)
 		}
 	})
@@ -92,44 +94,44 @@ func TestTooManyScheduled(t *testing.T) {
 func TestIdempotency(t *testing.T) {
 	onBench(t, func(b *bench) {
 		req := Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour}
-		first, created, err := b.s.Create(b.Context(), req, "a")
+		first, created, err := b.s.Create(b.Context(), auth.Admin, req, "a")
 		if err != nil || !created {
 			b.Fatal(err)
 		}
 		b.goTo("00:10")
-		again, created, err := b.s.Create(b.Context(), req, "a")
+		again, created, err := b.s.Create(b.Context(), auth.Admin, req, "a")
 		if err != nil || created || again.ID != first.ID || again.State != StateRecording {
 			b.Errorf("%+v, %v, %v", again, created, err)
 		}
 		other := req
 		other.Duration = 2 * time.Hour
-		if _, _, err := b.s.Create(b.Context(), other, "a"); !errors.Is(err, ErrKeyReused) {
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, other, "a"); !errors.Is(err, ErrKeyReused) {
 			b.Error(err)
 		}
-		if _, _, err := b.s.Create(b.Context(), req, strings.Repeat("a", MaxKey+1)); !errors.Is(err, ErrInvalid) {
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, strings.Repeat("a", MaxKey+1)); !errors.Is(err, ErrInvalid) {
 			b.Error(err)
 		}
 		// The same moment in another time zone is the same.
 		at := Request{ChannelID: b.channels["Two"], Start: b.at("10:00"), End: b.at("11:00")}
-		if _, _, err := b.s.Create(b.Context(), at, "z"); err != nil {
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, at, "z"); err != nil {
 			b.Fatal(err)
 		}
 		zone := time.FixedZone("", 3600)
 		at.Start, at.End = at.Start.In(zone), at.End.In(zone)
-		if _, created, err := b.s.Create(b.Context(), at, "z"); err != nil || created {
+		if _, created, err := b.s.Create(b.Context(), auth.Admin, at, "z"); err != nil || created {
 			b.Error(created, err)
 		}
 		// A booking that was refused can be sent again.
-		b.cfg.Recording.MaxConcurrent = 1
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 		var conflict *ConflictError
-		if _, _, err := b.s.Create(b.Context(), req, "b"); !errors.As(err, &conflict) {
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, "b"); !errors.As(err, &conflict) {
 			b.Error(err)
 		}
-		if _, err := b.s.Cancel(b.Context(), first.ID); err != nil {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, first.ID); err != nil {
 			b.Fatal(err)
 		}
 		b.goTo("00:11")
-		second, created, err := b.s.Create(b.Context(), req, "b")
+		second, created, err := b.s.Create(b.Context(), auth.Admin, req, "b")
 		if err != nil || !created {
 			b.Error(created, err)
 		}
@@ -137,15 +139,15 @@ func TestIdempotency(t *testing.T) {
 		if err := b.delete(first.ID); err != nil {
 			b.Fatal(err)
 		}
-		if _, _, err := b.s.Create(b.Context(), req, "a"); !errors.Is(err, ErrKeyReused) {
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, "a"); !errors.Is(err, ErrKeyReused) {
 			b.Error(err)
 		}
-		if _, err := b.s.Cancel(b.Context(), second.ID); err != nil {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, second.ID); err != nil {
 			b.Fatal(err)
 		}
 		b.goTo("00:12")
 		time.Sleep(24 * time.Hour)
-		if _, created, err := b.s.Create(b.Context(), req, "a"); err != nil || !created {
+		if _, created, err := b.s.Create(b.Context(), auth.Admin, req, "a"); err != nil || !created {
 			b.Errorf("a day later: %v, %v", created, err)
 		}
 	})
@@ -184,7 +186,7 @@ func TestUpdate(t *testing.T) {
 		film, _, news := b.book("One 20:15 Film"), b.book("Two 20:15 Show"), b.book("Three 22:00 News")
 		update := func(r *Recording, c Change) error {
 			b.Helper()
-			_, err := b.s.Update(b.Context(), r.ID, c)
+			_, err := b.s.Update(b.Context(), auth.Admin, r.ID, c)
 			synctest.Wait()
 			return err
 		}
@@ -240,18 +242,18 @@ func TestUpdate(t *testing.T) {
 // padding, but not of another one.
 func TestLongerAgainstOthers(t *testing.T) {
 	onBench(t, func(b *bench) {
-		b.cfg.Recording.MaxConcurrent = 1
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 		one := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: 10 * time.Minute})
 		two := b.create(Request{ChannelID: b.channels["Two"], Start: b.at("00:20"), End: b.at("00:30")})
 		b.window(two, "00:18:00-00:40:00")
-		if _, err := b.s.Update(b.Context(), one.ID, Change{End: new(b.at("00:20"))}); err != nil {
+		if _, err := b.s.Update(b.Context(), auth.Admin, one.ID, Change{End: new(b.at("00:20"))}); err != nil {
 			b.Fatal(err)
 		}
 		synctest.Wait()
 		b.window(one, "00:00:00-00:19:30")
 		b.window(two, "00:20:00-00:40:00")
 		var conflict *ConflictError
-		if _, err := b.s.Update(b.Context(), one.ID, Change{End: new(b.at("00:21"))}); !errors.As(err, &conflict) || len(conflict.Recordings) != 1 || conflict.Recordings[0].ID != two.ID {
+		if _, err := b.s.Update(b.Context(), auth.Admin, one.ID, Change{End: new(b.at("00:21"))}); !errors.As(err, &conflict) || len(conflict.Recordings) != 1 || conflict.Recordings[0].ID != two.ID {
 			b.Errorf("%v", err)
 		}
 		b.goTo("00:45")
@@ -310,7 +312,7 @@ func TestList(t *testing.T) {
 			ids = append(ids, r.ID)
 			time.Sleep(time.Second)
 		}
-		if _, err := b.s.Cancel(b.Context(), ids[0]); err != nil {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, ids[0]); err != nil {
 			b.Fatal(err)
 		}
 		for _, c := range []struct {
@@ -329,7 +331,7 @@ func TestList(t *testing.T) {
 			if c.after >= 0 {
 				after = ids[c.after]
 			}
-			got, err := b.s.List(b.Context(), c.f, after, c.limit)
+			got, err := b.s.List(b.Context(), auth.Admin, c.f, after, c.limit)
 			if err != nil {
 				b.Fatal(err)
 			}

@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/recorder"
@@ -60,7 +62,7 @@ type walk struct {
 
 func (w *walk) look() *Recording {
 	w.Helper()
-	got, events, err := w.s.Get(w.Context(), w.r.ID)
+	got, events, err := w.s.Get(w.Context(), auth.Admin, w.r.ID)
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
@@ -133,7 +135,7 @@ func (w *walk) do(op string) {
 	}
 	switch op {
 	case "stop":
-		got, err := w.s.Cancel(w.Context(), w.r.ID)
+		got, err := w.s.Cancel(w.Context(), auth.Admin, w.r.ID)
 		if before.Status() != StatusFinalizing && before.StoppedAt.IsZero() { // else it changes nothing
 			w.agree(before, ActionCancel, err)
 		} else if err != nil && before.State != StateDeleting {
@@ -142,12 +144,12 @@ func (w *walk) do(op string) {
 		w.stopped = w.stopped || err == nil && !got.StoppedAt.IsZero()
 	case "extend":
 		end := before.End.Add(5 * time.Minute)
-		_, err := w.s.Update(w.Context(), w.r.ID, Change{End: &end})
+		_, err := w.s.Update(w.Context(), auth.Admin, w.r.ID, Change{End: &end})
 		if conflict := new(ConflictError); !errors.As(err, &conflict) {
 			w.agree(before, ActionExtend, err)
 		}
 	case "delete":
-		left, err := w.s.Delete(w.Context(), w.r.ID)
+		left, err := w.s.Delete(w.Context(), auth.Admin, w.r.ID)
 		if before.State != StateDeleting {
 			w.agree(before, ActionDelete, err)
 		}
@@ -246,7 +248,7 @@ func TestExplore(t *testing.T) {
 // With room for one, what happens to a recording is no harm to the next.
 func TestExploreNext(t *testing.T) {
 	sequences(t, []string{"stop", "extend", "delete", "crash", "sec", "end"}, func(b *bench, path []string) {
-		b.cfg.Recording.MaxConcurrent = 1
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 		w := b.walk()
 		next := b.create(Request{ChannelID: b.channels["Two"], Start: b.at("00:11"), End: b.at("00:20")})
 		for _, op := range path {
@@ -265,6 +267,79 @@ func TestExploreNext(t *testing.T) {
 				if c.job.Source != nil && d.job.Source != nil && c.began.Before(d.ended) {
 					b.Errorf("two connections at once: %s began at %v, %s ended at %v", c.job.Dir, c.began, d.job.Dir, d.ended)
 				}
+			}
+		}
+	})
+}
+
+// Two people with separate recordings: whatever they do, each has what they
+// have booked until they delete it themselves, and nothing is left then.
+func TestExplorePeople(t *testing.T) {
+	ops := []string{"crash", "end"}
+	for _, who := range []string{"ada", "ben"} {
+		ops = append(ops, who+" books", who+" stops", who+" deletes")
+	}
+	sequences(t, ops, func(b *bench, path []string) {
+		people := []string{b.person("ada"), b.person("ben")}
+		b.guide("one 00:00 00:15 Film")
+		b.set(func(c *config.Recording) { c.Separate, c.MaxConcurrent = true, 9 })
+		b.goTo("00:01")
+		wants := map[string]map[string]bool{} // by recording
+		last := map[string]string{}
+		do := func(op string) {
+			who, what, _ := strings.Cut(op, " ")
+			r := &Recording{ID: last[who]}
+			before := b.sees(who, r)
+			agree := func(a Action, err error) {
+				if listed := before != nil && slices.Contains(before.Actions(), a); listed != (err == nil) {
+					b.Errorf("%s: %+v, %v", op, before, err)
+				}
+			}
+			switch {
+			case op == "crash":
+				b.crash()
+			case op == "end":
+				time.Sleep(26 * time.Minute)
+			case what == "books":
+				r, created := b.books(who, Request{ChannelID: b.channels["One"], Now: true})
+				if created != (wants[r.ID] == nil) {
+					b.Errorf("created: %v, wanted by %v", created, wants[r.ID])
+				}
+				if created {
+					wants[r.ID] = map[string]bool{}
+				}
+				wants[r.ID][who], last[who] = true, r.ID
+			case what == "stops":
+				if before == nil || before.claims() {
+					_, err := b.s.Cancel(b.Context(), who, r.ID)
+					agree(ActionCancel, err)
+				}
+			case what == "deletes":
+				_, err := b.s.Delete(b.Context(), who, r.ID)
+				agree(ActionDelete, err)
+				if err == nil {
+					delete(wants[r.ID], who)
+				}
+			}
+			synctest.Wait()
+			for id, by := range wants {
+				for _, who := range people {
+					if got := b.sees(who, &Recording{ID: id}); (got != nil) != by[who] || got != nil && names(got) != who {
+						b.Errorf("after %s, %s sees %+v", op, who, got)
+					}
+				}
+			}
+		}
+		do("ada books")
+		for _, op := range path {
+			do(op)
+		}
+		time.Sleep(90 * time.Minute) // without a guide, it's an hour
+		synctest.Wait()
+		for id, by := range wants {
+			got := b.sees(auth.Admin, &Recording{ID: id})
+			if (got != nil) != (len(by) > 0) || got != nil && (got.State != StateDone || !got.PlaybackAvailable() || len(got.People) != len(by)) {
+				b.Errorf("wanted by %v: %+v", by, got)
 			}
 		}
 	})

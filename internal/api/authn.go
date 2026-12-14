@@ -14,6 +14,7 @@ import (
 type Caller struct {
 	Admin    bool
 	DeviceID string
+	Person   auth.Person
 }
 
 // String names the caller for logs.
@@ -53,7 +54,7 @@ func (s *server) authed(next http.Handler) http.Handler {
 			problem(w, http.StatusUnauthorized, codeUnauthorized, "send Authorization: Bearer <token>")
 			return
 		}
-		c := Caller{Admin: true}
+		c := Caller{Admin: true, Person: auth.Person{ID: auth.Admin, Name: auth.Admin}}
 		if !s.Admin.Matches(token) {
 			d, err := s.Auth.Authenticate(r.Context(), token)
 			if errors.Is(err, auth.ErrBadToken) {
@@ -65,7 +66,7 @@ func (s *server) authed(next http.Handler) http.Handler {
 				s.internalError(w, r, err)
 				return
 			}
-			c = Caller{DeviceID: d.ID}
+			c = Caller{DeviceID: d.ID, Person: d.Person}
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
 	})

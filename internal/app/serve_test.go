@@ -205,7 +205,7 @@ func TestFirstPairingCode(t *testing.T) {
 		if logCode(t, cfg, devices) != "" {
 			t.Error("a code was logged in internet mode")
 		}
-		if _, _, err := devices.Pair(context.Background(), code, "first"); !errors.Is(err, auth.ErrInvalidCode) {
+		if _, _, err := devices.Pair(context.Background(), code, "first", "Ada"); !errors.Is(err, auth.ErrInvalidCode) {
 			t.Errorf("the LAN code still pairs in internet mode: %v", err)
 		}
 	})
@@ -214,7 +214,7 @@ func TestFirstPairingCode(t *testing.T) {
 		if code == "" {
 			t.Fatal("no code logged in LAN mode")
 		}
-		if _, _, err := devices.Pair(context.Background(), code, "first"); err != nil {
+		if _, _, err := devices.Pair(context.Background(), code, "first", "Ada"); err != nil {
 			t.Fatalf("the logged code doesn't pair: %v", err)
 		}
 		if logCode(t, config.Defaults("linux", ""), devices) != "" {

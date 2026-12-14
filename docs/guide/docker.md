@@ -28,13 +28,13 @@ docker compose logs
 
 ## Pair Fibre Tuner
 
-The container's log has a pairing code. It's valid for five minutes and works once. For another one, restart the container, or run:
+The container's log has a pairing code. It's valid for five minutes and works once. For another one, run:
 
 ```bash
 docker exec fibre-recorder fibre-recorder pair
 ```
 
-Fibre Tuner finds the recorder by itself. If it doesn't, enter the address, e.g. `192.168.1.5:8080`. Paired once, it works on all your devices with the same iCloud account.
+Fibre Tuner finds the recorder by itself. If it doesn't, enter the address, e.g. `192.168.1.5:8080`. Paired once, it works on all your devices with the same iCloud account. Others in your household pair their own app, each with a code and a name of their own. Everybody sees all recordings then, unless you set [`recording.separate`](configuration.md#recording).
 
 ## Settings
 

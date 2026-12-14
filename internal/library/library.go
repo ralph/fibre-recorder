@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/egress"
@@ -229,7 +231,7 @@ func normalize(in Input) ([]column, error) {
 	return cols, nil
 }
 
-const playlistColumns = `p.id, p.name, coalesce(p.client_ref, ''), p.url, coalesce(p.guide_url, ''), coalesce(p.m3u_guide_url, ''),
+const playlistColumns = `p.id, l.name, coalesce(l.client_ref, ''), p.url, coalesce(p.guide_url, ''), coalesce(p.m3u_guide_url, ''),
 	coalesce(p.connection_limit, 0), p.created_at, p.updated_at,
 	coalesce(p.playlist_refreshed_at, ''), p.playlist_next_at, coalesce(p.playlist_error, ''), p.playlist_failures, p.playlist_generation,
 	coalesce(p.guide_refreshed_at, ''), p.guide_next_at, coalesce(p.guide_error, ''), p.guide_failures, p.guide_generation,
@@ -255,158 +257,230 @@ func scanPlaylist(row store.Scanner) (Playlist, error) {
 	return p, nil
 }
 
-// Get returns one playlist.
-func (l *Library) Get(ctx context.Context, id string) (Playlist, error) {
-	p, err := scanPlaylist(l.db.QueryRowContext(ctx, `SELECT `+playlistColumns+` FROM playlists p WHERE p.id = ?`, id))
+// fromPlaylists are the playlists somebody has (?1), each with what they
+// call it; the admin has all, and calls them what the others do.
+const fromPlaylists = ` FROM playlists p JOIN playlist_people l ON l.playlist_id = p.id AND l.person_id = (SELECT person_id FROM playlist_people
+	WHERE playlist_id = p.id AND (person_id = ?1 OR ?1 = '` + auth.Admin + `') ORDER BY person_id <> ?1, person_id LIMIT 1)`
+
+// Has is the condition in SQL for somebody (?1) to have the channel c in one
+// of their playlists.
+const Has = `(?1 = '` + auth.Admin + `' OR EXISTS (SELECT 1 FROM playlist_people WHERE playlist_id = c.playlist_id AND person_id = ?1))`
+
+// Get returns one of somebody's playlists.
+func (l *Library) Get(ctx context.Context, by, id string) (Playlist, error) {
+	p, err := scanPlaylist(l.db.QueryRowContext(ctx, `SELECT `+playlistColumns+fromPlaylists+` WHERE p.id = ?`, by, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Playlist{}, ErrNotFound
 	}
 	return p, err
 }
 
-// List returns up to limit playlists after the id after, in id order.
-func (l *Library) List(ctx context.Context, after string, limit int) ([]Playlist, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT `+playlistColumns+` FROM playlists p WHERE p.id > ? ORDER BY p.id LIMIT ?`, after, limit)
+// List returns up to limit of somebody's playlists after the id after, in id
+// order.
+func (l *Library) List(ctx context.Context, by, after string, limit int) ([]Playlist, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT `+playlistColumns+fromPlaylists+` WHERE p.id > ? ORDER BY p.id LIMIT ?`, by, after, limit)
 	return store.Collect(rows, err, scanPlaylist)
 }
 
-// Add stores a new playlist and schedules its first refresh. A client_ref
-// the library already has replaces that playlist instead (created false),
-// fields left out included: a client syncing its playlists to several
-// devices adds each once, with its whole current state.
-func (l *Library) Add(ctx context.Context, in Input) (p Playlist, created bool, err error) {
+// Add gives somebody a playlist, and schedules its first refresh if it's new
+// (created). It isn't if somebody else has added the address before: then
+// both have that playlist.
+//
+// Nor is it if this person has one with the same client_ref. That gets
+// replaced, fields left out included: a client syncing its playlists to
+// several devices adds each once, with its whole current state. But what is
+// the same as the last time doesn't undo what others have changed since.
+func (l *Library) Add(ctx context.Context, by string, in Input) (p Playlist, created bool, err error) {
 	if in.Name == nil || in.URL == nil {
 		return Playlist{}, false, invalid("name and url are required")
 	}
+	in.ClientRef = cmp.Or(in.ClientRef, new(string))
+	in.GuideURL = cmp.Or(in.GuideURL, new(string))
+	in.ConnectionLimit = cmp.Or(in.ConnectionLimit, new(int))
 	cols, err := normalize(in)
 	if err != nil {
 		return Playlist{}, false, err
 	}
-	ref := ""
-	if in.ClientRef != nil {
-		ref = strings.TrimSpace(*in.ClientRef)
-	}
-	if ref != "" {
-		if p, err := l.replace(ctx, ref, in); !errors.Is(err, ErrNotFound) {
-			return p, false, err
+	var id string
+	err = l.tx(ctx, func(tx *sql.Tx) error {
+		// find sets id, if there is one.
+		find := func(query string, args ...any) error {
+			err := tx.QueryRowContext(ctx, query, args...).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
 		}
-	}
-	id, err := l.insert(ctx, cols, ref)
-	if ref != "" && (store.IsUnique(err) || errors.Is(err, errRefExists)) {
-		// Another device added the same client_ref meanwhile.
-		p, err := l.replace(ctx, ref, in)
-		return p, false, err
-	}
+		if err := find(`SELECT playlist_id FROM playlist_people WHERE person_id = ? AND client_ref = ?`, by, value(cols, "client_ref")); err != nil {
+			return err
+		}
+		if id != "" {
+			news, err := pick(ctx, tx, cols, `SELECT url IS NOT ?, guide_url IS NOT ?, connection_limit IS NOT ? FROM playlist_people WHERE playlist_id = ? AND person_id = ?`,
+				value(cols, "url"), value(cols, "guide_url"), value(cols, "connection_limit"), id, by)
+			if err != nil {
+				return err
+			}
+			return errors.Join(l.change(ctx, tx, id, news), noted(ctx, tx, id, by, cols))
+		}
+		if err := find(`SELECT id FROM playlists p WHERE url = ? AND NOT EXISTS (SELECT 1 FROM playlist_people WHERE playlist_id = p.id AND person_id = ?) ORDER BY id LIMIT 1`,
+			value(cols, "url"), by); err != nil {
+			return err
+		}
+		if id != "" {
+			// It may say what the others haven't.
+			news, err := pick(ctx, tx, cols, `SELECT false, guide_url IS NULL, connection_limit IS NULL FROM playlists WHERE id = ?`, id)
+			if err != nil {
+				return err
+			}
+			return errors.Join(l.change(ctx, tx, id, news), joined(ctx, tx, id, by, cols))
+		}
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM playlists`).Scan(&n); err != nil {
+			return err
+		}
+		if n >= MaxPlaylists {
+			return ErrTooMany
+		}
+		id, created = uuid.Must(uuid.NewV7()).String(), true
+		now := store.Time(l.clk.Now())
+		_, err := tx.ExecContext(ctx, `INSERT INTO playlists (id, url, guide_url, connection_limit, created_at, updated_at, playlist_next_at, guide_next_at)
+			VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?5, ?5)`, id, value(cols, "url"), value(cols, "guide_url"), value(cols, "connection_limit"), now)
+		return errors.Join(err, joined(ctx, tx, id, by, cols))
+	})
 	if err != nil {
 		return Playlist{}, false, err
 	}
 	l.poke()
-	p, err = l.Get(ctx, id)
-	return p, true, err
+	p, err = l.Get(ctx, by, id)
+	return p, created, err
 }
 
-// replace updates the playlist with client_ref ref to in, clearing the
-// optional fields in leaves out. ErrNotFound: no such client_ref.
-func (l *Library) replace(ctx context.Context, ref string, in Input) (Playlist, error) {
-	var id string
-	err := l.db.QueryRowContext(ctx, `SELECT id FROM playlists WHERE client_ref = ?`, ref).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Playlist{}, ErrNotFound
-	}
+// tx runs f in a transaction, which nobody else writes in between.
+func (l *Library) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
+	tx, err := l.db.BeginTx(ctx, nil) // takes the write lock (_txlock=immediate)
 	if err != nil {
-		return Playlist{}, err
-	}
-	in.GuideURL = cmp.Or(in.GuideURL, new(string))
-	in.ConnectionLimit = cmp.Or(in.ConnectionLimit, new(int))
-	return l.Update(ctx, id, in)
-}
-
-// errRefExists is an insert whose client_ref is taken: replace instead.
-var errRefExists = errors.New("client_ref exists")
-
-func (l *Library) insert(ctx context.Context, cols []column, ref string) (string, error) {
-	tx, err := l.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
+		return err
 	}
 	defer tx.Rollback()
-	// Checked in the transaction, before the cap: a second device adding
-	// the same playlist at 99 playlists must update, not hit the limit.
-	if ref != "" {
-		var one int
-		err := tx.QueryRowContext(ctx, `SELECT 1 FROM playlists WHERE client_ref = ?`, ref).Scan(&one)
-		if err == nil {
-			return "", errRefExists
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", err
-		}
+	if err := f(tx); err != nil {
+		return err
 	}
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM playlists`).Scan(&n); err != nil {
-		return "", err
-	}
-	if n >= MaxPlaylists {
-		return "", ErrTooMany
-	}
-	id := uuid.Must(uuid.NewV7()).String()
-	now := store.Time(l.clk.Now())
-	names := []string{"id", "created_at", "updated_at", "playlist_next_at", "guide_next_at"}
-	vals := []any{id, now, now, now, now}
-	for _, c := range cols {
-		names = append(names, c.name)
-		vals = append(vals, c.val)
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO playlists (`+strings.Join(names, ", ")+`) VALUES (?`+strings.Repeat(", ?", len(names)-1)+`)`, vals...); err != nil {
-		return "", err
-	}
-	return id, tx.Commit()
+	return tx.Commit()
 }
 
-// Update changes the fields in sets. A new url makes the playlist (and so
-// its guide) due now; a new guide_url makes the guide due now.
-func (l *Library) Update(ctx context.Context, id string, in Input) (Playlist, error) {
+// shared are the fields that are the same for everybody who has a playlist.
+var shared = []string{"url", "guide_url", "connection_limit"}
+
+// value is the column's, or nil.
+func value(cols []column, name string) any {
+	for _, c := range cols {
+		if c.name == name {
+			return c.val
+		}
+	}
+	return nil
+}
+
+// pick returns those of the shared columns that a query says yes to.
+func pick(ctx context.Context, tx *sql.Tx, cols []column, query string, args ...any) ([]column, error) {
+	yes := make([]bool, len(shared))
+	if err := tx.QueryRowContext(ctx, query, args...).Scan(&yes[0], &yes[1], &yes[2]); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(cols), func(c column) bool { i := slices.Index(shared, c.name); return i < 0 || !yes[i] }), nil
+}
+
+// joined notes that somebody has a playlist now.
+func joined(ctx context.Context, tx *sql.Tx, id, by string, cols []column) error {
+	names, vals := []string{"playlist_id", "person_id"}, []any{id, by}
+	for _, c := range cols {
+		names, vals = append(names, c.name), append(vals, c.val)
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO playlist_people (`+strings.Join(names, ", ")+`) VALUES (?`+strings.Repeat(", ?", len(names)-1)+`)`, vals...)
+	return err
+}
+
+// noted stores what somebody has said about a playlist.
+func noted(ctx context.Context, tx *sql.Tx, id, by string, cols []column) error {
+	var sets []string
+	var args []any
+	for _, c := range cols {
+		if c.name == "client_ref" && c.val == nil {
+			continue // it's never removed
+		}
+		sets, args = append(sets, c.name+" = ?"), append(args, c.val)
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE playlist_people SET `+strings.Join(sets, ", ")+` WHERE playlist_id = ? AND person_id = ?`, append(args, id, by)...)
+	if store.IsUnique(err) {
+		return invalid("client_ref is used by another playlist")
+	}
+	return err
+}
+
+// change sets shared columns, for everybody who has the playlist. A new url
+// makes it (and so its guide) due now; a new guide_url makes the guide due
+// now.
+func (l *Library) change(ctx context.Context, tx *sql.Tx, id string, cols []column) error {
+	now := store.Time(l.clk.Now())
+	// SET expressions all see the row as it was, so the CASEs compare
+	// against the old URLs.
+	sets := []string{"updated_at = ?"}
+	args := []any{now}
+	for _, c := range cols {
+		switch c.name {
+		case "url":
+			sets = append(sets, "playlist_next_at = CASE WHEN url = ? THEN playlist_next_at ELSE ? END",
+				"playlist_generation = playlist_generation + (url IS NOT ?)")
+			args = append(args, c.val, now, c.val)
+		case "guide_url":
+			sets = append(sets, "guide_next_at = CASE WHEN guide_url IS ? THEN guide_next_at ELSE ? END",
+				"guide_generation = guide_generation + (guide_url IS NOT ?)")
+			args = append(args, c.val, now, c.val)
+		}
+		sets = append(sets, c.name+" = ?")
+		args = append(args, c.val)
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE playlists SET `+strings.Join(sets, ", ")+` WHERE id = ?`, append(args, id)...)
+	return err
+}
+
+// holder returns who has the playlist, if by may see it: by, or for the
+// admin somebody else.
+func holder(ctx context.Context, tx *sql.Tx, by, id string) (person string, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT l.person_id`+fromPlaylists+` WHERE p.id = ?`, by, id).Scan(&person)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return person, err
+}
+
+// Update changes the fields in sets: the name and the client_ref for this
+// person, the others for everybody who has the playlist.
+func (l *Library) Update(ctx context.Context, by, id string, in Input) (Playlist, error) {
 	cols, err := normalize(in)
 	if err != nil {
 		return Playlist{}, err
 	}
 	if len(cols) > 0 {
-		now := store.Time(l.clk.Now())
-		// SET expressions all see the row as it was, so the CASEs compare
-		// against the old URLs.
-		sets := []string{"updated_at = ?"}
-		args := []any{now}
-		for _, c := range cols {
-			switch c.name {
-			case "url":
-				sets = append(sets, "playlist_next_at = CASE WHEN url = ? THEN playlist_next_at ELSE ? END",
-					"playlist_generation = playlist_generation + (url IS NOT ?)")
-				args = append(args, c.val, now, c.val)
-			case "guide_url":
-				sets = append(sets, "guide_next_at = CASE WHEN guide_url IS ? THEN guide_next_at ELSE ? END",
-					"guide_generation = guide_generation + (guide_url IS NOT ?)")
-				args = append(args, c.val, now, c.val)
-			case "client_ref":
-				if c.val == nil {
-					continue // a client_ref is never removed
-				}
+		err := l.tx(ctx, func(tx *sql.Tx) error {
+			who, err := holder(ctx, tx, by, id)
+			if err != nil {
+				return err
 			}
-			sets = append(sets, c.name+" = ?")
-			args = append(args, c.val)
-		}
-		res, err := l.db.ExecContext(ctx, `UPDATE playlists SET `+strings.Join(sets, ", ")+` WHERE id = ?`, append(args, id)...)
-		if store.IsUnique(err) {
-			return Playlist{}, invalid("client_ref is used by another playlist")
-		}
+			if err := noted(ctx, tx, id, who, cols); err != nil {
+				return err
+			}
+			return l.change(ctx, tx, id, slices.DeleteFunc(cols, func(c column) bool { return !slices.Contains(shared, c.name) }))
+		})
 		if err != nil {
 			return Playlist{}, err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return Playlist{}, ErrNotFound
-		}
 		l.poke()
 	}
-	return l.Get(ctx, id)
+	return l.Get(ctx, by, id)
 }
 
 // InUseError is a playlist that can't be deleted, because these recordings
@@ -417,48 +491,57 @@ func (e *InUseError) Error() string {
 	return "recordings on this playlist's channels are scheduled or running"
 }
 
-// Delete removes a playlist with its channels and guide. Finished recordings
+// Delete takes a playlist from somebody. If nobody else has it, or the admin
+// deletes it, it's gone with its channels and guide. Finished recordings
 // stay.
-func (l *Library) Delete(ctx context.Context, id string) error {
-	tx, err := l.db.BeginTx(ctx, nil)
-	if err != nil {
+func (l *Library) Delete(ctx context.Context, by, id string) error {
+	return l.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := holder(ctx, tx, by, id); err != nil {
+			return err
+		}
+		others := false
+		if by != auth.Admin {
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) > 0 FROM playlist_people WHERE playlist_id = ? AND person_id <> ?`, id, by).Scan(&others); err != nil {
+				return err
+			}
+		}
+		// Those are the scheduler's Recording.claims, after its lapse. Those of
+		// others can go on if the playlist does.
+		rows, err := tx.QueryContext(ctx, `SELECT r.id FROM recordings r JOIN channels c ON c.id = r.channel_id
+			WHERE c.playlist_id = ? AND r.state <> 'done' AND (r.state IN ('scheduled', 'waiting') OR r.state = 'recording' AND r.effective_end > ?)
+			AND (NOT ? OR EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND person_id = ?))
+			ORDER BY r.id`, id, store.Time(l.clk.Now()), others, by)
+		used, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
+		if err != nil {
+			return err
+		}
+		if len(used) > 0 {
+			return &InUseError{used}
+		}
+		if others {
+			_, err = tx.ExecContext(ctx, `DELETE FROM playlist_people WHERE playlist_id = ? AND person_id = ?`, id, by)
+		} else {
+			_, err = tx.ExecContext(ctx, `DELETE FROM playlists WHERE id = ?`, id)
+		}
 		return err
-	}
-	defer tx.Rollback()
-	// Those are the scheduler's Recording.claims, after its lapse.
-	rows, err := tx.QueryContext(ctx, `SELECT r.id FROM recordings r JOIN channels c ON c.id = r.channel_id
-		WHERE c.playlist_id = ? AND r.state <> 'done' AND (r.state IN ('scheduled', 'waiting') OR r.state = 'recording' AND r.effective_end > ?)
-		ORDER BY r.id`, id, store.Time(l.clk.Now()))
-	used, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
-	if err != nil {
-		return err
-	}
-	if len(used) > 0 {
-		return &InUseError{used}
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM playlists WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return tx.Commit()
+	})
 }
 
-// RequestRefresh makes a playlist and its guide due now.
-func (l *Library) RequestRefresh(ctx context.Context, id string) error {
-	now := store.Time(l.clk.Now())
-	res, err := l.db.ExecContext(ctx, `UPDATE playlists SET playlist_next_at = ?, guide_next_at = ?,
-		playlist_generation = playlist_generation + 1, guide_generation = guide_generation + 1 WHERE id = ?`, now, now, id)
-	if err != nil {
+// RequestRefresh makes one of somebody's playlists and its guide due now.
+func (l *Library) RequestRefresh(ctx context.Context, by, id string) error {
+	err := l.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := holder(ctx, tx, by, id); err != nil {
+			return err
+		}
+		now := store.Time(l.clk.Now())
+		_, err := tx.ExecContext(ctx, `UPDATE playlists SET playlist_next_at = ?, guide_next_at = ?,
+			playlist_generation = playlist_generation + 1, guide_generation = guide_generation + 1 WHERE id = ?`, now, now, id)
 		return err
+	})
+	if err == nil {
+		l.poke()
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	l.poke()
-	return nil
+	return err
 }
 
 const (

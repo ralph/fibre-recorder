@@ -15,6 +15,8 @@ import (
 type recordingJSON struct {
 	ID                string               `json:"id"`
 	Origin            scheduler.Origin     `json:"origin"`
+	Mine              bool                 `json:"mine"`
+	People            []personJSON         `json:"people"`
 	Title             string               `json:"title"`
 	ChannelID         string               `json:"channel_id,omitempty"`
 	ChannelName       string               `json:"channel_name"`
@@ -86,8 +88,12 @@ func toRecordingJSON(r *scheduler.Recording) recordingJSON {
 	if state := r.Files(); state != "" {
 		file = &videoFileJSON{state, r.PendingReason}
 	}
+	people := make([]personJSON, len(r.People))
+	for i, p := range r.People {
+		people[i] = personJSON(p)
+	}
 	return recordingJSON{
-		ID: r.ID, Origin: r.Origin, Title: r.Title, ChannelID: r.ChannelID, ChannelName: r.ChannelName, Programme: r.Programme,
+		ID: r.ID, Origin: r.Origin, Mine: r.Mine, People: people, Title: r.Title, ChannelID: r.ChannelID, ChannelName: r.ChannelName, Programme: r.Programme,
 		FollowGuide: r.FollowGuide, StartAt: r.Start, EndAt: r.End,
 		PaddingBefore: int(r.PaddingBefore / time.Second), PaddingAfter: int(r.PaddingAfter / time.Second),
 		EffectiveStart: r.EffectiveStart, EffectiveEnd: r.EffectiveEnd, Status: r.Status(), Phase: r.Phase, Actions: r.Actions(), Reasons: r.Reasons, StoppedAt: r.StoppedAt,
@@ -130,7 +136,7 @@ func (s *server) recordingError(w http.ResponseWriter, r *http.Request, err erro
 		for i, o := range conflict.Recordings {
 			others[i] = other{o.ID, o.Title, o.ChannelName, o.EffectiveStart, o.EffectiveEnd, o.Status()}
 		}
-		problemWith(w, http.StatusConflict, codeConflict, err.Error(), map[string]any{"recordings": others})
+		problemWith(w, http.StatusConflict, codeConflict, err.Error(), map[string]any{"recordings": others, "others": conflict.Others})
 	case errors.Is(err, scheduler.ErrNotFound):
 		problem(w, http.StatusNotFound, codeNotFound, "no such recording")
 	case errors.Is(err, scheduler.ErrNoChannel), errors.Is(err, scheduler.ErrNoProgramme):
@@ -190,12 +196,12 @@ func (s *server) addRecording(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Duration = *secondsIn(in.Duration)
 	}
-	rec, created, err := s.Recordings.Create(r.Context(), req, r.Header.Get("Idempotency-Key"))
+	rec, created, err := s.Recordings.Create(r.Context(), caller(r).Person.ID, req, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		s.recordingError(w, r, err)
 		return
 	}
-	status := http.StatusOK // the same booking again
+	status := http.StatusOK // it was there already
 	if created {
 		status = http.StatusCreated
 		w.Header().Set("Location", "/api/v1/recordings/"+rec.ID)
@@ -210,6 +216,13 @@ func (s *server) listRecordings(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	f := scheduler.Filter{Channel: q.Get("channel")}
+	if v := q.Get("mine"); v != "" {
+		if v != "true" && v != "false" {
+			problem(w, http.StatusBadRequest, codeInvalidRequest, "mine must be true or false")
+			return
+		}
+		f.Mine = v == "true"
+	}
 	for _, v := range q["status"] {
 		if !slices.Contains(scheduler.Statuses, scheduler.Status(v)) {
 			problem(w, http.StatusBadRequest, codeInvalidRequest, "status is unknown")
@@ -219,7 +232,7 @@ func (s *server) listRecordings(w http.ResponseWriter, r *http.Request) {
 			f.Statuses = append(f.Statuses, scheduler.Status(v))
 		}
 	}
-	rs, err := s.Recordings.List(r.Context(), f, after, limit+1)
+	rs, err := s.Recordings.List(r.Context(), caller(r).Person.ID, f, after, limit+1)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -232,7 +245,7 @@ func (s *server) listRecordings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getRecording(w http.ResponseWriter, r *http.Request) {
-	rec, events, err := s.Recordings.Get(r.Context(), r.PathValue("id"))
+	rec, events, err := s.Recordings.Get(r.Context(), caller(r).Person.ID, r.PathValue("id"))
 	if err != nil {
 		s.recordingError(w, r, err)
 		return
@@ -255,7 +268,7 @@ func (s *server) updateRecording(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	rec, err := s.Recordings.Update(r.Context(), r.PathValue("id"), scheduler.Change{Title: in.Title, Start: in.StartAt, End: in.EndAt,
+	rec, err := s.Recordings.Update(r.Context(), caller(r).Person.ID, r.PathValue("id"), scheduler.Change{Title: in.Title, Start: in.StartAt, End: in.EndAt,
 		PaddingBefore: secondsIn(in.PaddingBefore), PaddingAfter: secondsIn(in.PaddingAfter)})
 	if err != nil {
 		s.recordingError(w, r, err)
@@ -265,7 +278,7 @@ func (s *server) updateRecording(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) cancelRecording(w http.ResponseWriter, r *http.Request) {
-	rec, err := s.Recordings.Cancel(r.Context(), r.PathValue("id"))
+	rec, err := s.Recordings.Cancel(r.Context(), caller(r).Person.ID, r.PathValue("id"))
 	if err != nil {
 		s.recordingError(w, r, err)
 		return
@@ -274,7 +287,7 @@ func (s *server) cancelRecording(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteRecording(w http.ResponseWriter, r *http.Request) {
-	left, err := s.Recordings.Delete(r.Context(), r.PathValue("id"))
+	left, err := s.Recordings.Delete(r.Context(), caller(r).Person.ID, r.PathValue("id"))
 	switch {
 	case err != nil:
 		s.recordingError(w, r, err)

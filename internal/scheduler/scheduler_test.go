@@ -9,6 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/playback"
@@ -111,12 +113,12 @@ func TestConflict(t *testing.T) {
 	onBench(t, func(b *bench) {
 		b.guide("one 20:15 21:45 Film", "two 20:15 21:45 Show", "three 21:00 22:00 News", "three 21:45 22:00 Late")
 		one, two := b.book("One 20:15 Film"), b.book("Two 20:15 Show")
-		_, _, err := b.s.Create(b.Context(), Request{ChannelID: b.channels["Three"], Programme: &ProgrammeRef{b.at("21:00"), "News"}}, "")
+		_, _, err := b.s.Create(b.Context(), auth.Admin, Request{ChannelID: b.channels["Three"], Programme: &ProgrammeRef{b.at("21:00"), "News"}}, "")
 		var c *ConflictError
 		if !errors.As(err, &c) || len(c.Recordings) != 2 || c.Recordings[0].ID != one.ID || c.Recordings[1].ID != two.ID {
 			b.Fatalf("%v", err)
 		}
-		if all, _ := b.s.List(b.Context(), Filter{}, "", 10); len(all) != 2 {
+		if all, _ := b.s.List(b.Context(), auth.Admin, Filter{}, "", 10); len(all) != 2 {
 			b.Errorf("%d recordings", len(all))
 		}
 		late := b.book("Three 21:45 Late")
@@ -124,12 +126,12 @@ func TestConflict(t *testing.T) {
 		b.window(two, "20:13:00-21:55:00")
 		b.window(late, "21:45:00-22:10:00")
 		// One that would take another one's place is refused as well.
-		_, _, err = b.s.Create(b.Context(), Request{ChannelID: b.channels["One"], Start: b.at("19:00"), End: b.at("20:30")}, "")
+		_, _, err = b.s.Create(b.Context(), auth.Admin, Request{ChannelID: b.channels["One"], Start: b.at("19:00"), End: b.at("20:30")}, "")
 		if !errors.As(err, &c) || len(c.Recordings) == 0 {
 			b.Errorf("%v", err)
 		}
 		// Without the late one, there's all of the padding again.
-		if _, err := b.s.Cancel(b.Context(), late.ID); err != nil {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, late.ID); err != nil {
 			b.Fatal(err)
 		}
 		synctest.Wait()
@@ -145,7 +147,7 @@ func TestConflict(t *testing.T) {
 func TestOneConnection(t *testing.T) {
 	onBench(t, func(b *bench) {
 		limit := 1
-		if _, err := b.lib.Update(b.Context(), b.list, library.Input{ConnectionLimit: &limit}); err != nil {
+		if _, err := b.lib.Update(b.Context(), auth.Admin, b.list, library.Input{ConnectionLimit: &limit}); err != nil {
 			b.Fatal(err)
 		}
 		b.guide("one 20:15 21:45 Film", "two 21:45 22:30 Show")
@@ -166,7 +168,7 @@ func TestOneConnection(t *testing.T) {
 // The guide moves a programme on top of others: it starts when there's room.
 func TestWaits(t *testing.T) {
 	onBench(t, func(b *bench) {
-		b.cfg.Recording.MaxConcurrent = 1
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 		b.guide("one 20:15 21:45 Film", "two 22:00 23:00 Show")
 		one, two := b.book("One 20:15 Film"), b.book("Two 22:00 Show")
 		b.guide("one 20:15 21:45 Film", "two 21:00 23:00 Show")
@@ -186,7 +188,7 @@ func TestWaits(t *testing.T) {
 // What has waited for a place and is moved to later isn't late.
 func TestWaitsAndMoves(t *testing.T) {
 	onBench(t, func(b *bench) {
-		b.cfg.Recording.MaxConcurrent = 1
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 		b.guide("one 01:00 02:00 Film", "two 03:00 03:30 Show")
 		b.book("One 01:00 Film")
 		show := b.book("Two 03:00 Show")
@@ -207,7 +209,7 @@ func TestWaitsAndMoves(t *testing.T) {
 
 func TestNeverGetsAPlace(t *testing.T) {
 	onBench(t, func(b *bench) {
-		b.cfg.Recording.MaxConcurrent = 1
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 		b.guide("one 20:15 23:45 Film", "two 00:30 01:00 Show")
 		b.book("One 20:15 Film")
 		two := b.create(Request{ChannelID: b.channels["Two"], Start: b.at("10:00"), End: b.at("11:00")})
@@ -259,7 +261,7 @@ func TestRestartWhileFinalizing(t *testing.T) {
 		b.finalizer(func(f *fakeFinalizer) { f.takes = time.Minute })
 		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
 		b.goTo("00:30")
-		if _, err := b.s.Cancel(b.Context(), r.ID); err != nil {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, r.ID); err != nil {
 			b.Fatal(err)
 		}
 		b.goTo("00:30:30")
@@ -292,7 +294,7 @@ func TestRestartAfterStop(t *testing.T) {
 		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
 		b.goTo("00:30")
 		b.stop()
-		if _, err := b.s.Cancel(b.Context(), r.ID); err != nil {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, r.ID); err != nil {
 			b.Fatal(err)
 		}
 		b.start()
@@ -309,14 +311,14 @@ func TestStopAndCancel(t *testing.T) {
 			b.Errorf("delete: %v", err)
 		}
 		for range 2 {
-			got, err := b.s.Cancel(b.Context(), r.ID)
+			got, err := b.s.Cancel(b.Context(), auth.Admin, r.ID)
 			if err != nil || !got.StoppedAt.Equal(b.at("00:10")) {
 				b.Errorf("%+v, %v", got, err)
 			}
 		}
 		b.goTo("00:11")
 		b.expect(r, "partial stopped_by_user", "scheduled started stopped finished")
-		if _, err := b.s.Cancel(b.Context(), r.ID); err != nil {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, r.ID); err != nil {
 			b.Error(err) // it was
 		}
 		dir := filepath.Join(b.cfg.Paths.Recordings, b.must(r).Dir)
@@ -326,7 +328,7 @@ func TestStopAndCancel(t *testing.T) {
 		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 			b.Error("the files are still there")
 		}
-		if _, _, err := b.s.Get(b.Context(), r.ID); !errors.Is(err, ErrNotFound) {
+		if _, _, err := b.s.Get(b.Context(), auth.Admin, r.ID); !errors.Is(err, ErrNotFound) {
 			b.Error(err)
 		}
 
@@ -335,7 +337,7 @@ func TestStopAndCancel(t *testing.T) {
 		r = b.create(Request{ChannelID: b.channels["One"], Now: true})
 		b.goTo("00:20")
 		dir = filepath.Join(b.cfg.Paths.Recordings, b.must(r).Dir)
-		if _, err := b.s.Cancel(b.Context(), r.ID); err != nil {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, r.ID); err != nil {
 			b.Fatal(err)
 		}
 		b.goTo("00:21")
@@ -507,7 +509,7 @@ func TestReloadsThePlaylist(t *testing.T) {
 // What is only cleaned up after a restart takes nobody's place.
 func TestCleanupTakesNoPlace(t *testing.T) {
 	onBench(t, func(b *bench) {
-		b.cfg.Recording.MaxConcurrent = 1
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 		old := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
 		b.goTo("00:30")
 		b.stop()
@@ -582,12 +584,12 @@ func TestLongerAtTheLastMoment(t *testing.T) {
 		first.deaf = true
 		first.mu.Unlock()
 		b.goTo("00:59:59")
-		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("02:00"))}); err != nil {
+		if _, err := b.s.Update(b.Context(), auth.Admin, r.ID, Change{End: new(b.at("02:00"))}); err != nil {
 			b.Fatal(err)
 		}
 		b.goTo("01:30")
 		b.expect(r, "recording", "scheduled started changed started")
-		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("02:10"))}); err != nil {
+		if _, err := b.s.Update(b.Context(), auth.Admin, r.ID, Change{End: new(b.at("02:10"))}); err != nil {
 			b.Fatal(err)
 		}
 		b.goTo("02:09")
@@ -610,7 +612,7 @@ func TestLongerTooLate(t *testing.T) {
 		first.deaf = true
 		first.mu.Unlock()
 		b.goTo("00:59:59")
-		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("01:00:20"))}); err != nil {
+		if _, err := b.s.Update(b.Context(), auth.Admin, r.ID, Change{End: new(b.at("01:00:20"))}); err != nil {
 			b.Fatal(err)
 		}
 		b.goTo("01:05")
@@ -621,7 +623,7 @@ func TestLongerTooLate(t *testing.T) {
 // Padding doesn't take the place of somebody who has a right to it.
 func TestPaddingAgainstOthers(t *testing.T) {
 	onBench(t, func(b *bench) {
-		b.cfg.Recording.MaxConcurrent = 1
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 		b.guide("one 09:30 10:30 Film", "two 12:00 13:00 Show")
 		film := b.book("One 09:30 Film")
 		show := b.create(Request{ChannelID: b.channels["Two"], Programme: &ProgrammeRef{b.at("12:00"), "Show"}, PaddingBefore: new(time.Hour)})
@@ -645,7 +647,7 @@ func TestNextShowing(t *testing.T) {
 			b.Errorf("%+v", got)
 		}
 		// Not even if it's recorded for longer.
-		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("01:40"))}); err != nil {
+		if _, err := b.s.Update(b.Context(), auth.Admin, r.ID, Change{End: new(b.at("01:40"))}); err != nil {
 			b.Fatal(err)
 		}
 		b.guide("one 01:30 02:01 News")

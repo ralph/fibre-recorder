@@ -23,7 +23,10 @@ tags:
   - name: server
     description: What this server is and can do.
   - name: pairing
-    description: Pairing clients and managing their tokens.
+    description: |
+      Pairing clients and managing their tokens. Each belongs to a person,
+      and so do playlists and recordings. Whoever has the admin token is the
+      person `admin`, who sees everything.
   - name: library
     description: |
       Playlists the clients push, their channels and the guide. Playlist,
@@ -91,6 +94,12 @@ paths:
         The only call without a token. Codes have six digits, last five
         minutes and work once. Every wrong code counts against all codes that
         are valid at that moment; five wrong tries void them.
+
+        `person_name` says who it is: somebody new, or somebody who was here
+        before, whose recordings and playlists are there again then. For
+        those, the code has to come from a device of theirs or from the
+        recorder itself (its log, `fibre-recorder pair`, the admin token).
+        Otherwise it's a 409 (`person_taken`), and the code is still good.
       security: []
       requestBody:
         required: true
@@ -99,7 +108,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [code, device_name]
+              required: [code, device_name, person_name]
               properties:
                 code: { type: string, pattern: "^[0-9]{6}$", examples: ["042917"] }
                 device_name:
@@ -107,6 +116,11 @@ paths:
                   minLength: 1
                   maxLength: 64
                   description: Shown in the device list, e.g. "Fibre Tuner".
+                person_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  description: Who is pairing, e.g. "Ada". Capitals make no difference.
       responses:
         "201":
           description: Paired. The token is shown only now.
@@ -114,12 +128,18 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [device_id, token]
+                required: [device_id, token, person]
                 properties:
                   device_id: { type: string }
+                  person: { $ref: "#/components/schemas/Person" }
                   token: { type: string, description: "Starts with frd_." }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Refused" }
+        "409":
+          description: Somebody has this name already (`person_taken`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "413": { $ref: "#/components/responses/BadRequest" }
         "429": { $ref: "#/components/responses/TooManyFailures" }
 
@@ -201,6 +221,13 @@ paths:
         (200): the name and URLs are taken from the body, and a `guide_url`
         or `connection_limit` left out is cleared. So a client that syncs its
         playlists to several devices adds each one once, with its full state.
+        What is the same as the last time this person sent it changes nothing,
+        even if somebody else has changed it meanwhile.
+
+        An address that somebody else has added isn't added again (200): it's
+        one playlist, loaded once, with one connection limit, and each person
+        has a name and a `client_ref` of their own for it. A new address,
+        guide or limit goes for all of them.
       requestBody:
         required: true
         content:
@@ -224,7 +251,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Playlist" }
         "200":
-          description: The `client_ref` was known; that playlist was updated.
+          description: The `client_ref` was known, and that playlist was updated, or somebody else had added the address.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Playlist" }
@@ -236,7 +263,7 @@ paths:
     get:
       tags: [library]
       operationId: listPlaylists
-      summary: Playlists, oldest first, with their refresh state
+      summary: The caller's playlists, oldest first, with their refresh state
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
@@ -285,7 +312,9 @@ paths:
       description: |
         Absent fields stay. An empty `guide_url` falls back to the playlist's
         url-tvg; `connection_limit` 0 removes the limit. A new `url` refreshes
-        the playlist now, a new `guide_url` the guide.
+        the playlist now, a new `guide_url` the guide. The name and the
+        `client_ref` are the caller's own; the rest goes for everybody who has
+        the playlist.
       parameters:
         - $ref: "#/components/parameters/ID"
       requestBody:
@@ -316,6 +345,10 @@ paths:
       tags: [library]
       operationId: deletePlaylist
       summary: Delete a playlist with its channels and guide
+      description: |
+        If others have it, too, it stays for them, unless it's the admin who
+        deletes it. The caller's own scheduled and running recordings have to
+        be cancelled first (409).
       parameters:
         - $ref: "#/components/parameters/ID"
       responses:
@@ -344,7 +377,7 @@ paths:
     get:
       tags: [library]
       operationId: listChannels
-      summary: Channels in a stable order (by id), never with their stream URL
+      summary: The channels of the caller's playlists in a stable order (by id), never with their stream URL
       parameters:
         - name: playlist
           in: query
@@ -449,6 +482,11 @@ paths:
         half a minute before the later one's start, and the later one goes
         without its padding before. Otherwise it's a 409 (`conflict`) that
         lists the others, and nothing is booked.
+
+        If a scheduled or running recording on this channel follows the same
+        programme already, whoever booked it, and this one would, too, there
+        isn't another one (200): that recording is the caller's as well now,
+        with the longer padding of the two. Its title stays.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -493,7 +531,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Recording" }
         "200":
-          description: The `Idempotency-Key` was known. This is the recording as it is now.
+          description: The `Idempotency-Key` was known, or the programme is being recorded already. This is the recording as it is now.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Recording" }
@@ -516,6 +554,10 @@ paths:
         - name: channel
           in: query
           schema: { type: string }
+        - name: mine
+          in: query
+          description: "`true`: only those that the caller has booked. With `separate` (see `/info`) there are no others."
+          schema: { type: boolean, default: false }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
       responses:
@@ -564,7 +606,8 @@ paths:
         Anything while it's scheduled; new times end following the guide.
         While it's `recording`, only `end_at`, and only to later. After that
         it's a 409 (`invalid_state`). `actions` says what is possible: `edit`
-        or `extend`.
+        or `extend`. With `separate`, one that others want as well can't be
+        changed, but for its end while it's `recording`.
       parameters:
         - $ref: "#/components/parameters/ID"
       requestBody:
@@ -599,6 +642,9 @@ paths:
       description: |
         Possible in every status but `recording` (409, `invalid_state`): stop
         it first. Asking again is fine.
+
+        With `separate`, one that others want as well is only deleted for the
+        caller, in any status. The last one deletes the files.
       parameters:
         - $ref: "#/components/parameters/ID"
       responses:
@@ -626,7 +672,8 @@ paths:
         A scheduled one becomes `cancelled`. A running one gets `stopped_at`
         and is `finalizing` at once; what is there stays as a `partial`
         recording. One that is ending already isn't changed, nor is it by
-        calling this again.
+        calling this again. With `separate`, one that others want as well
+        can't be called off (409, `invalid_state`), only deleted.
       parameters:
         - $ref: "#/components/parameters/ID"
       responses:
@@ -798,6 +845,7 @@ components:
             - token_invalid
             - too_many_failures
             - pairing_code_invalid
+            - person_taken
             - not_found
             - limit_reached
             - public_address_refused
@@ -815,19 +863,33 @@ components:
             `channel_name`, `effective_start`, `effective_end`, `status`).
             With `playlist_in_use`: their ids.
           items: { type: [object, string] }
+        others:
+          type: integer
+          description: |
+            With `conflict`: how many more are in the way that the caller
+            doesn't get to see (`separate`).
 
-    Device:
+    Person:
       type: object
-      required: [id, name, created_at]
+      description: Stays the same when they pair again.
+      required: [id, name]
       properties:
         id: { type: string }
         name: { type: string }
+
+    Device:
+      type: object
+      required: [id, name, person, created_at]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        person: { $ref: "#/components/schemas/Person" }
         created_at: { type: string, format: date-time }
         last_seen_at: { type: string, format: date-time }
 
     Info:
       type: object
-      required: [server_id, name, version, exposure, capabilities, limits]
+      required: [server_id, name, version, exposure, capabilities, limits, person, separate]
       properties:
         server_id: { type: string, description: Stable for the life of the database. }
         name: { type: string }
@@ -849,6 +911,14 @@ components:
           properties:
             max_concurrent: { type: integer }
             max_duration_seconds: { type: integer }
+        person:
+          description: Who is asking.
+          $ref: "#/components/schemas/Person"
+        separate:
+          type: boolean
+          description: |
+            `false`: all recordings are for everybody. `true`: everybody has
+            only their own, and those of others are a 404. The admin has all.
 
     Refresh:
       type: object
@@ -929,13 +999,20 @@ components:
 
     Recording:
       type: object
-      required: [id, origin, title, channel_name, follow_guide, start_at, end_at, padding_before_seconds, padding_after_seconds,
+      required: [id, origin, mine, people, title, channel_name, follow_guide, start_at, end_at, padding_before_seconds, padding_after_seconds,
         effective_start, effective_end, status, actions, playback_available, apple_playable, duration_seconds, bytes, created_at, updated_at]
       properties:
         id: { type: string }
         origin: { type: string, enum: [programme, manual, now] }
+        mine: { type: boolean, description: The caller has booked it. }
+        people:
+          type: array
+          description: |
+            Who has booked it. Before one of several deletes it for all, an
+            app should ask. With `separate`, only the caller.
+          items: { $ref: "#/components/schemas/Person" }
         title: { type: string }
-        channel_id: { type: string, description: Absent once its playlist is deleted. }
+        channel_id: { type: string, description: "Absent once its playlist is deleted. Somebody else's recording can have a channel that isn't in the caller's playlists." }
         channel_name: { type: string, description: As it was when the recording was booked. }
         programme:
           type: object

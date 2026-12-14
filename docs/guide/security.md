@@ -10,7 +10,9 @@ What the recorder protects, against whom, and what it can't do.
 
 ## Who may do what
 
-- Every request needs a token. There is one admin token, in the data folder, and one for each paired app. Revoking an app's token also ends what it's playing. All tokens may do the same.
+- Every request needs a token. There is one admin token, in the data folder, and one for each paired app. Revoking an app's token also ends what it's playing.
+- Whoever pairs gives a name. Everybody has their own playlists. Recordings are for all, or, with `recording.separate = true`, only for those who booked them. The admin token sees everything.
+- A name that somebody has can only be used again with a code from their own app, or from the recorder itself: its log, or `fibre-recorder pair`. So keep those to yourself if you want to keep people apart.
 - Pairing codes have six digits, are valid for five minutes, and work once. After five wrong tries they're void.
 - After ten failed attempts in 15 minutes, an address is refused for a while.
 - The address of a video works without a token, because players can't send one. It contains a long random part and stops working some hours after the last use.
@@ -40,7 +42,8 @@ It runs as an ordinary user, without any privileges, and can write only to its t
 ## What it can't do
 
 - **Somebody with access to the data folder** has everything: the tokens, the playlists, the list of recordings. The same goes for your backups.
-- **Somebody with the admin token or a paired app** can delete all recordings.
+- **Somebody with the admin token or a paired app** can delete recordings: all of them, or with `recording.separate = true` and a paired app only their own.
+- **`recording.separate`** keeps recordings apart in the app. In the recordings folder everybody who has access to it sees all files. And it can't hide that the recorder is busy: if there's no room for a recording, the app says that others are in the way, but not what.
 - **Updates** don't come by themselves. ffmpeg is part of the image, so update it now and then even if you don't miss anything.
 
 Found a hole? Please don't open an issue. Use *Report a vulnerability* on the repository's *Security* page.

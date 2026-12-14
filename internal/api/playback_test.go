@@ -145,7 +145,7 @@ func TestRevokedDeviceStopsWatching(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, token, err := f.auth.Pair(t.Context(), code, "Phone")
+	d, token, err := f.auth.Pair(t.Context(), code, "Phone", "Ada")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestRevokedWhileSending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, token, err := f.auth.Pair(t.Context(), code, "Phone")
+	d, token, err := f.auth.Pair(t.Context(), code, "Phone", "Ada")
 	if err != nil {
 		t.Fatal(err)
 	}

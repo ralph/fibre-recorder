@@ -10,10 +10,16 @@ import (
 )
 
 type deviceJSON struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	CreatedAt  time.Time `json:"created_at"`
-	LastSeenAt time.Time `json:"last_seen_at,omitzero"`
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Person     personJSON `json:"person"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastSeenAt time.Time  `json:"last_seen_at,omitzero"`
+}
+
+type personJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // pair is the one call without a token: a pairing code buys a device token.
@@ -21,22 +27,25 @@ func (s *server) pair(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code       string `json:"code"`
 		DeviceName string `json:"device_name"`
+		PersonName string `json:"person_name"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	d, token, err := s.Auth.Pair(r.Context(), req.Code, req.DeviceName)
+	d, token, err := s.Auth.Pair(r.Context(), req.Code, req.DeviceName, req.PersonName)
 	switch {
-	case errors.Is(err, auth.ErrDeviceName):
+	case errors.Is(err, auth.ErrDeviceName), errors.Is(err, auth.ErrPersonName):
 		problem(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
 	case errors.Is(err, auth.ErrInvalidCode):
 		s.failed(r)
 		problem(w, http.StatusForbidden, codePairingCodeInvalid, "the pairing code is wrong, used or expired")
+	case errors.Is(err, auth.ErrPersonTaken):
+		problem(w, http.StatusConflict, codePersonTaken, err.Error())
 	case err != nil:
 		s.internalError(w, r, err)
 	default:
-		s.Log.Info("device paired", "device", d.ID, "name", d.Name, "client", clientIP(r).String())
-		writeJSON(w, http.StatusCreated, map[string]string{"device_id": d.ID, "token": token})
+		s.Log.Info("device paired", "device", d.ID, "name", d.Name, "person", d.Person.ID, "client", clientIP(r).String())
+		writeJSON(w, http.StatusCreated, map[string]any{"device_id": d.ID, "token": token, "person": personJSON(d.Person)})
 	}
 }
 
@@ -65,7 +74,7 @@ func (s *server) listDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]deviceJSON, len(devices))
 	for i, d := range devices {
-		rows[i] = deviceJSON(d)
+		rows[i] = deviceJSON{d.ID, d.Name, personJSON(d.Person), d.CreatedAt, d.LastSeenAt}
 	}
 	writePage(w, r, rows, limit, func(d deviceJSON) string { return d.ID })
 }

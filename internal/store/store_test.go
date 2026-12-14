@@ -281,19 +281,24 @@ func TestIsUnique(t *testing.T) {
 }
 
 // A recording is the same after the states were put into one column.
-func TestRecordingStates(t *testing.T) {
-	dir := t.TempDir()
-	path, backups := filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups")
-	before := fstest.MapFS{}
-	old, _ := fs.Glob(migrationsFS(), "00[1-4]_*.sql")
-	for _, name := range old {
+// migrationsTo are the migrations as they were at a version.
+func migrationsTo(t *testing.T, version int) fs.FS {
+	out := fstest.MapFS{}
+	names, _ := fs.Glob(migrationsFS(), "*.sql")
+	for _, name := range names[:version] {
 		b, err := fs.ReadFile(migrationsFS(), name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		before[name] = &fstest.MapFile{Data: b}
+		out[name] = &fstest.MapFile{Data: b}
 	}
-	s, err := open(t.Context(), path, backups, before)
+	return out
+}
+
+func TestRecordingStates(t *testing.T) {
+	dir := t.TempDir()
+	path, backups := filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups")
+	s, err := open(t.Context(), path, backups, migrationsTo(t, 4))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +342,48 @@ func TestRecordingStates(t *testing.T) {
 	for _, c := range states {
 		if want, _, _ := strings.Cut(c[0], "#"); want != c[1] {
 			t.Errorf("%q, want %q", c[1], c[0])
+		}
+	}
+}
+
+// What is there from before people belongs to the admin, and every device to
+// a person of its own.
+func TestPeopleMigration(t *testing.T) {
+	dir := t.TempDir()
+	path, backups := filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups")
+	s, err := open(t.Context(), path, backups, migrationsTo(t, 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`
+		INSERT INTO devices (id, name, token_hash, created_at, revoked_at) VALUES ('d1', 'Tuner', x'01', 'then', NULL), ('d2', 'Tuner', x'02', '', '');
+		INSERT INTO pairing_codes (code_hash, created_at, expires_at) VALUES (x'03', '', '');
+		INSERT INTO playlists (id, name, client_ref, url, guide_url, connection_limit, created_at, updated_at, playlist_next_at, guide_next_at)
+			VALUES ('p1', 'List', 'ref', 'http://iptv.example.invalid/', 'http://iptv.example.invalid/guide', 2, '', '', '', ''), ('p2', 'Other', NULL, 'http://two.example.invalid/', NULL, NULL, '', '', '', '');
+		INSERT INTO channels (id, playlist_id, position, name, stream_url, created_at, updated_at) VALUES ('c1', 'p1', 0, 'One', '', '', '');
+		INSERT INTO recordings (id, channel_id, origin, title, channel_name, follow_guide, start_at, end_at, padding_before, padding_after, asked_at, effective_start, effective_end, created_at, updated_at)
+			VALUES ('r1', 'c1', 'now', '', '', 0, '', '', 0, 0, '', '', '', '', '');
+		INSERT INTO idempotency_keys (key, fingerprint, recording_id, created_at) VALUES ('k', x'04', 'r1', '')`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(t.Context(), path, backups); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for query, want := range map[string]string{
+		`SELECT group_concat(id || ' ' || name, ', ') FROM (SELECT * FROM people ORDER BY id)`:                                                                                            "admin admin, d1 Tuner, d2 Tuner",
+		`SELECT group_concat(person_id) FROM (SELECT * FROM devices ORDER BY id)`:                                                                                                         "d1,d2",
+		`SELECT group_concat(concat_ws(' ', playlist_id, person_id, name, client_ref, url, guide_url, connection_limit), ', ') FROM (SELECT * FROM playlist_people ORDER BY playlist_id)`: "p1 admin List ref http://iptv.example.invalid/ http://iptv.example.invalid/guide 2, p2 admin Other http://two.example.invalid/",
+		`SELECT group_concat(recording_id || ' ' || person_id) FROM recording_people`:                                                                                                     "r1 admin",
+		`SELECT count(*) FROM channels`:                 "1",
+		`SELECT channel_id FROM recordings`:             "c1",
+		`SELECT count(*) FROM pairing_codes`:            "0",
+		`SELECT count(*) FROM pragma_foreign_key_check`: "0",
+	} {
+		var got string
+		if err := s.DB().QueryRow(query).Scan(&got); err != nil || got != want {
+			t.Errorf("%s: %q, %v; want %q", query, got, err, want)
 		}
 	}
 }

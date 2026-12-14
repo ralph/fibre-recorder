@@ -34,6 +34,7 @@ Times are written like `90s`, `15m` or `12h`, sizes like `500MB` or `2GB`. Lists
 | `recording.now_without_guide` | `FIBRE_RECORDER_RECORDING_NOW_WITHOUT_GUIDE` | `"1h"` | How long "record now" records if the guide has nothing. |
 | `recording.gap_tolerance` | `FIBRE_RECORDER_RECORDING_GAP_TOLERANCE` | `"10s"` | If more than this is missing, the recording counts as partial. |
 | `recording.disk_reserve` | `FIBRE_RECORDER_RECORDING_DISK_RESERVE` | `"2GB"` | Recording stops when less space than this is left. |
+| `recording.separate` | `FIBRE_RECORDER_RECORDING_SEPARATE` | `false` | `false`: one collection for all. Everybody who pairs sees, plays and deletes all recordings. `true`: everybody has only their own. You can change it at any time. |
 
 ## Sources and guide
 

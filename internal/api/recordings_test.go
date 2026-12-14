@@ -3,10 +3,12 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/scheduler"
 )
@@ -210,5 +212,69 @@ func TestDeleteLater(t *testing.T) {
 	}
 	if page := decode[pageJSON[recordingResp]](t, f.do("GET", "/api/v1/recordings?status=deleting", f.admin, "").Body.String()); len(page.Items) != 1 {
 		t.Errorf("%+v", page)
+	}
+}
+
+// With separate, others' recordings don't exist, whatever is asked.
+func TestSeparate(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) { c.Recording.Separate = true; c.Recording.MaxConcurrent = 1 })
+	ada, ben := f.pair(t, "Ada"), f.pair(t, "Ben")
+	f.net[testPlaylistURL] = "#EXTM3U\n#EXTINF:-1,One\nhttp://iptv.example.invalid/1\n"
+	list := ""
+	for _, who := range []string{ada, ben} {
+		list = decode[struct{ ID string }](t, f.do("POST", "/api/v1/playlists", who, `{"name":"Home","url":"`+testPlaylistURL+`"}`).Body.String()).ID
+	}
+	f.refresh(t, list)
+	type page struct{ Items []struct{ ID string } }
+	channel := decode[page](t, f.do("GET", "/api/v1/channels", ada, "").Body.String()).Items[0].ID
+	book := func(who, start, end string) *httptest.ResponseRecorder {
+		return f.do("POST", "/api/v1/recordings", who, `{"channel_id":"`+channel+`","title":"Secret","start_at":"`+start+`","end_at":"`+end+`"}`)
+	}
+	rec := book(ada, "2026-12-14T10:00:00Z", "2026-12-14T11:00:00Z")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	type recording struct {
+		ID     string
+		Mine   bool
+		People []struct{ Name string }
+	}
+	r := decode[recording](t, rec.Body.String())
+	if !r.Mine || len(r.People) != 1 || r.People[0].Name != "Ada" {
+		t.Errorf("%+v", r)
+	}
+	path := "/api/v1/recordings/" + r.ID
+	for _, c := range [][2]string{{"GET", path}, {"PATCH", path}, {"DELETE", path}, {"POST", path + "/cancel"}, {"GET", path + "/thumbnail"}, {"POST", path + "/playback"}} {
+		body := ""
+		if c[0] == "PATCH" {
+			body = `{"title":"x"}`
+		}
+		mine, none := f.do(c[0], c[1], ben, body), f.do(c[0], strings.Replace(c[1], r.ID, "nothing", 1), ben, body)
+		if mine.Body.String() != none.Body.String() {
+			t.Errorf("%s %s tells them apart: %s, %s", c[0], c[1], mine.Body, none.Body)
+		}
+		wantProblem(t, mine, http.StatusNotFound, "not_found")
+	}
+	for query, want := range map[string]int{"": 0, "?mine=true": 0, "?status=scheduled": 0, "?channel=" + channel: 0} {
+		if got := decode[page](t, f.do("GET", "/api/v1/recordings"+query, ben, "").Body.String()).Items; len(got) != want {
+			t.Errorf("%q: %v", query, got)
+		}
+	}
+	wantProblem(t, f.do("GET", "/api/v1/recordings?mine=1", ben, ""), http.StatusBadRequest, "invalid_request")
+	rec = book(ben, "2026-12-14T10:30:00Z", "2026-12-14T11:30:00Z")
+	if body := rec.Body.String(); strings.Contains(body, "Secret") || strings.Contains(body, r.ID) || !strings.Contains(body, `"others":1`) || !strings.Contains(body, `"recordings":[]`) {
+		t.Errorf("the conflict: %s", body)
+	}
+	wantProblem(t, rec, http.StatusConflict, "conflict")
+
+	f.cfg.Recording.Separate = false
+	if got := decode[recording](t, f.do("GET", path, ben, "").Body.String()); got.ID != r.ID || got.Mine || len(got.People) != 1 {
+		t.Errorf("shared: %+v", got)
+	}
+	if got := decode[page](t, f.do("GET", "/api/v1/recordings?mine=true", ben, "").Body.String()).Items; len(got) != 0 {
+		t.Errorf("not Ben's: %v", got)
+	}
+	if rec := f.do("DELETE", path, ben, ""); rec.Code != http.StatusNoContent {
+		t.Errorf("shared: %d %s", rec.Code, rec.Body)
 	}
 }

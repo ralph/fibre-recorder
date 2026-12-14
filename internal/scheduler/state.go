@@ -167,13 +167,13 @@ const (
 func (r *Recording) allows(a Action) bool {
 	switch a {
 	case ActionEdit:
-		return r.planned()
+		return r.planned() && !r.shared
 	case ActionExtend:
 		return r.State == StateRecording
 	case ActionCancel:
-		return r.claims()
+		return r.claims() && !r.shared
 	case ActionDelete:
-		return r.can(stepDelete)
+		return r.can(stepDelete) || r.shared && r.State != StateDeleting
 	case ActionPlay:
 		return r.PlaybackAvailable()
 	}
