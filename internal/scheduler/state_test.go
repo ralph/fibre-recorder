@@ -14,6 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/playback"
@@ -138,7 +140,7 @@ func TestPlaylistInUse(t *testing.T) {
 			}
 		}
 		var used *library.InUseError
-		if err := b.lib.Delete(b.Context(), b.list); !errors.As(err, &used) || !slices.Equal(used.Recordings, want) {
+		if err := b.lib.Delete(b.Context(), auth.Admin, b.list); !errors.As(err, &used) || !slices.Equal(used.Recordings, want) {
 			b.Errorf("%v, want %s", err, want)
 		}
 	})
@@ -152,7 +154,7 @@ func TestFilter(t *testing.T) {
 		b.stop()
 		for _, want := range []Status{StatusRecording, StatusFinalizing} {
 			for _, status := range Statuses {
-				got, err := b.s.List(b.Context(), Filter{Statuses: []Status{status}}, "", 10)
+				got, err := b.s.List(b.Context(), auth.Admin, Filter{Statuses: []Status{status}}, "", 10)
 				if err != nil || len(got) > 0 != (status == want) || len(got) > 0 && got[0].Status() != want {
 					b.Errorf("%s: %+v, %v", status, got, err)
 				}
@@ -168,16 +170,16 @@ func TestStopAtTheEnd(t *testing.T) {
 		b.lag = time.Minute
 		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
 		b.goTo("01:00:05")
-		got, err := b.s.Cancel(b.Context(), r.ID)
+		got, err := b.s.Cancel(b.Context(), auth.Admin, r.ID)
 		if err != nil || got.Status() != StatusFinalizing || !got.StoppedAt.IsZero() {
 			b.Errorf("%+v, %v", got, err)
 		}
-		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("02:00"))}); !errors.Is(err, ErrState) {
+		if _, err := b.s.Update(b.Context(), auth.Admin, r.ID, Change{End: new(b.at("02:00"))}); !errors.Is(err, ErrState) {
 			b.Error(err)
 		}
 		b.goTo("01:03")
 		b.expect(r, "completed", "scheduled started finished")
-		if _, err := b.s.Cancel(b.Context(), r.ID); !errors.Is(err, ErrState) {
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, r.ID); !errors.Is(err, ErrState) {
 			b.Error(err)
 		}
 	})
@@ -185,14 +187,14 @@ func TestStopAtTheEnd(t *testing.T) {
 
 func TestPhase(t *testing.T) {
 	onBench(t, func(b *bench) {
-		b.cfg.Recording.MaxConcurrent = 1
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 		b.guide("one 01:00 02:00 Film", "two 03:00 04:00 Show")
 		film, show := b.book("One 01:00 Film"), b.book("Two 03:00 Show")
 		b.guide("one 01:00 02:00 Film", "two 01:30 02:30 Show")
 		phases := func(want ...recorder.Phase) {
 			b.Helper()
 			var got []recorder.Phase
-			all, err := b.s.List(b.Context(), Filter{}, "", 10)
+			all, err := b.s.List(b.Context(), auth.Admin, Filter{}, "", 10)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -227,32 +229,32 @@ func TestDeleteLater(t *testing.T) {
 		w := &walk{bench: b}
 		deleting := func(id string) {
 			b.Helper()
-			left, err := b.s.Delete(b.Context(), id)
+			left, err := b.s.Delete(b.Context(), auth.Admin, id)
 			if err != nil || left == nil || left.Status() != StatusDeleting || left.PlaybackAvailable() || len(left.Actions()) > 0 {
 				b.Fatalf("%+v, %v", left, err)
 			}
-			if _, err := b.s.Cancel(b.Context(), id); !errors.Is(err, ErrState) {
+			if _, err := b.s.Cancel(b.Context(), auth.Admin, id); !errors.Is(err, ErrState) {
 				b.Error(err)
 			}
-			if _, err := b.s.Update(b.Context(), id, Change{Title: new("x")}); !errors.Is(err, ErrState) {
+			if _, err := b.s.Update(b.Context(), auth.Admin, id, Change{Title: new("x")}); !errors.Is(err, ErrState) {
 				b.Error(err)
 			}
-			got, err := b.s.List(b.Context(), Filter{Statuses: []Status{StatusDeleting}}, "", 10)
+			got, err := b.s.List(b.Context(), auth.Admin, Filter{Statuses: []Status{StatusDeleting}}, "", 10)
 			if err != nil || len(got) != 1 || got[0].ID != id {
 				b.Errorf("%+v, %v", got, err)
 			}
-			if got, err = b.s.List(b.Context(), Filter{Statuses: []Status{StatusCompleted, StatusPartial}}, "", 10); err != nil || len(got) != 0 {
+			if got, err = b.s.List(b.Context(), auth.Admin, Filter{Statuses: []Status{StatusCompleted, StatusPartial}}, "", 10); err != nil || len(got) != 0 {
 				b.Errorf("%+v, %v", got, err)
 			}
 		}
 		gone := func(id string) {
 			b.Helper()
-			if _, _, err := b.s.Get(b.Context(), id); !errors.Is(err, ErrNotFound) {
+			if _, _, err := b.s.Get(b.Context(), auth.Admin, id); !errors.Is(err, ErrNotFound) {
 				b.Errorf("%v", err)
 			}
 		}
 		req := Request{ChannelID: b.channels["One"], Now: true, Duration: time.Minute}
-		r, _, err := b.s.Create(b.Context(), req, "key")
+		r, _, err := b.s.Create(b.Context(), auth.Admin, req, "key")
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -260,7 +262,7 @@ func TestDeleteLater(t *testing.T) {
 		r = b.must(r)
 		w.setStuck(r, true)
 		deleting(r.ID)
-		if _, _, err := b.s.Create(b.Context(), req, "key"); !errors.Is(err, ErrKeyReused) {
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, "key"); !errors.Is(err, ErrKeyReused) {
 			b.Error(err)
 		}
 		b.goTo("00:06")
@@ -317,7 +319,7 @@ func TestDeleteWithoutDisk(t *testing.T) {
 			b.Fatal(err)
 		}
 		b.goTo("00:06")
-		if _, _, err := b.s.Get(b.Context(), r.ID); !errors.Is(err, ErrNotFound) {
+		if _, _, err := b.s.Get(b.Context(), auth.Admin, r.ID); !errors.Is(err, ErrNotFound) {
 			b.Error(err)
 		}
 		if _, err := os.Stat(b.s.folder(r)); !errors.Is(err, os.ErrNotExist) {
@@ -346,7 +348,7 @@ func TestDeleteWhileFinalizing(t *testing.T) {
 		for _, wait := range []time.Duration{time.Second, time.Minute} {
 			r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
 			time.Sleep(time.Minute)
-			if _, err := b.s.Cancel(b.Context(), r.ID); err != nil {
+			if _, err := b.s.Cancel(b.Context(), auth.Admin, r.ID); err != nil {
 				b.Fatal(err)
 			}
 			time.Sleep(wait)
@@ -394,7 +396,7 @@ func TestDeleteWhileStarting(t *testing.T) {
 		if _, err := b.s.pass(b.Context()); err != nil {
 			b.Fatal(err)
 		}
-		if _, _, err := b.s.Get(b.Context(), r.ID); !errors.Is(err, ErrNotFound) {
+		if _, _, err := b.s.Get(b.Context(), auth.Admin, r.ID); !errors.Is(err, ErrNotFound) {
 			b.Error(err)
 		}
 		for _, j := range b.s.jobs {

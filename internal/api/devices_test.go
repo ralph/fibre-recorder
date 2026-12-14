@@ -48,7 +48,7 @@ func TestPairingFlow(t *testing.T) {
 		t.Fatalf("pairing-codes: %d %s", rec.Code, rec.Body)
 	}
 	code := decode[struct{ Code string }](t, rec.Body.String()).Code
-	rec = f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"Fibre Tuner"}`)
+	rec = f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"Fibre Tuner","person_name":"Ada"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("pair: %d %s", rec.Code, rec.Body)
 	}
@@ -91,13 +91,13 @@ func TestPairingFlow(t *testing.T) {
 
 func TestPairRejects(t *testing.T) {
 	f := newFixture(t, nil)
-	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456","device_name":"x"}`), http.StatusForbidden, "pairing_code_invalid")
-	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456","device_name":"x","admin":true}`), http.StatusBadRequest, "invalid_request")
+	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456","device_name":"x","person_name":"Ada"}`), http.StatusForbidden, "pairing_code_invalid")
+	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456","device_name":"x","person_name":"Ada","admin":true}`), http.StatusBadRequest, "invalid_request")
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456"} {}`), http.StatusBadRequest, "invalid_request")
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456","device_name":"`+strings.Repeat("x", 70<<10)+`"}`), http.StatusRequestEntityTooLarge, "body_too_large")
 	code, _, _ := f.auth.NewPairingCode(t.Context(), "")
-	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":""}`), http.StatusBadRequest, "invalid_request")
-	if rec := f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"ok"}`); rec.Code != http.StatusCreated {
+	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"","person_name":"Ada"}`), http.StatusBadRequest, "invalid_request")
+	if rec := f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"ok","person_name":"Ada"}`); rec.Code != http.StatusCreated {
 		t.Errorf("a bad name must not use up the code: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -123,7 +123,7 @@ func TestAuthFailuresAreLimitedAndLogged(t *testing.T) {
 	if rec.Header().Get("Retry-After") != "900" {
 		t.Errorf("Retry-After %q", rec.Header().Get("Retry-After"))
 	}
-	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"1","device_name":"x"}`), http.StatusTooManyRequests, "too_many_failures")
+	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"1","device_name":"x","person_name":"Ada"}`), http.StatusTooManyRequests, "too_many_failures")
 	if rec := f.do("GET", "/api/v1/info", "", "", from("192.168.1.11:5000"), header("Authorization", "bearer "+f.admin)); rec.Code != http.StatusOK {
 		t.Errorf("another client: %d", rec.Code)
 	}
@@ -133,7 +133,7 @@ func TestDevicesPagingAndETag(t *testing.T) {
 	f := newFixture(t, nil)
 	for _, name := range []string{"a", "b", "c"} {
 		code, _, _ := f.auth.NewPairingCode(t.Context(), "")
-		if _, _, err := f.auth.Pair(t.Context(), code, name); err != nil {
+		if _, _, err := f.auth.Pair(t.Context(), code, name, "Ada"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -164,7 +164,7 @@ func TestInfo(t *testing.T) {
 	rec := f.do("GET", "/api/v1/info", f.admin, "")
 	body := rec.Body.String()
 	for _, want := range []string{`"server_id":"test-server-id"`, `"name":"Test Recorder"`, `"public_url":"https://tv.example.invalid"`,
-		`"exposure":"lan"`, `"sources":["m3u"]`, `"protocols":["ts","hls"]`, `"record_now":true`, `"watch_while_recording":true`, `"max_concurrent":2`, `"max_duration_seconds":43200`} {
+		`"person":{"id":"admin","name":"admin"}`, `"separate":false`, `"exposure":"lan"`, `"sources":["m3u"]`, `"protocols":["ts","hls"]`, `"record_now":true`, `"watch_while_recording":true`, `"max_concurrent":2`, `"max_duration_seconds":43200`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("info lacks %s: %s", want, body)
 		}
@@ -184,5 +184,27 @@ func TestBadJSONIsNotEchoed(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "123456") {
 			t.Errorf("body %s: the response quotes it: %s", body, rec.Body)
 		}
+	}
+}
+
+func TestPairPerson(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) { c.Recording.Separate = true })
+	_, ada := f.pair(t, "Ada")
+	_, ben := f.pair(t, "Ben")
+	code := decode[struct{ Code string }](t, f.do("POST", "/api/v1/pairing-codes", ada, "").Body.String()).Code
+	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"x","person_name":"Ben"}`), http.StatusConflict, "person_taken")
+	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"x"}`), http.StatusBadRequest, "invalid_request")
+	type person struct{ ID, Name string }
+	me := decode[struct {
+		Person   person
+		Separate bool
+	}](t, f.do("GET", "/api/v1/info", ada, "").Body.String())
+	again := decode[struct{ Person person }](t, f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"x","person_name":"ada"}`).Body.String())
+	if me.Person.Name != "Ada" || again.Person != me.Person || !me.Separate {
+		t.Errorf("%+v, then %+v", me, again)
+	}
+	devices := decode[struct{ Items []struct{ Person person } }](t, f.do("GET", "/api/v1/devices", ben, "").Body.String()).Items
+	if len(devices) != 3 || devices[0].Person != me.Person || devices[1].Person.Name != "Ben" || devices[2].Person != me.Person {
+		t.Errorf("%+v", devices)
 	}
 }

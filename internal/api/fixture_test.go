@@ -126,3 +126,17 @@ func (f *fixture) refresh(t *testing.T, playlist string) {
 	f.lib.RefreshPlaylist(t.Context(), playlist)
 	f.lib.RefreshGuide(t.Context(), playlist)
 }
+
+// pair pairs a device of somebody, and returns it with its token.
+func (f *fixture) pair(t *testing.T, person string) (auth.Device, string) {
+	t.Helper()
+	code, _, err := f.auth.NewPairingCode(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, token, err := f.auth.Pair(t.Context(), code, "Fibre Tuner", person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, token
+}

@@ -47,6 +47,8 @@ type Recording struct {
 	NowWithoutGuide Duration `toml:"now_without_guide"`
 	GapTolerance    Duration `toml:"gap_tolerance"`
 	DiskReserve     ByteSize `toml:"disk_reserve"`
+	// Separate is whether everybody has only their own recordings.
+	Separate bool `toml:"separate"`
 }
 
 type Sources struct {

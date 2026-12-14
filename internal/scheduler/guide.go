@@ -22,16 +22,14 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 	if !r.FollowGuide || !r.claims() {
 		return nil
 	}
-	first := r.Programme.Start
-	found, err := s.Library.Showings(ctx, r.ChannelID, r.Programme.Title, first.Add(-moveMax), first.Add(moveMax))
+	running := r.State == StateRecording || r.Origin == Now
+	best, ambiguous, err := s.showing(ctx, r)
 	if err != nil {
 		// The times it has are good enough to record for now.
 		s.followed = false
 		s.Log.Error("the guide can't be followed", "recording", r.ID, "err", err)
 		return nil
 	}
-	running := r.State == StateRecording || r.Origin == Now
-	best, ambiguous := nearest(found, r, running)
 	if ambiguous {
 		// Once is enough, until it's clear again.
 		var last string
@@ -61,6 +59,17 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 	}
 	r.Start, r.End = start, end
 	return addEvent(ctx, tx, r.ID, now, EventMovedByGuide, detail)
+}
+
+// showing is where the guide has a recording's programme now. Nil: nowhere.
+func (s *Scheduler) showing(ctx context.Context, r *Recording) (best *library.Programme, ambiguous bool, err error) {
+	first := r.Programme.Start
+	found, err := s.Library.Showings(ctx, r.ChannelID, r.Programme.Title, first.Add(-moveMax), first.Add(moveMax))
+	if err != nil {
+		return nil, false, err
+	}
+	best, ambiguous = nearest(found, r, r.State == StateRecording || r.Origin == Now)
+	return best, ambiguous, nil
 }
 
 // nearest picks the programme that starts closest to where the guide last

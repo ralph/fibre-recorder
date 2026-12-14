@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,14 +37,14 @@ func TestPairAndAuthenticate(t *testing.T) {
 	if err != nil || len(code) != 6 || !expires.Equal(t0.Add(CodeTTL)) {
 		t.Fatalf("code %q, expires %v, %v", code, expires, err)
 	}
-	d, token, err := s.Pair(ctx, code, "  Fibre Tuner  ")
+	d, token, err := s.Pair(ctx, code, "  Fibre Tuner  ", "Ada")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d.Name != "Fibre Tuner" || !strings.HasPrefix(token, devicePrefix) {
 		t.Errorf("device %+v, token %q", d, token)
 	}
-	if _, _, err := s.Pair(ctx, code, "again"); !errors.Is(err, ErrInvalidCode) {
+	if _, _, err := s.Pair(ctx, code, "again", "Ada"); !errors.Is(err, ErrInvalidCode) {
 		t.Errorf("reusing a code: %v, want ErrInvalidCode", err)
 	}
 	clk.Advance(time.Hour)
@@ -73,7 +74,7 @@ func TestPairingCodeExpires(t *testing.T) {
 	s, clk := newStore(t)
 	code, _, _ := s.NewPairingCode(ctx, "")
 	clk.Advance(CodeTTL)
-	if _, _, err := s.Pair(ctx, code, "late"); !errors.Is(err, ErrInvalidCode) {
+	if _, _, err := s.Pair(ctx, code, "late", "Ada"); !errors.Is(err, ErrInvalidCode) {
 		t.Errorf("expired code: %v", err)
 	}
 }
@@ -87,15 +88,15 @@ func TestWrongTriesVoidCodes(t *testing.T) {
 		wrong = "000001"
 	}
 	for range maxCodeFailures {
-		if _, _, err := s.Pair(ctx, wrong, "guess"); !errors.Is(err, ErrInvalidCode) {
+		if _, _, err := s.Pair(ctx, wrong, "guess", "Ada"); !errors.Is(err, ErrInvalidCode) {
 			t.Fatalf("wrong code: %v", err)
 		}
 	}
-	if _, _, err := s.Pair(ctx, code, "owner"); !errors.Is(err, ErrInvalidCode) {
+	if _, _, err := s.Pair(ctx, code, "owner", "Ada"); !errors.Is(err, ErrInvalidCode) {
 		t.Errorf("after %d wrong tries the code must be void: %v", maxCodeFailures, err)
 	}
 	fresh, _, _ := s.NewPairingCode(ctx, "")
-	if _, _, err := s.Pair(ctx, fresh, "owner"); err != nil {
+	if _, _, err := s.Pair(ctx, fresh, "owner", "Ada"); err != nil {
 		t.Errorf("a new code works again: %v", err)
 	}
 }
@@ -105,11 +106,11 @@ func TestPairChecksName(t *testing.T) {
 	s, _ := newStore(t)
 	code, _, _ := s.NewPairingCode(ctx, "")
 	for _, name := range []string{"", "   ", "a\nb", strings.Repeat("x", MaxDeviceName+1)} {
-		if _, _, err := s.Pair(ctx, code, name); err == nil || errors.Is(err, ErrInvalidCode) {
+		if _, _, err := s.Pair(ctx, code, name, "Ada"); err == nil || errors.Is(err, ErrInvalidCode) {
 			t.Errorf("name %q: %v, want a name error", name, err)
 		}
 	}
-	if _, _, err := s.Pair(ctx, code, strings.Repeat("ü", MaxDeviceName)); err != nil {
+	if _, _, err := s.Pair(ctx, code, strings.Repeat("ü", MaxDeviceName), "Ada"); err != nil {
 		t.Errorf("a bad name must not use up the code: %v", err)
 	}
 }
@@ -120,7 +121,7 @@ func TestDevicesPagesInOrder(t *testing.T) {
 	var ids []string
 	for i := range 5 {
 		code, _, _ := s.NewPairingCode(ctx, "")
-		d, _, err := s.Pair(ctx, code, string(rune('a'+i)))
+		d, _, err := s.Pair(ctx, code, string(rune('a'+i)), "Ada")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +143,7 @@ func TestNewPairingCodeByRevokedDevice(t *testing.T) {
 	ctx := t.Context()
 	s, _ := newStore(t)
 	code, _, _ := s.NewPairingCode(ctx, "")
-	d, _, err := s.Pair(ctx, code, "phone")
+	d, _, err := s.Pair(ctx, code, "phone", "Ada")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +165,90 @@ func TestDiscardPairingCodes(t *testing.T) {
 	if err := s.DiscardPairingCodes(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Pair(ctx, code, "phone"); !errors.Is(err, ErrInvalidCode) {
+	if _, _, err := s.Pair(ctx, code, "phone", "Ada"); !errors.Is(err, ErrInvalidCode) {
 		t.Errorf("discarded code: %v, want ErrInvalidCode", err)
+	}
+}
+
+func TestPairPerson(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newStore(t)
+	// pair has somebody pair with a code by a device, or by the recorder.
+	pair := func(by, name string) (Device, string, error) {
+		t.Helper()
+		code, _, err := s.NewPairingCode(ctx, by)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _, err := s.Pair(ctx, code, "Fibre Tuner", name)
+		return d, code, err
+	}
+	must := func(by, name string) Device {
+		t.Helper()
+		d, _, err := pair(by, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	ada := must("", " Ada ")
+	if ada.Person.Name != "Ada" || ada.Person.ID == "" || ada.Person.ID == ada.ID {
+		t.Errorf("a new person: %+v", ada)
+	}
+	ben := must(ada.ID, "Ben")
+	if ben.Person.ID == ada.Person.ID || ben.Person.Name != "Ben" {
+		t.Errorf("another one: %+v", ben)
+	}
+	for i, c := range []struct{ by, name string }{{ada.ID, "Ben"}, {ada.ID, "bEN"}, {ben.ID, "ADA"}, {ada.ID, "Admin"}, {"", "admin"}} {
+		_, code, err := pair(c.by, c.name)
+		if !errors.Is(err, ErrPersonTaken) {
+			t.Errorf("%q with a code by %q: %v", c.name, c.by, err)
+		}
+		if d, _, err := s.Pair(ctx, code, "Fibre Tuner", fmt.Sprint("Other ", i)); err != nil || d.Person.Name != fmt.Sprint("Other ", i) {
+			t.Errorf("the code must be good for another name: %+v, %v", d, err)
+		}
+	}
+	if d := must(ada.ID, "ada"); d.Person != ada.Person || d.ID == ada.ID {
+		t.Errorf("one's own code: %+v", d)
+	}
+	if err := s.Revoke(ctx, ben.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pair(ada.ID, "Ben"); !errors.Is(err, ErrPersonTaken) {
+		t.Errorf("a person without devices: %v", err)
+	}
+	d := must("", "ben")
+	if d.Person != ben.Person {
+		t.Errorf("after a revocation: %+v, want %+v", d.Person, ben.Person)
+	}
+	if list, err := s.Devices(ctx, d.ID, 1); err != nil || len(list) != 0 {
+		t.Errorf("%v, %v", list, err)
+	}
+	for _, name := range []string{"", " ", "a\nb", strings.Repeat("x", MaxPersonName+1)} {
+		if _, _, err := pair("", name); !errors.Is(err, ErrPersonName) {
+			t.Errorf("name %q: %v", name, err)
+		}
+	}
+}
+
+// A code made just before a device was revoked mustn't bring it back.
+func TestRevokeVoidsCodes(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newStore(t)
+	first, _, _ := s.NewPairingCode(ctx, "")
+	d, _, err := s.Pair(ctx, first, "phone", "Ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ := s.NewPairingCode(ctx, d.ID)
+	other, _, _ := s.NewPairingCode(ctx, "")
+	if err := s.Revoke(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Pair(ctx, code, "phone", "Ada"); !errors.Is(err, ErrInvalidCode) {
+		t.Errorf("its code: %v", err)
+	}
+	if _, _, err := s.Pair(ctx, other, "phone", "Ada"); err != nil {
+		t.Errorf("the recorder's: %v", err)
 	}
 }

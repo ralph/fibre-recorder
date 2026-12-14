@@ -239,7 +239,7 @@ Bonjour service `_fibre-recorder._tcp`, TXT `v=1`, `id=<server id>`, `name=<name
   | | shared (default) | separate |
   |---|---|---|
   | see, play | all | own |
-  | edit, cancel, delete | all; gone for everybody | own; if others want it too: only a later end, and delete leaves it to them |
+  | edit, cancel, delete | all; gone for everybody | own; if others want it too: only a later end while it's running, and delete leaves it to them |
   | conflicts | list everything in the way | list own, and count `others` |
 
   The admin token sees and may do everything in both.

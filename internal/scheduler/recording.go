@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/store"
@@ -89,10 +90,18 @@ type Recording struct {
 	// or how the stream is doing. It isn't stored.
 	Phase recorder.Phase
 
-	// Of the channel's playlist: its id, and how many streams it allows at
-	// once (0: any number).
-	playlist string
-	limit    int
+	// People are those whose recording it is; view leaves only those that
+	// the client may know of. Mine is whether the client is among them.
+	People []auth.Person
+	Mine   bool
+	// shared is whether there are others, and the client can't decide
+	// alone. Both are set by view.
+	shared bool
+
+	// Of the channel's playlist: its id, the address it's from, and how many
+	// streams that allows at once (0: any number).
+	playlist, source string
+	limit            int
 	// rival is who took some of the padding away (plan).
 	rival string
 
@@ -176,9 +185,18 @@ func (p parsed) Scan(v any) error {
 }
 
 const selectRecording = `SELECT id, origin, channel_name, programme, created_at, updated_at, ` + columns + `,
-	coalesce((SELECT playlist_id FROM channels WHERE id = r.channel_id), ''),
-	coalesce((SELECT connection_limit FROM channels c JOIN playlists p ON p.id = c.playlist_id WHERE c.id = r.channel_id), 0)
-	FROM recordings r `
+	(SELECT json_group_array(json_object('id', id, 'name', name)) FROM
+		(SELECT p.id, p.name FROM recording_people w JOIN people p ON p.id = w.person_id WHERE w.recording_id = r.id ORDER BY p.id)),
+	coalesce(c.playlist_id, ''), ` + sourceColumns + `
+	FROM recordings r LEFT JOIN (SELECT id AS channel, playlist_id FROM channels) c ON c.channel = r.channel_id `
+
+// sourceColumns are the source and the limit of a channel c. Playlists can
+// come to the same address one after the other: it's the same subscription,
+// and the first of them stands for it, as the address is a secret. If they
+// say different limits, the lowest is safe.
+const sourceColumns = `
+	coalesce((SELECT min(q.id) FROM playlists p JOIN playlists q ON q.url = p.url WHERE p.id = c.playlist_id), ''),
+	coalesce((SELECT min(q.connection_limit) FROM playlists p JOIN playlists q ON q.url = p.url WHERE p.id = c.playlist_id), 0)`
 
 func scan(row store.Scanner) (*Recording, error) {
 	r := &Recording{}
@@ -188,7 +206,7 @@ func scan(row store.Scanner) (*Recording, error) {
 		&r.Title, &channel, &r.FollowGuide, moment{&r.GuideStart}, moment{&r.Start}, moment{&r.End}, &before, &after, moment{&r.AskedAt},
 		moment{&r.EffectiveStart}, moment{&r.EffectiveEnd}, &r.State, &r.Waited, moment{&r.StoppedAt}, &r.Outcome, parsed{&r.Reasons},
 		&r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.PendingReason, &r.Dir,
-		moment{&r.StartedAt}, moment{&r.FinishedAt}, &r.playlist, &r.limit)
+		moment{&r.StartedAt}, moment{&r.FinishedAt}, parsed{&r.People}, &r.playlist, &r.source, &r.limit)
 	if err != nil {
 		return nil, err
 	}

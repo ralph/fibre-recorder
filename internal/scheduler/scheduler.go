@@ -277,7 +277,7 @@ func (s *Scheduler) startDue(ctx context.Context, tx *sql.Tx, open []*Recording,
 		}
 		var others []string // of the same playlist
 		for _, o := range running {
-			if r.limit > 0 && o.playlist == r.playlist {
+			if r.limit > 0 && o.source == r.source {
 				others = append(others, o.ID)
 			}
 		}

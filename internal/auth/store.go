@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -23,6 +24,7 @@ const (
 	CodeTTL         = 5 * time.Minute
 	maxCodeFailures = 5
 	MaxDeviceName   = 64
+	MaxPersonName   = 64
 	// last_seen_at is written at most this often per device, so a client that
 	// polls doesn't keep a NAS's disks awake.
 	lastSeenEvery = time.Hour
@@ -33,13 +35,28 @@ var (
 	ErrInvalidCode = errors.New("pairing code is wrong, used or expired")
 	ErrBadToken    = errors.New("token is unknown or revoked")
 	ErrDeviceName  = fmt.Errorf("device_name must be 1 to %d characters without control characters", MaxDeviceName)
+	ErrPersonName  = fmt.Errorf("person_name must be 1 to %d characters without control characters", MaxPersonName)
+	// ErrPersonTaken is a name that somebody has, with a code that doesn't
+	// prove it's them.
+	ErrPersonTaken = errors.New("somebody has this name already: take another one, or a pairing code from their device or from the recorder itself")
 )
+
+// Admin is the person with the admin token.
+const Admin = "admin"
+
+// Person is whom recordings and playlists belong to (decision 34). Their
+// devices come and go.
+type Person struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
 
 // Device is a paired client. One device token per client: Fibre Tuner pairs
 // once per iCloud account and syncs the token to that account's devices.
 type Device struct {
 	ID         string
 	Name       string
+	Person     Person
 	CreatedAt  time.Time
 	LastSeenAt time.Time // zero until the token is first used
 }
@@ -52,15 +69,12 @@ type Store struct {
 
 func New(db *sql.DB, clk clock.Clock) *Store { return &Store{db: db, clk: clk} }
 
-// CleanDeviceName trims name and checks it: 1 to MaxDeviceName characters,
-// no control characters.
-func CleanDeviceName(name string) (string, error) {
+// cleanName trims name and checks it: 1 to max characters, no control
+// characters.
+func cleanName(name string, max int) (string, bool) {
 	name = strings.TrimSpace(name)
 	n := utf8.RuneCountInString(name)
-	if n == 0 || n > MaxDeviceName || !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
-		return "", ErrDeviceName
-	}
-	return name, nil
+	return name, n > 0 && n <= max && utf8.ValidString(name) && !strings.ContainsFunc(name, unicode.IsControl)
 }
 
 // NewPairingCode makes a six-digit, single-use code valid for CodeTTL.
@@ -74,14 +88,14 @@ func (s *Store) NewPairingCode(ctx context.Context, byDevice string) (string, ti
 	defer tx.Rollback()
 	now := s.clk.Now()
 	expires := now.Add(CodeTTL)
+	by := Admin
 	if byDevice != "" { // a revocation may have committed since the request was authenticated
-		var active int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM devices WHERE id = ? AND revoked_at IS NULL`, byDevice).Scan(&active); err != nil {
-			return "", time.Time{}, err
-		}
-		if active == 0 {
+		err := tx.QueryRowContext(ctx, `SELECT person_id FROM devices WHERE id = ? AND revoked_at IS NULL`, byDevice).Scan(&by)
+		if errors.Is(err, sql.ErrNoRows) {
 			return "", time.Time{}, ErrBadToken
+		}
+		if err != nil {
+			return "", time.Time{}, err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pairing_codes WHERE expires_at <= ?`, store.Time(now)); err != nil {
@@ -103,8 +117,8 @@ func (s *Store) NewPairingCode(ctx context.Context, byDevice string) (string, ti
 			continue
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO pairing_codes (code_hash, created_at, expires_at) VALUES (?, ?, ?)`,
-			hash(code), store.Time(now), store.Time(expires)); err != nil {
+			`INSERT INTO pairing_codes (code_hash, person_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
+			hash(code), by, store.Time(now), store.Time(expires)); err != nil {
 			return "", time.Time{}, err
 		}
 		return code, expires, tx.Commit()
@@ -118,13 +132,17 @@ func (s *Store) DiscardPairingCodes(ctx context.Context) error {
 	return err
 }
 
-// Pair redeems code for a new device named name and returns the device and
+// Pair redeems code for a new device of somebody and returns the device and
 // its token, which is shown only here. A wrong code counts against every
-// code that is valid now, so guessing voids them (five tries).
-func (s *Store) Pair(ctx context.Context, code, name string) (Device, string, error) {
-	name, err := CleanDeviceName(name)
-	if err != nil {
-		return Device{}, "", err
+// code that is valid now, so guessing voids them (five tries). With an
+// ErrPersonTaken, the code can be used again.
+func (s *Store) Pair(ctx context.Context, code, device, person string) (Device, string, error) {
+	device, ok := cleanName(device, MaxDeviceName)
+	if !ok {
+		return Device{}, "", ErrDeviceName
+	}
+	if person, ok = cleanName(person, MaxPersonName); !ok {
+		return Device{}, "", ErrPersonName
 	}
 	tx, err := s.db.BeginTx(ctx, nil) // takes the write lock (_txlock=immediate)
 	if err != nil {
@@ -133,9 +151,10 @@ func (s *Store) Pair(ctx context.Context, code, name string) (Device, string, er
 	defer tx.Rollback()
 	now := s.clk.Now() // after waiting for the lock, so a code can't outlive its expiry
 	var codeID int64
+	var madeBy string
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? AND failures < ?`,
-		hash(code), store.Time(now), maxCodeFailures).Scan(&codeID)
+		`SELECT id, person_id FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? AND failures < ?`,
+		hash(code), store.Time(now), maxCodeFailures).Scan(&codeID, &madeBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE pairing_codes SET failures = failures + 1 WHERE used_at IS NULL AND expires_at > ?`,
@@ -150,23 +169,50 @@ func (s *Store) Pair(ctx context.Context, code, name string) (Device, string, er
 	if err != nil {
 		return Device{}, "", err
 	}
+	who, err := claim(ctx, tx, person, madeBy, now)
+	if err != nil {
+		return Device{}, "", err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE pairing_codes SET used_at = ? WHERE id = ?`, store.Time(now), codeID); err != nil {
 		return Device{}, "", err
 	}
-	d := Device{ID: uuid.Must(uuid.NewV7()).String(), Name: name, CreatedAt: now}
+	d := Device{ID: uuid.Must(uuid.NewV7()).String(), Name: device, Person: who, CreatedAt: now}
 	token := newToken(devicePrefix)
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO devices (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)`,
-		d.ID, d.Name, hash(token), store.Time(now)); err != nil {
+		`INSERT INTO devices (id, person_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)`,
+		d.ID, who.ID, d.Name, hash(token), store.Time(now)); err != nil {
 		return Device{}, "", err
 	}
 	return d, token, tx.Commit()
 }
 
+// claim returns the person with a name, however it's capitalized, or a new
+// one. A code that somebody made is good for themselves and for new people;
+// the admin's is good for everybody but the admin.
+func claim(ctx context.Context, tx *sql.Tx, name, madeBy string, now time.Time) (Person, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, name FROM people ORDER BY id`)
+	people, err := store.Collect(rows, err, func(row store.Scanner) (p Person, err error) { err = row.Scan(&p.ID, &p.Name); return p, err })
+	if err != nil {
+		return Person{}, err
+	}
+	people = slices.DeleteFunc(people, func(p Person) bool { return !strings.EqualFold(p.Name, name) })
+	for _, p := range people {
+		if p.ID != Admin && (madeBy == p.ID || madeBy == Admin) {
+			return p, nil
+		}
+	}
+	if len(people) > 0 {
+		return Person{}, ErrPersonTaken
+	}
+	p := Person{uuid.Must(uuid.NewV7()).String(), name}
+	_, err = tx.ExecContext(ctx, `INSERT INTO people (id, name, created_at) VALUES (?, ?, ?)`, p.ID, p.Name, store.Time(now))
+	return p, err
+}
+
 // Authenticate finds the device that token belongs to.
 func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) {
 	d, err := scanDevice(s.db.QueryRowContext(ctx,
-		`SELECT `+deviceColumns+` FROM devices WHERE token_hash = ? AND revoked_at IS NULL`, hash(token)))
+		`SELECT `+deviceColumns+` FROM devices d WHERE token_hash = ? AND revoked_at IS NULL`, hash(token)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, ErrBadToken
 	}
@@ -187,7 +233,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) 
 // after the device with id after ("" for the start).
 func (s *Store) Devices(ctx context.Context, after string, limit int) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+deviceColumns+` FROM devices WHERE revoked_at IS NULL AND id > ? ORDER BY id LIMIT ?`,
+		`SELECT `+deviceColumns+` FROM devices d WHERE revoked_at IS NULL AND id > ? ORDER BY id LIMIT ?`,
 		after, limit)
 	if err != nil {
 		return nil, err
@@ -211,27 +257,37 @@ func (s *Store) HasDevices(ctx context.Context) (bool, error) {
 	return n > 0, err
 }
 
-// Revoke signs a device out: its token stops working at once.
+// Revoke signs a device out: its token stops working at once, and so do the
+// codes that could bring it back as the same person.
 func (s *Store) Revoke(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, store.Time(s.clk.Now()), id)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	var person string
+	err = tx.QueryRowContext(ctx,
+		`UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING person_id`, store.Time(s.clk.Now()), id).Scan(&person)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pairing_codes WHERE used_at IS NULL AND person_id = ?`, person); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // deviceColumns are what scanDevice reads.
-const deviceColumns = `id, name, created_at, last_seen_at`
+const deviceColumns = `id, name, person_id, (SELECT name FROM people WHERE id = d.person_id), created_at, last_seen_at`
 
 func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
 	var d Device
 	var created string
 	var seen sql.NullString
-	if err := row.Scan(&d.ID, &d.Name, &created, &seen); err != nil {
+	if err := row.Scan(&d.ID, &d.Name, &d.Person.ID, &d.Person.Name, &created, &seen); err != nil {
 		return Device{}, err
 	}
 	var err error

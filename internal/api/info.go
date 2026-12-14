@@ -3,13 +3,14 @@ package api
 import (
 	"net/http"
 
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/buildinfo"
 )
 
 // info describes the server. Capabilities list only what works in this
 // version (spec §7: nothing advertised before it works); later features
 // switch them on.
-func (s *server) info(w http.ResponseWriter, _ *http.Request) {
+func (s *server) info(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Config()
 	type capabilities struct {
 		Sources             []string `json:"sources"`
@@ -29,6 +30,8 @@ func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 		Exposure     string       `json:"exposure"`
 		Capabilities capabilities `json:"capabilities"`
 		Limits       limits       `json:"limits"`
+		Person       auth.Person  `json:"person"`
+		Separate     bool         `json:"separate"`
 	}{
 		ServerID:     s.ServerID,
 		Name:         cfg.DisplayName(),
@@ -40,5 +43,7 @@ func (s *server) info(w http.ResponseWriter, _ *http.Request) {
 			MaxConcurrent:      cfg.Recording.MaxConcurrent,
 			MaxDurationSeconds: int64(cfg.Recording.MaxDuration.Seconds()),
 		},
+		Person:   caller(r).Person,
+		Separate: cfg.Recording.Separate,
 	})
 }

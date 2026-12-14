@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/egress"
@@ -80,7 +81,7 @@ const plURL = "http://iptv.example.invalid/get.php?username=u&password=secret"
 
 func (f *fixture) add(t *testing.T) Playlist {
 	t.Helper()
-	p, created, err := f.lib.Add(context.Background(), Input{Name: ptr("Home"), URL: ptr(plURL)})
+	p, created, err := f.lib.Add(context.Background(), auth.Admin, Input{Name: ptr("Home"), URL: ptr(plURL)})
 	if err != nil || !created {
 		t.Fatal(err, created)
 	}
@@ -89,7 +90,7 @@ func (f *fixture) add(t *testing.T) Playlist {
 
 func (f *fixture) channels(t *testing.T, playlistID string) map[string]Channel {
 	t.Helper()
-	cs, err := f.lib.Channels(context.Background(), playlistID, "", 1000)
+	cs, err := f.lib.Channels(context.Background(), auth.Admin, playlistID, "", 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,7 @@ func TestAddValidates(t *testing.T) {
 		{Name: ptr("x"), URL: ptr(plURL), ConnectionLimit: ptr(MaxConnectionLimit + 1)},
 	}
 	for i, in := range bad {
-		_, _, err := f.lib.Add(ctx, in)
+		_, _, err := f.lib.Add(ctx, auth.Admin, in)
 		if !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("%d: %v", i, err)
 		}
@@ -123,7 +124,7 @@ func TestAddValidates(t *testing.T) {
 			t.Errorf("%d: the error quotes the URL: %v", i, err)
 		}
 	}
-	p, _, err := f.lib.Add(ctx, Input{Name: ptr(" Home "), URL: ptr(plURL), GuideURL: ptr(""), ConnectionLimit: ptr(0)})
+	p, _, err := f.lib.Add(ctx, auth.Admin, Input{Name: ptr(" Home "), URL: ptr(plURL), GuideURL: ptr(""), ConnectionLimit: ptr(0)})
 	if err != nil || p.Name != "Home" || p.GuideURL != "" || p.ConnectionLimit != 0 || !p.Playlist.NextAt.Equal(t0) {
 		t.Errorf("%+v, %v", p, err)
 	}
@@ -132,16 +133,16 @@ func TestAddValidates(t *testing.T) {
 func TestClientRefUpdatesInsteadOfAdding(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	a, created, err := f.lib.Add(ctx, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("ref-1")})
+	a, created, err := f.lib.Add(ctx, auth.Admin, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("ref-1")})
 	if err != nil || !created {
 		t.Fatal(err)
 	}
-	b, created, err := f.lib.Add(ctx, Input{Name: ptr("B"), URL: ptr(plURL), ClientRef: ptr("ref-1"), ConnectionLimit: ptr(1)})
+	b, created, err := f.lib.Add(ctx, auth.Admin, Input{Name: ptr("B"), URL: ptr(plURL), ClientRef: ptr("ref-1"), ConnectionLimit: ptr(1)})
 	if err != nil || created || b.ID != a.ID || b.Name != "B" || b.ConnectionLimit != 1 {
 		t.Errorf("%+v created=%v %v", b, created, err)
 	}
-	c, _, _ := f.lib.Add(ctx, Input{Name: ptr("C"), URL: ptr(plURL), ClientRef: ptr("ref-2")})
-	if _, err := f.lib.Update(ctx, c.ID, Input{ClientRef: ptr("ref-1")}); !errors.Is(err, ErrInvalidInput) {
+	c, _, _ := f.lib.Add(ctx, auth.Admin, Input{Name: ptr("C"), URL: ptr(plURL), ClientRef: ptr("ref-2")})
+	if _, err := f.lib.Update(ctx, auth.Admin, c.ID, Input{ClientRef: ptr("ref-1")}); !errors.Is(err, ErrInvalidInput) {
 		t.Errorf("a taken client_ref: %v", err)
 	}
 }
@@ -151,7 +152,7 @@ func TestPlaylistCap(t *testing.T) {
 	for range MaxPlaylists {
 		f.add(t)
 	}
-	if _, _, err := f.lib.Add(context.Background(), Input{Name: ptr("x"), URL: ptr(plURL)}); !errors.Is(err, ErrTooMany) {
+	if _, _, err := f.lib.Add(context.Background(), auth.Admin, Input{Name: ptr("x"), URL: ptr(plURL)}); !errors.Is(err, ErrTooMany) {
 		t.Errorf("%v", err)
 	}
 }
@@ -166,22 +167,22 @@ func TestUpdateMakesRefreshDue(t *testing.T) {
 	}
 	f.lib.RefreshGuide(ctx, p.ID)
 	f.clk.Advance(time.Minute)
-	p, _ = f.lib.Get(ctx, p.ID)
+	p, _ = f.lib.Get(ctx, auth.Admin, p.ID)
 	if !p.Playlist.NextAt.After(f.clk.Now()) || !p.Guide.NextAt.After(f.clk.Now()) {
 		t.Fatalf("not refreshed: %+v", p)
 	}
-	same, _ := f.lib.Update(ctx, p.ID, Input{URL: ptr(plURL), Name: ptr("Renamed")})
+	same, _ := f.lib.Update(ctx, auth.Admin, p.ID, Input{URL: ptr(plURL), Name: ptr("Renamed")})
 	if !same.Playlist.NextAt.Equal(p.Playlist.NextAt) || same.Name != "Renamed" {
 		t.Errorf("the same URL made it due: %+v", same)
 	}
-	moved, _ := f.lib.Update(ctx, p.ID, Input{URL: ptr(plURL + "&x=1"), GuideURL: ptr("http://iptv.example.invalid/xmltv.php")})
+	moved, _ := f.lib.Update(ctx, auth.Admin, p.ID, Input{URL: ptr(plURL + "&x=1"), GuideURL: ptr("http://iptv.example.invalid/xmltv.php")})
 	if !moved.Playlist.NextAt.Equal(f.clk.Now()) || !moved.Guide.NextAt.Equal(f.clk.Now()) {
 		t.Errorf("a new URL isn't due: %+v", moved)
 	}
-	if _, err := f.lib.Update(ctx, "nope", Input{Name: ptr("x")}); !errors.Is(err, ErrNotFound) {
+	if _, err := f.lib.Update(ctx, auth.Admin, "nope", Input{Name: ptr("x")}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("%v", err)
 	}
-	cleared, _ := f.lib.Update(ctx, p.ID, Input{GuideURL: ptr(""), ConnectionLimit: ptr(0)})
+	cleared, _ := f.lib.Update(ctx, auth.Admin, p.ID, Input{GuideURL: ptr(""), ConnectionLimit: ptr(0)})
 	if cleared.GuideURL != "" || cleared.ConnectionLimit != 0 {
 		t.Errorf("%+v", cleared)
 	}
@@ -224,7 +225,7 @@ func TestChannelIDsStayStable(t *testing.T) {
 	if len(before) != 5 || before["One"].Number != "1" || before["One"].Group != "News" {
 		t.Fatalf("%+v", before)
 	}
-	p, _ = f.lib.Get(ctx, p.ID)
+	p, _ = f.lib.Get(ctx, auth.Admin, p.ID)
 	if p.M3UGuideURL != "http://iptv.example.invalid/xmltv.php" || p.Channels != 5 || p.Playlist.Error != "" {
 		t.Errorf("%+v", p)
 	}
@@ -252,7 +253,7 @@ func TestChannelIDsStayStable(t *testing.T) {
 	if s.URL != "http://iptv.example.invalid/2sd-new.ts" {
 		t.Errorf("stream %q", s.URL)
 	}
-	p, _ = f.lib.Get(ctx, p.ID)
+	p, _ = f.lib.Get(ctx, auth.Admin, p.ID)
 	if p.Channels != 5 || !p.Guide.NextAt.Equal(f.clk.Now()) {
 		t.Errorf("a new channel should make the guide due: %+v", p)
 	}
@@ -277,19 +278,19 @@ func TestFailedRefreshKeepsChannels(t *testing.T) {
 		if err := f.lib.RefreshPlaylist(ctx, p.ID); err != nil {
 			t.Fatal(err)
 		}
-		got, _ := f.lib.Get(ctx, p.ID)
+		got, _ := f.lib.Get(ctx, auth.Admin, p.ID)
 		if got.Channels != 5 || got.Playlist.Error == "" || got.Playlist.Failures != i+1 {
 			t.Errorf("%q: %+v", body, got.Playlist)
 		}
 	}
-	got, _ := f.lib.Get(ctx, p.ID)
+	got, _ := f.lib.Get(ctx, auth.Admin, p.ID)
 	if want := f.clk.Now().Add(10 * time.Minute); !got.Playlist.NextAt.Equal(want) {
 		t.Errorf("second retry at %v, want %v", got.Playlist.NextAt, want)
 	}
 
 	delete(f.net.bodies, plURL)
 	f.lib.RefreshPlaylist(ctx, p.ID)
-	got, _ = f.lib.Get(ctx, p.ID)
+	got, _ = f.lib.Get(ctx, auth.Admin, p.ID)
 	if strings.Contains(got.Playlist.Error, "secret") || !strings.Contains(got.Playlist.Error, "404") {
 		t.Errorf("error %q", got.Playlist.Error)
 	}
@@ -299,7 +300,7 @@ func TestFailedRefreshKeepsChannels(t *testing.T) {
 
 	f.net.set(plURL, list1)
 	f.lib.RefreshPlaylist(ctx, p.ID)
-	got, _ = f.lib.Get(ctx, p.ID)
+	got, _ = f.lib.Get(ctx, auth.Admin, p.ID)
 	if got.Playlist.Error != "" || got.Playlist.Failures != 0 || !got.Playlist.NextAt.Equal(f.clk.Now().Add(24*time.Hour)) {
 		t.Errorf("after success: %+v", got.Playlist)
 	}
@@ -353,12 +354,12 @@ func TestGuideImport(t *testing.T) {
 	if err := f.lib.RefreshGuide(ctx, p.ID); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := f.lib.Get(ctx, p.ID)
+	got, _ := f.lib.Get(ctx, auth.Admin, p.ID)
 	if got.Guide.Error != "" || got.Guide.RefreshedAt.IsZero() {
 		t.Fatalf("%+v", got.Guide)
 	}
 	ch := f.channels(t, p.ID)
-	ps, err := f.lib.Guide(ctx, []string{ch["One"].ID}, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)
+	ps, err := f.lib.Guide(ctx, auth.Admin, []string{ch["One"].ID}, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,12 +370,12 @@ func TestGuideImport(t *testing.T) {
 		t.Errorf("film end %v, news episode %q", ps[2].End, ps[1].Episode)
 	}
 	for _, name := range []string{"Two HD", "Two SD"} {
-		ps, _ := f.lib.Guide(ctx, []string{ch[name].ID}, t0, t0.Add(time.Hour), GuideCursor{}, 10)
+		ps, _ := f.lib.Guide(ctx, auth.Admin, []string{ch[name].ID}, t0, t0.Add(time.Hour), GuideCursor{}, 10)
 		if titles(ps) != "Shared" {
 			t.Errorf("%s: %s", name, titles(ps))
 		}
 	}
-	ps, _ = f.lib.Guide(ctx, []string{ch["No Id"].ID}, t0, t0.Add(time.Hour), GuideCursor{}, 10)
+	ps, _ = f.lib.Guide(ctx, auth.Admin, []string{ch["No Id"].ID}, t0, t0.Add(time.Hour), GuideCursor{}, 10)
 	if titles(ps) != "By name" {
 		t.Errorf("by name: %s", titles(ps))
 	}
@@ -387,7 +388,7 @@ func TestGuideImport(t *testing.T) {
 	body = strings.Replace(body, `start="`+at(time.Hour)+`" channel="one.example"><title>Film`, `start="`+at(90*time.Minute)+`" channel="one.example"><title>Film`, 1)
 	f.net.set(guideURL, body)
 	f.lib.RefreshGuide(ctx, p.ID)
-	ps, _ = f.lib.Guide(ctx, []string{ch["One"].ID}, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)
+	ps, _ = f.lib.Guide(ctx, auth.Admin, []string{ch["One"].ID}, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)
 	if titles(ps) != "Earlier|x|News|Film|Other" || !ps[3].Start.Equal(t0.Add(90*time.Minute)) {
 		t.Errorf("after the second import: %s %+v", titles(ps), ps)
 	}
@@ -405,7 +406,7 @@ func TestGzipGuide(t *testing.T) {
 	zw.Close()
 	f.net.set(guideURL, buf.String())
 	f.lib.RefreshGuide(ctx, p.ID)
-	ps, _ := f.lib.Guide(ctx, nil, t0, t0.Add(time.Minute), GuideCursor{}, 100)
+	ps, _ := f.lib.Guide(ctx, auth.Admin, nil, t0, t0.Add(time.Minute), GuideCursor{}, 100)
 	if titles(ps) != "News|Shared|Shared|By name" { // the order follows the channel ids
 		t.Errorf("%d programmes: %s", len(ps), titles(ps))
 	}
@@ -422,7 +423,7 @@ func TestGuidePaging(t *testing.T) {
 	var all []Programme
 	cur := GuideCursor{}
 	for {
-		page, err := f.lib.Guide(ctx, nil, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), cur, 2)
+		page, err := f.lib.Guide(ctx, auth.Admin, nil, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), cur, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -451,14 +452,14 @@ func TestGuideFailureAndNoGuide(t *testing.T) {
 	f.net.set(plURL, "#EXTM3U\n#EXTINF:-1,One\nhttp://iptv.example.invalid/1.ts\n")
 	f.lib.RefreshPlaylist(ctx, p.ID)
 	f.lib.RefreshGuide(ctx, p.ID)
-	got, _ := f.lib.Get(ctx, p.ID)
+	got, _ := f.lib.Get(ctx, auth.Admin, p.ID)
 	if got.Guide.Error != "" || !got.Guide.NextAt.Equal(t0.Add(6*time.Hour)) {
 		t.Errorf("no guide URL: %+v", got.Guide)
 	}
-	f.lib.Update(ctx, p.ID, Input{GuideURL: ptr(guideURL)})
+	f.lib.Update(ctx, auth.Admin, p.ID, Input{GuideURL: ptr(guideURL)})
 	f.net.set(guideURL, "<html>no</html>")
 	f.lib.RefreshGuide(ctx, p.ID)
-	got, _ = f.lib.Get(ctx, p.ID)
+	got, _ = f.lib.Get(ctx, auth.Admin, p.ID)
 	if got.Guide.Error == "" || got.Guide.Failures != 1 {
 		t.Errorf("bad guide: %+v", got.Guide)
 	}
@@ -475,7 +476,7 @@ func TestRunRefreshesWhenDue(t *testing.T) {
 	f.net.set(guideURL, guideBody())
 	p := f.add(t) // pokes the loop
 	waitFor(t, func() bool {
-		got, _ := f.lib.Get(context.Background(), p.ID)
+		got, _ := f.lib.Get(context.Background(), auth.Admin, p.ID)
 		return !got.Guide.RefreshedAt.IsZero()
 	})
 	calls := func() int { f.net.mu.Lock(); defer f.net.mu.Unlock(); return len(f.net.calls) }
@@ -491,11 +492,11 @@ func TestRunRefreshesWhenDue(t *testing.T) {
 	if last != guideURL {
 		t.Errorf("after 6 h fetched %s, want the guide", last)
 	}
-	if err := f.lib.RequestRefresh(context.Background(), p.ID); err != nil {
+	if err := f.lib.RequestRefresh(context.Background(), auth.Admin, p.ID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return calls() == 5 })
-	if err := f.lib.RequestRefresh(context.Background(), "nope"); !errors.Is(err, ErrNotFound) {
+	if err := f.lib.RequestRefresh(context.Background(), auth.Admin, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("%v", err)
 	}
 }
@@ -511,6 +512,16 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
+// recording puts a recording of a channel into the database.
+func (f *fixture) recording(t *testing.T, id, channel, state string, end time.Time) {
+	t.Helper()
+	if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
+		asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', ?, ?, '', '')`,
+		id, channel, store.Time(end), state); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Recordings that are scheduled or running keep their playlist; others
 // outlive it.
 func TestDeleteWithRecordings(t *testing.T) {
@@ -519,25 +530,18 @@ func TestDeleteWithRecordings(t *testing.T) {
 	p := f.add(t)
 	f.net.set(plURL, list1)
 	f.lib.RefreshPlaylist(ctx, p.ID)
-	channel := ""
-	for _, c := range f.channels(t, p.ID) {
-		channel = c.ID
-	}
+	channel := f.channels(t, p.ID)["One"].ID
 	for i, state := range []string{"scheduled", "waiting", "recording", "ending", "done", "recording"} { // the last one is over
-		if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
-			asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', ?, ?, '', '')`,
-			string(rune('a'+i)), channel, store.Time(t0.Add(time.Duration(5-i)*time.Hour)), state); err != nil {
-			t.Fatal(err)
-		}
+		f.recording(t, string(rune('a'+i)), channel, state, t0.Add(time.Duration(5-i)*time.Hour))
 	}
 	var used *InUseError
-	if err := f.lib.Delete(ctx, p.ID); !errors.As(err, &used) || strings.Join(used.Recordings, " ") != "a b c" {
+	if err := f.lib.Delete(ctx, auth.Admin, p.ID); !errors.As(err, &used) || strings.Join(used.Recordings, " ") != "a b c" {
 		t.Errorf("%v", err)
 	}
 	if _, err := f.lib.db.Exec(`DELETE FROM recordings WHERE id IN ('a', 'b', 'c')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.lib.Delete(ctx, p.ID); err != nil {
+	if err := f.lib.Delete(ctx, auth.Admin, p.ID); err != nil {
 		t.Fatal(err)
 	}
 	var n int
@@ -554,14 +558,14 @@ func TestDeleteCascades(t *testing.T) {
 	f.lib.RefreshPlaylist(ctx, p.ID)
 	f.net.set(guideURL, guideBody())
 	f.lib.RefreshGuide(ctx, p.ID)
-	if err := f.lib.Delete(ctx, p.ID); err != nil {
+	if err := f.lib.Delete(ctx, auth.Admin, p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.lib.Delete(ctx, p.ID); !errors.Is(err, ErrNotFound) {
+	if err := f.lib.Delete(ctx, auth.Admin, p.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("%v", err)
 	}
-	cs, _ := f.lib.Channels(ctx, "", "", 100)
-	ps, _ := f.lib.Guide(ctx, nil, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)
+	cs, _ := f.lib.Channels(ctx, auth.Admin, "", "", 100)
+	ps, _ := f.lib.Guide(ctx, auth.Admin, nil, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)
 	if len(cs) != 0 || len(ps) != 0 {
 		t.Errorf("left over: %d channels, %d programmes", len(cs), len(ps))
 	}
@@ -574,15 +578,15 @@ func TestChangeDuringRefreshStaysDue(t *testing.T) {
 	// While the refresh that was due at t0 runs, the client moves the
 	// playlist and asks for a guide refresh.
 	f.clk.Advance(time.Minute)
-	f.lib.Update(ctx, p.ID, Input{URL: ptr(plURL + "&new=1")})
-	f.lib.RequestRefresh(ctx, p.ID)
+	f.lib.Update(ctx, auth.Admin, p.ID, Input{URL: ptr(plURL + "&new=1")})
+	f.lib.RequestRefresh(ctx, auth.Admin, p.ID)
 	if err := f.lib.record(ctx, p.ID, kindPlaylist, p.Playlist.Generation, time.Hour, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.lib.record(ctx, p.ID, kindGuide, p.Guide.Generation, time.Hour, errors.New("x")); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := f.lib.Get(ctx, p.ID)
+	got, _ := f.lib.Get(ctx, auth.Admin, p.ID)
 	if got.Playlist.NextAt.After(f.clk.Now()) || !got.Playlist.RefreshedAt.IsZero() || got.Guide.Failures != 0 || got.Guide.NextAt.After(f.clk.Now()) {
 		t.Errorf("a stale refresh was stored: %+v", got)
 	}
@@ -590,7 +594,7 @@ func TestChangeDuringRefreshStaysDue(t *testing.T) {
 	if err := f.lib.record(ctx, p.ID, kindGuide, got.Guide.Generation, time.Hour, errors.New("x")); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := f.lib.Get(ctx, p.ID); got.Guide.Failures != 1 || !got.Guide.NextAt.Equal(f.clk.Now().Add(firstRetry)) {
+	if got, _ := f.lib.Get(ctx, auth.Admin, p.ID); got.Guide.Failures != 1 || !got.Guide.NextAt.Equal(f.clk.Now().Add(firstRetry)) {
 		t.Errorf("the current refresh wasn't stored: %+v", got.Guide)
 	}
 }
@@ -615,7 +619,7 @@ func TestConcurrentClientRefAddsOnce(t *testing.T) {
 	errs := []error{}
 	for range 8 {
 		wg.Go(func() {
-			_, c, err := f.lib.Add(context.Background(), Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("same")})
+			_, c, err := f.lib.Add(context.Background(), auth.Admin, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("same")})
 			mu.Lock()
 			defer mu.Unlock()
 			if c {
@@ -627,7 +631,7 @@ func TestConcurrentClientRefAddsOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	ps, _ := f.lib.List(context.Background(), "", 10)
+	ps, _ := f.lib.List(context.Background(), auth.Admin, "", 10)
 	if created != 1 || len(errs) > 0 || len(ps) != 1 {
 		t.Errorf("created %d, errors %v, playlists %d", created, errs, len(ps))
 	}
@@ -636,8 +640,8 @@ func TestConcurrentClientRefAddsOnce(t *testing.T) {
 func TestClientRefReplacesOptionalFields(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	f.lib.Add(ctx, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("r"), GuideURL: ptr(guideURL), ConnectionLimit: ptr(2)})
-	p, created, err := f.lib.Add(ctx, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("r")})
+	f.lib.Add(ctx, auth.Admin, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("r"), GuideURL: ptr(guideURL), ConnectionLimit: ptr(2)})
+	p, created, err := f.lib.Add(ctx, auth.Admin, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("r")})
 	if err != nil || created || p.GuideURL != "" || p.ConnectionLimit != 0 {
 		t.Errorf("%+v %v %v", p, created, err)
 	}
@@ -671,7 +675,7 @@ func TestOverlongProgrammesDropped(t *testing.T) {
 <programme start="`+at(31*time.Hour)+`" stop="`+at(32*time.Hour)+`" channel="one.example"><title>Day</title></programme>
 </tv>`)
 	f.lib.RefreshGuide(ctx, p.ID)
-	ps, _ := f.lib.Guide(ctx, nil, t0, t0.Add(48*time.Hour), GuideCursor{}, 100)
+	ps, _ := f.lib.Guide(ctx, auth.Admin, nil, t0, t0.Add(48*time.Hour), GuideCursor{}, 100)
 	if titles(ps) != "Next day|Day" {
 		t.Errorf("%s", titles(ps))
 	}
@@ -719,7 +723,7 @@ func TestBareURLListKeepsIDsWhenEntriesMove(t *testing.T) {
 	}
 	f.net.set(plURL, "#EXTM3U\nhttp://iptv.example.invalid/b.ts\nhttp://iptv.example.invalid/c.ts\n")
 	f.lib.RefreshPlaylist(ctx, p.ID)
-	cs, _ := f.lib.Channels(ctx, p.ID, "", 10)
+	cs, _ := f.lib.Channels(ctx, auth.Admin, p.ID, "", 10)
 	for _, c := range cs {
 		s, _ := f.lib.StreamFor(ctx, c.ID)
 		if c.GoneAt.IsZero() && ids[s.URL] != c.ID {
@@ -735,19 +739,19 @@ func TestSupersededRefreshPublishesNothing(t *testing.T) {
 	f.net.set(plURL, list1)
 	f.net.set(guideURL, guideBody())
 	// A refresh request arrives while each download runs.
-	f.net.during = func() { f.lib.RequestRefresh(ctx, p.ID) }
+	f.net.during = func() { f.lib.RequestRefresh(ctx, auth.Admin, p.ID) }
 	f.lib.RefreshPlaylist(ctx, p.ID)
-	if cs, _ := f.lib.Channels(ctx, p.ID, "", 10); len(cs) != 0 {
+	if cs, _ := f.lib.Channels(ctx, auth.Admin, p.ID, "", 10); len(cs) != 0 {
 		t.Errorf("published %d channels", len(cs))
 	}
 	f.net.during = nil
 	f.lib.RefreshPlaylist(ctx, p.ID)
-	f.net.during = func() { f.lib.RequestRefresh(ctx, p.ID) }
+	f.net.during = func() { f.lib.RequestRefresh(ctx, auth.Admin, p.ID) }
 	f.lib.RefreshGuide(ctx, p.ID)
-	if ps, _ := f.lib.Guide(ctx, nil, t0.Add(-48*time.Hour), t0, GuideCursor{}, 100); len(ps) != 0 {
+	if ps, _ := f.lib.Guide(ctx, auth.Admin, nil, t0.Add(-48*time.Hour), t0, GuideCursor{}, 100); len(ps) != 0 {
 		t.Errorf("published %s", titles(ps))
 	}
-	if got, _ := f.lib.Get(ctx, p.ID); got.Guide.NextAt.After(f.clk.Now()) || got.Guide.Error != "" {
+	if got, _ := f.lib.Get(ctx, auth.Admin, p.ID); got.Guide.NextAt.After(f.clk.Now()) || got.Guide.Error != "" {
 		t.Errorf("the newer request isn't due: %+v", got.Guide)
 	}
 }
@@ -765,9 +769,9 @@ func TestOnAirProgrammeTakesCorrection(t *testing.T) {
 	f.lib.RefreshGuide(ctx, p.ID)
 	f.clk.Advance(90 * time.Minute) // the old listing says it has ended
 	f.net.set(guideURL, prog(2*time.Hour))
-	f.lib.RequestRefresh(ctx, p.ID)
+	f.lib.RequestRefresh(ctx, auth.Admin, p.ID)
 	f.lib.RefreshGuide(ctx, p.ID)
-	ps, _ := f.lib.Guide(ctx, nil, t0, t0.Add(3*time.Hour), GuideCursor{}, 10)
+	ps, _ := f.lib.Guide(ctx, auth.Admin, nil, t0, t0.Add(3*time.Hour), GuideCursor{}, 10)
 	if len(ps) != 1 || !ps[0].End.Equal(t0.Add(2*time.Hour)) {
 		t.Errorf("%+v", ps)
 	}
@@ -785,7 +789,7 @@ func TestStopTakenFromProgrammeBeyondHorizon(t *testing.T) {
 <programme start="`+at(edge+2*time.Hour)+`" channel="one.example"><title>Beyond</title></programme>
 </tv>`)
 	f.lib.RefreshGuide(ctx, p.ID)
-	ps, _ := f.lib.Guide(ctx, nil, t0.Add(edge), t0.Add(edge+48*time.Hour), GuideCursor{}, 10)
+	ps, _ := f.lib.Guide(ctx, auth.Admin, nil, t0.Add(edge), t0.Add(edge+48*time.Hour), GuideCursor{}, 10)
 	if titles(ps) != "Edge" || !ps[0].End.Equal(t0.Add(edge+2*time.Hour)) {
 		t.Errorf("%+v", ps)
 	}
@@ -804,9 +808,9 @@ http://iptv.example.invalid/x.ts
 	f.lib.RefreshPlaylist(ctx, p.ID)
 	f.net.set(guideURL, `<tv><channel id="x.example"><display-name>X</display-name></channel>
 <programme start="`+at(0)+`" stop="`+at(time.Hour)+`" channel="x.example"><title>T</title></programme></tv>`)
-	f.lib.Update(ctx, p.ID, Input{GuideURL: ptr(guideURL)})
+	f.lib.Update(ctx, auth.Admin, p.ID, Input{GuideURL: ptr(guideURL)})
 	f.lib.RefreshGuide(ctx, p.ID)
-	ps, _ := f.lib.Guide(ctx, nil, t0, t0.Add(time.Hour), GuideCursor{}, 10)
+	ps, _ := f.lib.Guide(ctx, auth.Admin, nil, t0, t0.Add(time.Hour), GuideCursor{}, 10)
 	if len(ps) != 2 {
 		t.Errorf("%d programmes, want one per channel", len(ps))
 	}
@@ -829,7 +833,7 @@ http://iptv.example.invalid/b.ts
 	}
 	f.net.set(guideURL, `<tv><programme start="`+at(0)+`" stop="`+at(time.Hour)+`" channel="a"><title>T</title><icon src="`+guideURL+`"/></programme></tv>`)
 	f.lib.RefreshGuide(ctx, p.ID)
-	if ps, _ := f.lib.Guide(ctx, nil, t0, t0.Add(time.Hour), GuideCursor{}, 10); len(ps) != 1 || ps[0].Image != "" {
+	if ps, _ := f.lib.Guide(ctx, auth.Admin, nil, t0, t0.Add(time.Hour), GuideCursor{}, 10); len(ps) != 1 || ps[0].Image != "" {
 		t.Errorf("%+v", ps)
 	}
 }
@@ -837,14 +841,19 @@ http://iptv.example.invalid/b.ts
 func TestClientRefAtCapUpdates(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	f.lib.Add(ctx, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("ref")})
+	f.lib.Add(ctx, auth.Admin, Input{Name: ptr("A"), URL: ptr(plURL), ClientRef: ptr("ref")})
 	for range MaxPlaylists - 1 {
 		f.add(t)
 	}
-	// Both devices missed the lookup; the second insert finds the ref.
-	cols, _ := normalize(Input{Name: ptr("B"), URL: ptr(plURL), ClientRef: ptr("ref")})
-	if _, err := f.lib.insert(ctx, cols, "ref"); !errors.Is(err, errRefExists) {
-		t.Errorf("%v", err)
+	if p, created, err := f.lib.Add(ctx, auth.Admin, Input{Name: ptr("B"), URL: ptr(plURL), ClientRef: ptr("ref")}); err != nil || created || p.Name != "B" {
+		t.Errorf("%+v, %v, %v", p, created, err)
+	}
+	if _, _, err := f.lib.Add(ctx, auth.Admin, Input{Name: ptr("C"), URL: ptr(plURL)}); !errors.Is(err, ErrTooMany) {
+		t.Errorf("one more: %v", err)
+	}
+	// What is there already can be had by somebody else.
+	if _, created, err := f.lib.Add(ctx, f.person(t, "Ada"), Input{Name: ptr("C"), URL: ptr(plURL)}); err != nil || created {
+		t.Errorf("%v, %v", created, err)
 	}
 }
 
@@ -855,18 +864,244 @@ func TestSameNamedChannelsKeepTheirURLs(t *testing.T) {
 	f.net.set(plURL, "#EXTM3U\n#EXTINF:-1,Dup\nhttp://iptv.example.invalid/1.ts\n#EXTINF:-1,Dup\nhttp://iptv.example.invalid/2.ts\n")
 	f.lib.RefreshPlaylist(ctx, p.ID)
 	ids := map[string]string{}
-	cs, _ := f.lib.Channels(ctx, p.ID, "", 10)
+	cs, _ := f.lib.Channels(ctx, auth.Admin, p.ID, "", 10)
 	for _, c := range cs {
 		s, _ := f.lib.StreamFor(ctx, c.ID)
 		ids[s.URL] = c.ID
 	}
 	f.net.set(plURL, "#EXTM3U\n#EXTINF:-1,Dup\nhttp://iptv.example.invalid/2.ts\n#EXTINF:-1,Dup\nhttp://iptv.example.invalid/1.ts\n")
-	f.lib.RequestRefresh(ctx, p.ID)
+	f.lib.RequestRefresh(ctx, auth.Admin, p.ID)
 	f.lib.RefreshPlaylist(ctx, p.ID)
-	cs, _ = f.lib.Channels(ctx, p.ID, "", 10)
+	cs, _ = f.lib.Channels(ctx, auth.Admin, p.ID, "", 10)
 	for _, c := range cs {
 		if s, _ := f.lib.StreamFor(ctx, c.ID); ids[s.URL] != c.ID {
 			t.Errorf("%s changed its id", s.URL)
 		}
+	}
+}
+
+// person makes a person, whose id is the name.
+func (f *fixture) person(t *testing.T, name string) string {
+	t.Helper()
+	if _, err := f.lib.db.Exec(`INSERT INTO people (id, name, created_at) VALUES (?1, ?1, '')`, name); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func TestSharedPlaylist(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	ada, ben := f.person(t, "ada"), f.person(t, "ben")
+	const newURL, otherGuide = plURL + "&new=1", guideURL + "&other=1"
+	add := func(by string, in Input, created bool) Playlist {
+		t.Helper()
+		p, got, err := f.lib.Add(ctx, by, in)
+		if err != nil || got != created {
+			t.Fatalf("created %v, %v", got, err)
+		}
+		return p
+	}
+	// want checks what a person sees.
+	want := func(by, id, name, ref, url, guide string, limit int) {
+		t.Helper()
+		p, err := f.lib.Get(ctx, by, id)
+		if err != nil || p.Name != name || p.ClientRef != ref || p.URL != url || p.GuideURL != guide || p.ConnectionLimit != limit {
+			t.Errorf("%s sees %+v, %v", by, p, err)
+		}
+	}
+	list := func(name, url, guide string, limit int) Input {
+		return Input{Name: &name, ClientRef: ptr("ref"), URL: &url, GuideURL: &guide, ConnectionLimit: &limit}
+	}
+	p := add(ada, list("Ada's", plURL, "", 2), true)
+	same := add(ben, list("Ben's", plURL+"#ben", guideURL, 1), false)
+	if same.ID != p.ID {
+		t.Fatal("the same address is another playlist")
+	}
+	// Ben had something to say about the guide, but not about the limit.
+	want(ada, p.ID, "Ada's", "ref", plURL, guideURL, 2)
+	want(ben, p.ID, "Ben's", "ref", plURL, guideURL, 2)
+	want(auth.Admin, p.ID, "Ada's", "ref", plURL, guideURL, 2)
+	if all, err := f.lib.List(ctx, auth.Admin, "", 10); err != nil || len(all) != 1 {
+		t.Errorf("the admin has %d, %v", len(all), err)
+	}
+
+	f.net.set(plURL, list1)
+	f.net.set(newURL, list1)
+	f.net.set(guideURL, guideBody())
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	f.lib.RefreshGuide(ctx, p.ID)
+	due := func() string {
+		now, _ := f.lib.Get(ctx, auth.Admin, p.ID)
+		playlist, guide := now.RefreshStates(f.clk.Now())
+		return playlist + " " + guide
+	}
+	// Nothing new from Ada: that doesn't undo what Ben has set.
+	add(ada, list("Ada's", plURL, "", 2), false)
+	want(ada, p.ID, "Ada's", "ref", plURL, guideURL, 2)
+	if due() != "ok ok" {
+		t.Errorf("refresh: %s", due())
+	}
+	// A new password goes for both, and Ben's app, which doesn't know it yet,
+	// doesn't bring the old one back.
+	add(ada, list("Ada's", newURL, "", 2), false)
+	add(ben, list("Ben's new", plURL, guideURL, 1), false)
+	want(ada, p.ID, "Ada's", "ref", newURL, guideURL, 2)
+	want(ben, p.ID, "Ben's new", "ref", newURL, guideURL, 2)
+	if due() != "pending ok" {
+		t.Errorf("refresh: %s", due())
+	}
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	add(ben, list("Ben's", newURL, otherGuide, 3), false)
+	want(ada, p.ID, "Ada's", "ref", newURL, otherGuide, 3)
+	if due() != "ok pending" {
+		t.Errorf("refresh: %s", due())
+	}
+	// Whoever changes it on purpose, changes it.
+	if _, err := f.lib.Update(ctx, ada, p.ID, Input{Name: ptr("TV"), ConnectionLimit: ptr(2)}); err != nil {
+		t.Fatal(err)
+	}
+	want(ben, p.ID, "Ben's", "ref", newURL, otherGuide, 2)
+	if _, err := f.lib.Update(ctx, auth.Admin, p.ID, Input{Name: ptr("Ada's"), GuideURL: ptr("")}); err != nil {
+		t.Fatal(err)
+	}
+	want(ada, p.ID, "Ada's", "ref", newURL, "", 2)
+	want(ben, p.ID, "Ben's", "ref", newURL, "", 2)
+
+	// What the admin has put right isn't undone by an app that doesn't know.
+	fixed := newURL + "&fixed=1"
+	if _, err := f.lib.Update(ctx, auth.Admin, p.ID, Input{URL: &fixed}); err != nil {
+		t.Fatal(err)
+	}
+	add(ada, list("Ada's", newURL, "", 2), false)
+	want(ada, p.ID, "Ada's", "ref", fixed, "", 2)
+	if _, err := f.lib.Update(ctx, ada, p.ID, Input{URL: ptr(newURL)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The admin can name it, but by the client_ref an app finds its own.
+	if _, err := f.lib.Update(ctx, auth.Admin, p.ID, Input{ClientRef: ptr("other")}); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("the admin's client_ref: %v", err)
+	}
+	want(ada, p.ID, "Ada's", "ref", newURL, "", 2)
+
+	// A second one with the same address is Ada's own wish.
+	second := add(ada, Input{Name: ptr("Again"), URL: ptr(newURL)}, true)
+	if err := f.lib.Delete(ctx, ada, second.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	channel := f.channels(t, p.ID)["One"].ID
+	for _, r := range []string{ada, ben} {
+		f.recording(t, r, channel, "scheduled", t0.Add(time.Hour))
+		if _, err := f.lib.db.Exec(`INSERT INTO recording_people (recording_id, person_id) VALUES (?1, ?1)`, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inUse := func(by, want string) {
+		t.Helper()
+		var used *InUseError
+		if err := f.lib.Delete(ctx, by, p.ID); !errors.As(err, &used) || strings.Join(used.Recordings, " ") != want {
+			t.Errorf("%s deletes it: %v", by, err)
+		}
+	}
+	over := func(id string) {
+		if _, err := f.lib.db.Exec(`UPDATE recordings SET state = 'done' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inUse(ada, "ada")
+	inUse(auth.Admin, "ada ben")
+	// One that Ben wants, too, goes on without her. If everybody has their
+	// own, she can leave it to him first.
+	f.recording(t, "both", channel, "scheduled", t0.Add(time.Hour))
+	if _, err := f.lib.db.Exec(`INSERT INTO recording_people (recording_id, person_id) VALUES ('both', 'ada'), ('both', 'ben')`); err != nil {
+		t.Fatal(err)
+	}
+	inUse(ada, "ada")
+	f.cfg.Recording.Separate = true
+	inUse(ada, "ada both")
+	f.cfg.Recording.Separate = false
+	over(ada)
+	if err := f.lib.Delete(ctx, ada, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.lib.Get(ctx, ada, p.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Ada still has it: %v", err)
+	}
+	want(ben, p.ID, "Ben's", "ref", newURL, "", 2)
+	want(auth.Admin, p.ID, "Ben's", "ref", newURL, "", 2)
+	inUse(ben, "ben both")
+	over("both")
+	inUse(ben, "ben")
+	over(ben)
+	f.recording(t, "admin's", channel, "scheduled", t0.Add(time.Hour))
+	inUse(ben, "admin's")
+	f.cfg.Recording.Separate = true
+	inUse(ben, "")
+	inUse(auth.Admin, "admin's")
+	f.cfg.Recording.Separate = false
+	over("admin's")
+	if err := f.lib.Delete(ctx, ben, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.lib.Get(ctx, auth.Admin, p.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("nobody has it, but it's there: %v", err)
+	}
+	// The admin deletes it for all.
+	p = add(ada, list("Ada's", plURL, "", 0), true)
+	add(ben, list("Ben's", plURL, "", 0), false)
+	if err := f.lib.Delete(ctx, auth.Admin, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := f.lib.List(ctx, ben, "", 10); err != nil || len(left) != 0 {
+		t.Errorf("%v, %v", left, err)
+	}
+}
+
+// Others' playlists don't exist.
+func TestOwnLibrary(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	ada, ben := f.person(t, "ada"), f.person(t, "ben")
+	p, _, err := f.lib.Add(ctx, ada, Input{Name: ptr("A"), URL: ptr(plURL), GuideURL: ptr(guideURL)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.net.set(plURL, list1)
+	f.net.set(guideURL, guideBody())
+	f.lib.RefreshPlaylist(ctx, p.ID)
+	f.lib.RefreshGuide(ctx, p.ID)
+	for by, sees := range map[string]bool{ada: true, ben: false, auth.Admin: true} {
+		lists, err1 := f.lib.List(ctx, by, "", 10)
+		channels, err2 := f.lib.Channels(ctx, by, "", "", 100)
+		ofList, err3 := f.lib.Channels(ctx, by, p.ID, "", 100)
+		guide, err4 := f.lib.Guide(ctx, by, nil, t0.Add(-24*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)
+		if err := errors.Join(err1, err2, err3, err4); err != nil {
+			t.Fatal(err)
+		}
+		if len(lists) > 0 != sees || len(channels) > 0 != sees || len(ofList) > 0 != sees || len(guide) > 0 != sees {
+			t.Errorf("%s: %d playlists, %d and %d channels, %d programmes", by, len(lists), len(channels), len(ofList), len(guide))
+		}
+		for _, c := range f.channels(t, p.ID) {
+			if _, err := f.lib.Channel(ctx, by, c.ID); errors.Is(err, ErrNotFound) == sees {
+				t.Errorf("%s, a channel: %v", by, err)
+			}
+			if got, err := f.lib.Guide(ctx, by, []string{c.ID}, t0.Add(-24*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100); err != nil || !sees && len(got) > 0 {
+				t.Errorf("%s, its guide: %v, %v", by, got, err)
+			}
+		}
+		if _, err := f.lib.Get(ctx, by, p.ID); errors.Is(err, ErrNotFound) == sees {
+			t.Errorf("%s: %v", by, err)
+		}
+		if err := f.lib.RequestRefresh(ctx, by, p.ID); errors.Is(err, ErrNotFound) == sees {
+			t.Errorf("%s refreshes it: %v", by, err)
+		}
+		if _, err := f.lib.Update(ctx, by, p.ID, Input{ConnectionLimit: ptr(1)}); errors.Is(err, ErrNotFound) == sees {
+			t.Errorf("%s changes it: %v", by, err)
+		}
+	}
+	if err := f.lib.Delete(ctx, ben, p.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Ben deletes it: %v", err)
 	}
 }

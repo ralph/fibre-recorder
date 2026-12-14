@@ -94,12 +94,12 @@ func (s *server) addPlaylist(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	p, created, err := s.Library.Add(r.Context(), library.Input(in))
+	p, created, err := s.Library.Add(r.Context(), by(r), library.Input(in))
 	if err != nil {
 		s.libraryError(w, r, err, "playlist")
 		return
 	}
-	status := http.StatusOK // an existing client_ref: updated
+	status := http.StatusOK // it was there already: this person has it now, or has updated it
 	if created {
 		status = http.StatusCreated
 		w.Header().Set("Location", "/api/v1/playlists/"+p.ID)
@@ -113,7 +113,7 @@ func (s *server) listPlaylists(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ps, err := s.Library.List(r.Context(), after, limit+1)
+	ps, err := s.Library.List(r.Context(), by(r), after, limit+1)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -126,7 +126,7 @@ func (s *server) listPlaylists(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getPlaylist(w http.ResponseWriter, r *http.Request) {
-	p, err := s.Library.Get(r.Context(), r.PathValue("id"))
+	p, err := s.Library.Get(r.Context(), by(r), r.PathValue("id"))
 	if err != nil {
 		s.libraryError(w, r, err, "playlist")
 		return
@@ -139,7 +139,7 @@ func (s *server) updatePlaylist(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	p, err := s.Library.Update(r.Context(), r.PathValue("id"), library.Input(in))
+	p, err := s.Library.Update(r.Context(), by(r), r.PathValue("id"), library.Input(in))
 	if err != nil {
 		s.libraryError(w, r, err, "playlist")
 		return
@@ -149,7 +149,7 @@ func (s *server) updatePlaylist(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deletePlaylist(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.Library.Delete(r.Context(), id)
+	err := s.Library.Delete(r.Context(), by(r), id)
 	var used *library.InUseError
 	if errors.As(err, &used) {
 		problemWith(w, http.StatusConflict, codePlaylistInUse, "cancel the recordings on this playlist's channels first", map[string]any{"recordings": used.Recordings})
@@ -159,12 +159,12 @@ func (s *server) deletePlaylist(w http.ResponseWriter, r *http.Request) {
 		s.libraryError(w, r, err, "playlist")
 		return
 	}
-	s.Log.Info("playlist deleted", "playlist", id)
+	s.Log.Info("playlist deleted", "playlist", id, "by", caller(r).String())
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) refreshPlaylist(w http.ResponseWriter, r *http.Request) {
-	if err := s.Library.RequestRefresh(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.Library.RequestRefresh(r.Context(), by(r), r.PathValue("id")); err != nil {
 		s.libraryError(w, r, err, "playlist")
 		return
 	}
@@ -188,7 +188,7 @@ func (s *server) listChannels(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cs, err := s.Library.Channels(r.Context(), r.URL.Query().Get("playlist"), after, limit+1)
+	cs, err := s.Library.Channels(r.Context(), by(r), r.URL.Query().Get("playlist"), after, limit+1)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -201,7 +201,7 @@ func (s *server) listChannels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getChannel(w http.ResponseWriter, r *http.Request) {
-	c, err := s.Library.Channel(r.Context(), r.PathValue("id"))
+	c, err := s.Library.Channel(r.Context(), by(r), r.PathValue("id"))
 	if err != nil {
 		s.libraryError(w, r, err, "channel")
 		return
@@ -269,7 +269,7 @@ func (s *server) guide(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, codeInvalidRequest, fmt.Sprintf("to must be after from, at most %d hours", int(maxGuideRange.Hours())))
 		return
 	}
-	ps, err := s.Library.Guide(r.Context(), channels, from, to, cursor, limit+1)
+	ps, err := s.Library.Guide(r.Context(), by(r), channels, from, to, cursor, limit+1)
 	if err != nil {
 		s.internalError(w, r, err)
 		return

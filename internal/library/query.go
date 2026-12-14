@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/store"
 )
 
@@ -24,7 +25,7 @@ type Channel struct {
 	GoneAt     time.Time // zero while the playlist lists it
 }
 
-const channelColumns = `id, playlist_id, position, name, coalesce(number, ''), coalesce(group_title, ''), coalesce(logo, ''), coalesce(tvg_id, ''), coalesce(gone_at, '')`
+const channelColumns = `c.id, playlist_id, position, name, coalesce(number, ''), coalesce(group_title, ''), coalesce(logo, ''), coalesce(tvg_id, ''), coalesce(gone_at, '')`
 
 func scanChannel(row store.Scanner) (Channel, error) {
 	var c Channel
@@ -37,25 +38,29 @@ func scanChannel(row store.Scanner) (Channel, error) {
 	return c, err
 }
 
-// Channel returns one channel.
-func (l *Library) Channel(ctx context.Context, id string) (Channel, error) {
-	c, err := scanChannel(l.db.QueryRowContext(ctx, `SELECT `+channelColumns+` FROM channels WHERE id = ?`, id))
+// Channel returns a channel of somebody's playlists.
+func (l *Library) Channel(ctx context.Context, by, id string) (Channel, error) {
+	c, err := scanChannel(l.db.QueryRowContext(ctx, `SELECT `+channelColumns+` FROM channels c WHERE `+Has+` AND c.id = ?`, by, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Channel{}, ErrNotFound
 	}
 	return c, err
 }
 
-// Channels returns up to limit channels after the id after, in id order
-// (stable across refreshes), optionally of one playlist.
-func (l *Library) Channels(ctx context.Context, playlistID, after string, limit int) ([]Channel, error) {
-	q := `SELECT ` + channelColumns + ` FROM channels WHERE id > ?`
+// Channels returns up to limit channels of somebody's playlists after the id
+// after, in id order (stable across refreshes), optionally of one playlist.
+func (l *Library) Channels(ctx context.Context, by, playlistID, after string, limit int) ([]Channel, error) {
+	q := `SELECT ` + channelColumns + ` FROM channels c WHERE c.id > ?`
 	args := []any{after}
+	if by != auth.Admin { // not Has, which would look at everybody's channels
+		q += ` AND playlist_id IN (SELECT playlist_id FROM playlist_people WHERE person_id = ?)`
+		args = append(args, by)
+	}
 	if playlistID != "" {
 		q += ` AND playlist_id = ?`
 		args = append(args, playlistID)
 	}
-	rows, err := l.db.QueryContext(ctx, q+` ORDER BY id LIMIT ?`, append(args, limit)...)
+	rows, err := l.db.QueryContext(ctx, q+` ORDER BY c.id LIMIT ?`, append(args, limit)...)
 	return store.Collect(rows, err, scanChannel)
 }
 
@@ -132,11 +137,11 @@ func CursorAfter(channelID string, start time.Time, title string) GuideCursor {
 	return GuideCursor{channelID, store.Time(start), title}
 }
 
-// Guide returns programmes overlapping [from, to), ordered by channel, start
-// and title, optionally only of the given channels. No programme is longer
-// than maxProgramme, which bounds start from below too, so the scan stays
-// on an index.
-func (l *Library) Guide(ctx context.Context, channels []string, from, to time.Time, after GuideCursor, limit int) ([]Programme, error) {
+// Guide returns programmes on somebody's channels overlapping [from, to),
+// ordered by channel, start and title, optionally only of the given
+// channels. No programme is longer than maxProgramme, which bounds start from
+// below too, so the scan stays on an index.
+func (l *Library) Guide(ctx context.Context, by string, channels []string, from, to time.Time, after GuideCursor, limit int) ([]Programme, error) {
 	q := `SELECT ` + programmeColumns + ` FROM programmes
 		WHERE start < ? AND start > ? AND end > ? AND (channel_id, start, title) > (?, ?, ?)`
 	args := []any{store.Time(to), store.Time(from.Add(-maxProgramme)), store.Time(from), after.ChannelID, after.Start, after.Title}
@@ -145,6 +150,17 @@ func (l *Library) Guide(ctx context.Context, channels []string, from, to time.Ti
 		for _, c := range channels {
 			args = append(args, c)
 		}
+	}
+	// Whose channels these are: each is looked up if there are few. Otherwise
+	// the person's channels lead to the programmes, already in order.
+	switch {
+	case by == auth.Admin:
+	case len(channels) > 0:
+		q += ` AND EXISTS (SELECT 1 FROM channels c JOIN playlist_people l USING (playlist_id) WHERE c.id = channel_id AND l.person_id = ?)`
+		args = append(args, by)
+	default:
+		q += ` AND channel_id IN (SELECT c.id FROM channels c JOIN playlist_people l USING (playlist_id) WHERE c.id >= ? AND l.person_id = ?)`
+		args = append(args, after.ChannelID, by)
 	}
 	rows, err := l.db.QueryContext(ctx, q+` ORDER BY channel_id, start, title LIMIT ?`, append(args, limit)...)
 	return store.Collect(rows, err, scanProgramme)

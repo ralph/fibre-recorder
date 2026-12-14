@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/egress"
@@ -236,11 +237,11 @@ func onBench(t *testing.T, test func(b *bench)) {
 		}
 		defer b.st.Close()
 		log := slog.New(slog.NewTextHandler(io.MultiWriter(t.Output(), &b.logs), nil))
-		b.lib = library.New(b.st.DB(), clock.Real{}, b.net, func() *config.Config { return &b.cfg }, log)
+		b.lib = library.New(b.st.DB(), clock.Real{}, b.net, b.config, log)
 		b.net.bodies[listURL] = "#EXTM3U\n#EXTINF:-1 tvg-id=\"one\",One\nhttp://iptv.example.invalid/1?password=hunter2\n#EXTINF:-1 tvg-id=\"two\",Two\nhttp://iptv.example.invalid/2?password=hunter2\n#EXTINF:-1 tvg-id=\"three\",Three\nhttp://iptv.example.invalid/3?password=hunter2\n"
 		b.guide()
 		name, list, guide := "List", listURL, guideURL
-		p, _, err := b.lib.Add(t.Context(), library.Input{Name: &name, URL: &list, GuideURL: &guide})
+		p, _, err := b.lib.Add(t.Context(), auth.Admin, library.Input{Name: &name, URL: &list, GuideURL: &guide})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +249,7 @@ func onBench(t *testing.T, test func(b *bench)) {
 		if err := errors.Join(b.lib.RefreshPlaylist(t.Context(), p.ID), b.lib.RefreshGuide(t.Context(), p.ID)); err != nil {
 			t.Fatal(err)
 		}
-		cs, err := b.lib.Channels(t.Context(), "", "", 10)
+		cs, err := b.lib.Channels(t.Context(), auth.Admin, "", "", 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,11 +265,26 @@ func onBench(t *testing.T, test func(b *bench)) {
 	})
 }
 
+// config is what the scheduler and the library get.
+func (b *bench) config() *config.Config {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.cfg
+	return &c
+}
+
+// set changes settings, also while the scheduler runs.
+func (b *bench) set(change func(c *config.Recording)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	change(&b.cfg.Recording)
+}
+
 // start starts the scheduler, as after a restart.
 func (b *bench) start() {
 	b.viewers = playback.New(func() string { return b.cfg.Paths.Recordings }, clock.Real{})
 	b.s = New(Options{DB: b.st.DB(), Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
-		Config: func() *config.Config { return &b.cfg }, Library: b.lib, Fetch: b.net, Free: fsutil.Free, Finalize: b.fin, Viewers: b.viewers})
+		Config: b.config, Library: b.lib, Fetch: b.net, Free: fsutil.Free, Finalize: b.fin, Viewers: b.viewers})
 	b.s.statusEvery = time.Minute // each one is a real transaction
 	b.s.commit = func(tx *sql.Tx) error {
 		b.mu.Lock()
@@ -396,17 +412,16 @@ func (b *bench) book(programme string) *Recording {
 
 func (b *bench) create(req Request) *Recording {
 	b.Helper()
-	r, created, err := b.s.Create(b.Context(), req, "")
-	if err != nil || !created {
-		b.Fatalf("%v, created: %v", err, created)
+	r, created := b.books(auth.Admin, req)
+	if !created {
+		b.Fatalf("joined %+v", r)
 	}
-	synctest.Wait()
 	return r
 }
 
 func (b *bench) get(r *Recording) (*Recording, string) {
 	b.Helper()
-	got, events, err := b.s.Get(b.Context(), r.ID)
+	got, events, err := b.s.Get(b.Context(), auth.Admin, r.ID)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -482,7 +497,7 @@ var errLeft = errors.New("it's still there")
 // delete deletes a recording, and returns errLeft if it's tried again later.
 func (b *bench) delete(id string) error {
 	b.Helper()
-	left, err := b.s.Delete(b.Context(), id)
+	left, err := b.s.Delete(b.Context(), auth.Admin, id)
 	if left != nil {
 		return errLeft
 	}

@@ -12,13 +12,13 @@ import (
 // Caller is who made a request: the admin token, or a paired device.
 // Playback sessions remember it, so revoking a device ends them.
 type Caller struct {
-	Admin    bool
 	DeviceID string
+	Person   auth.Person
 }
 
 // String names the caller for logs.
 func (c Caller) String() string {
-	if c.Admin {
+	if c.Person.ID == auth.Admin {
 		return "admin"
 	}
 	return "device " + c.DeviceID
@@ -31,6 +31,9 @@ func caller(r *http.Request) Caller {
 	c, _ := r.Context().Value(callerKey{}).(Caller)
 	return c
 }
+
+// by is whose request it is.
+func by(r *http.Request) string { return caller(r).Person.ID }
 
 // limited refuses clients with too many failed attempts before anything
 // else is looked at.
@@ -53,7 +56,7 @@ func (s *server) authed(next http.Handler) http.Handler {
 			problem(w, http.StatusUnauthorized, codeUnauthorized, "send Authorization: Bearer <token>")
 			return
 		}
-		c := Caller{Admin: true}
+		c := Caller{Person: auth.Person{ID: auth.Admin, Name: auth.Admin}}
 		if !s.Admin.Matches(token) {
 			d, err := s.Auth.Authenticate(r.Context(), token)
 			if errors.Is(err, auth.ErrBadToken) {
@@ -65,7 +68,7 @@ func (s *server) authed(next http.Handler) http.Handler {
 				s.internalError(w, r, err)
 				return
 			}
-			c = Caller{DeviceID: d.ID}
+			c = Caller{DeviceID: d.ID, Person: d.Person}
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
 	})

@@ -25,7 +25,7 @@ func at(s string) time.Time {
 // booked is a recording with the usual padding. Its playlist is the first
 // letter of the id.
 func booked(id, start, end string) *Recording {
-	r := &Recording{ID: id, State: StateScheduled, Origin: FromProgramme, Start: at(start), End: at(end), PaddingBefore: 2 * time.Minute, PaddingAfter: 10 * time.Minute, playlist: id[:1]}
+	r := &Recording{ID: id, State: StateScheduled, Origin: FromProgramme, Start: at(start), End: at(end), PaddingBefore: 2 * time.Minute, PaddingAfter: 10 * time.Minute, source: id[:1]}
 	r.EffectiveStart, r.EffectiveEnd = r.wants()
 	return r
 }
@@ -112,9 +112,9 @@ func FuzzPlan(f *testing.F) {
 			start := now.Add(time.Duration(b[i]) * time.Minute)
 			r := &Recording{ID: fmt.Sprintf("%02d", i), State: StateScheduled, Start: start.Add(time.Minute), End: start.Add(time.Duration(b[i+1]%60+2) * time.Minute),
 				PaddingBefore: time.Duration(b[i+2]>>2%8) * time.Minute, PaddingAfter: time.Duration(b[i+2]>>5) * 3 * time.Minute,
-				playlist: "a", AskedAt: now}
+				source: "a", AskedAt: now}
 			if b[i+2]%2 == 1 { // a limit is the playlist's
-				r.playlist, r.limit = "b", 1
+				r.source, r.limit = "b", 1
 			}
 			recs = append(recs, r)
 		}
@@ -130,14 +130,14 @@ func FuzzPlan(f *testing.F) {
 			for _, o := range recs {
 				if !o.connects().After(at) && o.EffectiveEnd.After(at) {
 					all++
-					same[o.playlist]++
+					same[o.source]++
 				}
 			}
 			if all > 2 {
 				t.Errorf("%d at once at %v", all, at)
 			}
-			if r.limit > 0 && same[r.playlist] > r.limit {
-				t.Errorf("playlist %s: %v at once at %v", r.playlist, same, at)
+			if r.limit > 0 && same[r.source] > r.limit {
+				t.Errorf("playlist %s: %v at once at %v", r.source, same, at)
 			}
 		}
 		for id, by := range blocked {

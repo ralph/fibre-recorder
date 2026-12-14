@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/ffmpeg"
@@ -52,14 +53,14 @@ func TestRecordsForReal(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(t.Output(), nil))
 	lib := library.New(st.DB(), clock.Real{}, srv.Client(), func() *config.Config { return &cfg }, log)
 	name, list := "List", srv.URL("/list.m3u")
-	p, _, err := lib.Add(t.Context(), library.Input{Name: &name, URL: &list})
+	p, _, err := lib.Add(t.Context(), auth.Admin, library.Input{Name: &name, URL: &list})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := lib.RefreshPlaylist(t.Context(), p.ID); err != nil {
 		t.Fatal(err)
 	}
-	channels, err := lib.Channels(t.Context(), "", "", 1)
+	channels, err := lib.Channels(t.Context(), auth.Admin, "", "", 1)
 	if err != nil || len(channels) != 1 {
 		t.Fatal(channels, err)
 	}
@@ -74,7 +75,7 @@ func TestRecordsForReal(t *testing.T) {
 		return s, func() { cancel(); <-done }
 	}
 	s, stop := start()
-	r, _, err := s.Create(t.Context(), Request{ChannelID: channels[0].ID, Now: true, End: time.Now().Add(14 * time.Second), Title: "Was?"}, "")
+	r, _, err := s.Create(t.Context(), auth.Admin, Request{ChannelID: channels[0].ID, Now: true, End: time.Now().Add(14 * time.Second), Title: "Was?"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +86,7 @@ func TestRecordsForReal(t *testing.T) {
 
 	var events []Event
 	for deadline := time.Now().Add(40 * time.Second); r.State != StateDone; time.Sleep(50 * time.Millisecond) {
-		if r, events, err = s.Get(t.Context(), r.ID); err != nil {
+		if r, events, err = s.Get(t.Context(), auth.Admin, r.ID); err != nil {
 			t.Fatal(err)
 		}
 		if time.Now().After(deadline) {

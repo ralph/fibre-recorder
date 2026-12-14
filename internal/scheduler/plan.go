@@ -78,7 +78,7 @@ next:
 			}
 			at := later(r.connects(), now)
 			for _, o := range placed {
-				if (!playlist || o.playlist == r.playlist) && o.EffectiveEnd.After(at) && o.connects().Before(r.EffectiveEnd) {
+				if (!playlist || o.source == r.source) && o.EffectiveEnd.After(at) && o.connects().Before(r.EffectiveEnd) {
 					all = append(all, o)
 					if !o.End.After(begin) {
 						yield = append(yield, o)
