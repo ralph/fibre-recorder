@@ -18,6 +18,7 @@ It must work out of the box: sensible defaults, one config file that lists every
 - **Recording:** one scheduled capture of a channel over a time window, and its result.
 - **Run:** one continuous connection-and-ffmpeg process within a recording. Reconnects start new runs.
 - **Part:** one MP4 file of a finished recording. Usually one; a format change between runs makes more.
+- **Person:** whoever pairs a client, or the admin. Recordings and playlists belong to people (decision 34).
 - **Session:** a scoped, expiring playback grant whose token is part of the media URL path.
 
 ## 3. Architecture
@@ -63,14 +64,17 @@ SQLite in WAL mode with a busy timeout and versioned migrations. Times are store
 
 | Table | Fields | Rules |
 |---|---|---|
-| `playlists` | id, name, `client_ref`, url†, guide_url†, the playlist's own `url-tvg`†, connection_limit, refresh state for playlist and guide (last success, next due, last error, failures in a row, generation), timestamps | † never returned in full (API shows `https://host/•••`), never logged. A known `client_ref` replaces instead of adding (decision 25). |
+| `people` | id, name, created | `admin` is there from the start. A person stays when their devices are revoked. |
+| `playlists` | id, url†, guide_url†, the playlist's own `url-tvg`†, connection_limit, refresh state for playlist and guide (last success, next due, last error, failures in a row, generation), timestamps | † never returned in full (API shows `https://host/•••`), never logged. One row per address, whoever adds it (decision 34f). |
+| `playlist_people` | playlist_id, person_id, name, `client_ref`, and the url†, guide_url† and connection_limit this person last sent | Who has which playlist, and what they call it. A known `client_ref` of the same person replaces instead of adding (decision 25); what hasn't changed since doesn't change the playlist (decision 34g). Without people, a playlist is deleted. |
 | `channels` | id, playlist_id, position, name, number, group, logo, tvg_id, tvg_name, stream_url†, user agent and referrer from the playlist, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL (five passes, decision 25c). Missing from a refresh → `gone_at` set, row kept; back again → same id. |
 | `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day; 14 days ahead at most. No XMLTV id: identity is (channel, start, title). A guide import stages in `guide_staging`, then swaps in one short transaction (decision 25f). |
 | `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, description, episode, category, image, original start/end), follow_guide, where the guide last had it, start/end, padding before/after, when its times were asked for, effective start/end, whether it had to wait for a slot, `state` (§5), outcome and reasons, why its files wait, apple_playable, tracks, parts, duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). The status isn't stored: it follows from state and outcome. A deleted playlist leaves finished recordings with no channel_id. |
+| `recording_people` | recording_id, person_id | Whose recording it is: usually one person's, more if several booked the same programme (decision 34d). |
 | `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `changed`, `moved_by_guide`, `guide_ambiguous`, `conflict`, `late_start`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `cancelled`, `mp4_pending`, `finished`, `failed`. What a stream can repeat all night stops at 500 per recording. |
-| `devices` | id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
-| `pairing_codes` | id, code_hash, created, expires, used_at, failures | In the database so `fibre-recorder pair` works next to the running server (decision 23). |
-| `idempotency_keys` | key, fingerprint (SHA-256 of the booking as it was understood), recording_id, created | Kept 24 h. |
+| `devices` | id, person_id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
+| `pairing_codes` | id, person_id (who made it), code_hash, created, expires, used_at, failures | In the database so `fibre-recorder pair` works next to the running server (decision 23). |
+| `idempotency_keys` | person_id, key, fingerprint (SHA-256 of the booking as it was understood), recording_id, created | Kept 24 h. |
 
 Resume positions are M2.
 
@@ -149,6 +153,7 @@ These are all the steps there are. The same table is in the code (`internal/sche
 - **Conflicts:** a real overlap beyond a limit is a `409` (problem details) that lists the recordings in the way, and nothing is booked. The same goes for a booking that would take another one's place, and for `PATCH`. Nothing is dropped silently.
 - Runtime overlaps (from guide moves, §6.5): the recording that started first keeps running; the other waits (event `conflict`) and starts when a slot frees or when only padding is left of another one (`partial`, reason `conflict`). If its time passes first, it's `failed` with `conflict`.
 - One without a place goes without its padding before, so that padding never takes the place of a programme that is due.
+- **The same programme** (decision 34d): if a scheduled or running recording already follows the programme on this channel, a booking that would follow it too joins that recording, with the longer padding of the two. Nothing new is made.
 - A manual recording (`start_at`) is at least a minute long. At most 1000 recordings can be scheduled (`409 limit_reached`).
 
 ### 6.2 Start
@@ -199,17 +204,17 @@ Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/healthz`, `/readyz` | No auth, no secrets. Ready = database and media root usable. |
-| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`, `record_now: true`), limits. Nothing advertised before it works. |
-| POST | `/api/v1/pair` | `{code, device_name}` → `{device_id, token}`. The only unauthenticated API call. Rate-limited. |
+| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`, `record_now: true`), limits, who is asking (`person`) and whether everybody has their own recordings (`separate`). Nothing advertised before it works. |
+| POST | `/api/v1/pair` | `{code, device_name, person_name}` → `{device_id, token, person}`. The only unauthenticated API call. Rate-limited. A name that somebody has needs a code from them or from the recorder (§8.1), otherwise `409 person_taken`. |
 | POST | `/api/v1/pairing-codes` | An authenticated client asks for a code to pair another device ("add device"). |
 | GET, DELETE | `/api/v1/devices`, `/api/v1/devices/{id}` | List and revoke. |
-| POST, GET | `/api/v1/playlists` | Add `{name, url, guide_url?, client_ref?, connection_limit?}` → 201, first refresh runs asynchronously; a known `client_ref` → 200, updated. At most 100 (`409 limit_reached`). List shows redacted URLs and, for playlist and guide, the `state` of the refresh: `pending`, `ok`, `failed` or `none`. |
-| GET, PATCH, DELETE | `/api/v1/playlists/{id}` | `DELETE` with scheduled or running recordings on its channels → `409` listing them. |
+| POST, GET | `/api/v1/playlists` | Add `{name, url, guide_url?, client_ref?, connection_limit?}` → 201, first refresh runs asynchronously; a known `client_ref` → 200, updated; an address that somebody else has added → 200, and both have it. At most 100 (`409 limit_reached`). The list has the caller's own playlists (the admin: all), with redacted URLs and, for playlist and guide, the `state` of the refresh: `pending`, `ok`, `failed` or `none`. |
+| GET, PATCH, DELETE | `/api/v1/playlists/{id}` | `PATCH` of the address, the guide or the limit applies to everybody who has the playlist. `DELETE`: the caller doesn't have it any more; for the last one (or the admin) it's gone, and with scheduled or running recordings on its channels → `409` listing them. |
 | POST | `/api/v1/playlists/{id}/refresh` | 202. |
-| GET | `/api/v1/channels?playlist=`, `/api/v1/channels/{id}` | tvg_id, name, number, group, logo, position, gone_at. Ordered by id. Never the stream URL. |
+| GET | `/api/v1/channels?playlist=`, `/api/v1/channels/{id}` | Of the caller's playlists. tvg_id, name, number, group, logo, position, gone_at. Ordered by id. Never the stream URL. |
 | GET | `/api/v1/guide?channel=&from=&to=` | Programmes overlapping the range, bounded (≤ 48 h per request; default now to +6 h; up to 100 `channel` parameters, none means all). |
-| POST | `/api/v1/recordings` | `Idempotency-Key` header. Body: `channel_id`, and one of: `programme {start, title}` (copies the guide entry; `follow_guide` defaults to true); `start_at`/`end_at` (+ optional `title`); or `now: true` with optional `duration_seconds` or `end_at` (record now, §6.1). Optional padding. 201 with the effective window, or 409 for conflicts and for reused keys with a different payload. The same key with the same booking → 200 with the recording as it is now; if that was deleted → 409. A refused booking leaves no key behind. |
-| GET | `/api/v1/recordings` | Filters `status` (repeatable), `channel`; cursor. In the order they were booked. |
+| POST | `/api/v1/recordings` | `Idempotency-Key` header. Body: `channel_id`, and one of: `programme {start, title}` (copies the guide entry; `follow_guide` defaults to true); `start_at`/`end_at` (+ optional `title`); or `now: true` with optional `duration_seconds` or `end_at` (record now, §6.1). Optional padding. 201 with the effective window, or 409 for conflicts and for reused keys with a different payload. The same key with the same booking → 200 with the recording as it is now; if that was deleted → 409. A refused booking leaves no key behind. A programme that is being recorded already → 200 with that recording (§6.1). |
+| GET | `/api/v1/recordings` | Filters `status` (repeatable), `channel`, `mine`; cursor. Each has `mine` and `people`. In the order they were booked. |
 | GET, PATCH, DELETE | `/api/v1/recordings/{id}` | `GET` includes events, parts, `apple_playable`, `playback_available`, the `phase` (§5), `video_file` (`making`, `waiting` with a reason, `ready`) and `actions`: what can be done now (`edit`, `extend`, `cancel`, `delete`, `play`). `PATCH`: title, padding, times while `scheduled` (new times end following the guide); only a later end while `recording`. `DELETE`: 204, or 202 with the recording as `deleting` if its files can't be deleted yet. |
 | POST | `/api/v1/recordings/{id}/cancel` | §5. |
 | GET | `/api/v1/recordings/{id}/thumbnail` | 404 until available. |
@@ -229,6 +234,15 @@ Bonjour service `_fibre-recorder._tcp`, TXT `v=1`, `id=<server id>`, `name=<name
 
 - **Admin token:** read from `admin_token_file` (default `admin-token` in the data folder, mode 0600, generated on first start; a configured file, e.g. a Docker secret, is never generated). For the CLI and `curl`. Tokens start with `fra_` (admin) or `frd_` (device) (decision 23).
 - **Device tokens:** 256 bit, only the hash stored, revocable. Same rights as the admin token in M1. Compared in constant time. A device token stands for one **paired client**, not one piece of hardware: Fibre Tuner pairs once per iCloud account and syncs the token to that account's devices, so `/devices` shows it as one entry (named by the app, e.g. "Fibre Tuner"), and revoking it signs out all synced devices at once. Playback sessions (§7.1) remember the token that created them; revoking the token ends its sessions.
+- **People** (decision 34): each device token belongs to a person, and several can be the same one's. At pairing the client sends a `person_name`; capitals don't matter. A new name makes a new person. A known one is that person, if the code came from one of their devices or from the recorder itself (first start, `fibre-recorder pair`, admin token). `recording.separate` decides what people can do with each other's recordings:
+
+  | | shared (default) | separate |
+  |---|---|---|
+  | see, play | all | own |
+  | edit, cancel, delete | all; gone for everybody | own; if others want it too: only a later end, and delete leaves it to them |
+  | conflicts | list everything in the way | list own, and count `others` |
+
+  The admin token sees and may do everything in both.
 - **Pairing codes:** 6 digits, 5 minutes, single use, five wrong tries void the code. They exist on demand (`fibre-recorder pair`, or `POST /api/v1/pairing-codes`) and, with `exposure = "lan"` only, on first start while no device is paired (printed to the log, so a NAS user can read it in the container log). With `exposure = "internet"` there is no first-start code (decision 8, amended), and starting in that mode voids unused codes (decision 23).
 - **`exposure = "lan"`** (default): plain HTTP allowed. Requests from public IP addresses are refused (safety net for accidental port forwarding). The check uses the TCP peer address; Docker's port publishing on Linux keeps the client's address, and the docs say so.
 - **`exposure = "internet"`**: refuses to start without TLS, either `tls.cert_file`/`tls.key_file` or `trusted_proxies` (a reverse proxy terminates TLS). With `trusted_proxies` the recorder becomes **proxy-only** (decision 18, amended): every request whose TCP peer isn't a listed proxy is refused with 403 (the one exception is `/healthz` from loopback, for the container health check), and proxied requests must carry `X-Forwarded-Proto: https`. The client address is the right-most `X-Forwarded-For` entry that isn't a trusted proxy (a proxied request without one is refused with 400); the proxy must overwrite, not append to, client-supplied forwarding headers (the docs show this for DSM). So a forgotten port mapping can't become a plain-HTTP route around the proxy. The compose sample for internet mode publishes the port on `127.0.0.1` only. On Synology: DSM's reverse proxy with its Let's Encrypt certificate for a DynDNS name. Built-in ACME is M2.
@@ -272,6 +286,7 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 # now_without_guide = "1h"     # "record now" when the guide has nothing on air and the client gave no range
 # gap_tolerance = "10s"        # more missing time than this makes a recording "partial"
 # disk_reserve = "2GB"
+# separate = false             # true: everybody who pairs sees only their own recordings
 
 [sources]
 # allow_private = true         # record from LAN sources (TVHeadend, SAT>IP, ...)
@@ -356,7 +371,7 @@ CI never contacts real channels. All media comes from ffmpeg test patterns gener
 10. Every media path refuses requests without a valid session; tokens and URLs never appear in logs.
 11. Egress refuses loopback, link-local and metadata targets, including via redirects, nested playlists and rebinding; `allow_private = false` refuses LAN sources.
 12. `exposure = "lan"` refuses public clients; `exposure = "internet"` refuses to start without TLS and works behind a reverse proxy.
-13. Pairing: code on first start, code on demand, expiry, five-try limit, revoke.
+13. Pairing: code on first start, code on demand, expiry, five-try limit, revoke. Two people: shared, both see everything; with `separate`, each only their own, and one capture for a programme both booked.
 14. `compose.yaml` runs as-is on amd64 and arm64 with host-mounted `/config` and `/recordings`; snapshots appear in `/config/backups`.
 15. The Mac build installs via Homebrew and runs under launchd.
 16. With Fibre Tuner on an iPhone and an Apple TV: pair, schedule from the guide, record now, watch while recording (with a scrubber), seek, and reach the end of a finished recording without an error.
@@ -364,7 +379,7 @@ CI never contacts real channels. All media comes from ffmpeg test patterns gener
 
 ## 15. Fibre Tuner side (separate spec in the app repository)
 
-Not part of this repository; listed so the API serves it. Pair (Bonjour or address, then code); sync the recorder's LAN address, public address and device token across the user's devices through the app's encrypted CloudKit path; push the user's playlists with `client_ref`; map channels by tvg-id, then name; a record action in the guide and the player, where the player offers record now with "until the end of the programme" first and fixed lengths (30 min, 1 h, 2 h, 4 h) after it; a Recordings list with states and events; playback through sessions in a recording player mode: a scrubber also for the growing EVENT playlist, and a clean end of playback where today's live player reports a stream error (M0 findings §4). Recording controls appear only once a recorder is paired, so nothing changes for users without one. App Review guideline 5.2.3 is a known risk: the review notes must state that recording happens on the user's own server from sources the user added, and the app only schedules and plays.
+Not part of this repository; listed so the API serves it. Pair (Bonjour or address, then code and a name); sync the recorder's LAN address, public address and device token across the user's devices through the app's encrypted CloudKit path; push the user's playlists with `client_ref`; map channels by tvg-id, then name; a record action in the guide and the player, where the player offers record now with "until the end of the programme" first and fixed lengths (30 min, 1 h, 2 h, 4 h) after it; a Recordings list with states and events, and a filter for one's own; playback through sessions in a recording player mode: a scrubber also for the growing EVENT playlist, and a clean end of playback where today's live player reports a stream error (M0 findings §4). Recording controls appear only once a recorder is paired, so nothing changes for users without one. App Review guideline 5.2.3 is a known risk: the review notes must state that recording happens on the user's own server from sources the user added, and the app only schedules and plays.
 
 ## 16. Open questions
 
