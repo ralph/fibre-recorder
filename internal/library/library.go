@@ -158,10 +158,11 @@ func cleanText(field, s string, max int, required bool) (string, error) {
 	return s, nil
 }
 
-// checkURL accepts absolute http and https URLs. The message never quotes
-// the URL: it is a secret.
+// checkURL accepts absolute http and https URLs, and leaves out a fragment,
+// which no server ever gets to see: with or without, it's the same address.
+// The message never quotes the URL: it is a secret.
 func checkURL(field, s string, required bool) (string, error) {
-	s = strings.TrimSpace(s)
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "#")
 	switch {
 	case s == "" && required:
 		return "", invalid("%s is required", field)

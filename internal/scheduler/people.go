@@ -98,15 +98,25 @@ func leave(ctx context.Context, tx *sql.Tx, id, by string) error {
 var errShared = fmt.Errorf("%w: others want this recording, too; delete it to leave it to them", ErrState)
 
 // same returns the recording that is what r would be: it follows the same
-// programme.
-func same(open []*Recording, r *Recording) *Recording {
+// programme. The guide may just have moved it, and the recording not yet.
+func (s *Scheduler) same(ctx context.Context, open []*Recording, r *Recording) (*Recording, error) {
 	for _, o := range open {
-		if o.claims() && o.FollowGuide && r.FollowGuide && o.ChannelID == r.ChannelID &&
-			o.GuideStart.Equal(r.GuideStart) && o.Programme.Title == r.Programme.Title {
-			return o
+		if !o.claims() || !o.FollowGuide || !r.FollowGuide || o.ChannelID != r.ChannelID || o.Programme.Title != r.Programme.Title {
+			continue
+		}
+		at := o.GuideStart
+		best, ambiguous, err := s.showing(ctx, o)
+		if err != nil {
+			return nil, err
+		}
+		if best != nil && !ambiguous {
+			at = best.Start
+		}
+		if at.Equal(r.GuideStart) {
+			return o, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // join makes o, which is open, what r would have been as well: it gets the

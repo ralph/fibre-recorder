@@ -125,8 +125,12 @@ func TestJoin(t *testing.T) {
 		}
 		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
 
-		// The guide moves it, and it's still the same programme.
+		// The guide moves it, and it's still the same programme, also before
+		// the recording has followed.
 		b.guide("one 20:20 22:05 Film")
+		if got, created := b.books(ben, Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("20:20"), "Film"}}); created || got.ID != r.ID {
+			t.Errorf("just moved: %v, %+v", created, got)
+		}
 		b.goTo("20:19")
 		if got, created := b.books(ben, Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("20:20"), "Film"}}); created || got.ID != r.ID {
 			t.Errorf("moved: %v, %+v", created, got)

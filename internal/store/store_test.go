@@ -356,7 +356,7 @@ func TestPeopleMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.DB().Exec(`
-		INSERT INTO devices (id, name, token_hash, created_at, revoked_at) VALUES ('d1', 'Tuner', x'01', 'then', NULL), ('d2', 'Tuner', x'02', '', '');
+		INSERT INTO devices (id, name, token_hash, created_at, revoked_at) VALUES ('d1', 'Tuner', x'01', 'then', NULL), ('d2', 'tuner', x'02', '', ''), ('d3', 'Admin', x'05', '', NULL);
 		INSERT INTO pairing_codes (code_hash, created_at, expires_at) VALUES (x'03', '', '');
 		INSERT INTO playlists (id, name, client_ref, url, guide_url, connection_limit, created_at, updated_at, playlist_next_at, guide_next_at)
 			VALUES ('p1', 'List', 'ref', 'http://iptv.example.invalid/', 'http://iptv.example.invalid/guide', 2, '', '', '', ''), ('p2', 'Other', NULL, 'http://two.example.invalid/', NULL, NULL, '', '', '', '');
@@ -372,8 +372,8 @@ func TestPeopleMigration(t *testing.T) {
 	}
 	defer s.Close()
 	for query, want := range map[string]string{
-		`SELECT group_concat(id || ' ' || name, ', ') FROM (SELECT * FROM people ORDER BY id)`:                                                                                            "admin admin, d1 Tuner, d2 Tuner",
-		`SELECT group_concat(person_id) FROM (SELECT * FROM devices ORDER BY id)`:                                                                                                         "d1,d2",
+		`SELECT group_concat(id || ' ' || name, ', ') FROM (SELECT * FROM people ORDER BY id)`:                                                                                            "admin admin, d1 Tuner, d2 tuner d2, d3 Admin d3",
+		`SELECT group_concat(person_id) FROM (SELECT * FROM devices ORDER BY id)`:                                                                                                         "d1,d2,d3",
 		`SELECT group_concat(concat_ws(' ', playlist_id, person_id, name, client_ref, url, guide_url, connection_limit), ', ') FROM (SELECT * FROM playlist_people ORDER BY playlist_id)`: "p1 admin List ref http://iptv.example.invalid/ http://iptv.example.invalid/guide 2, p2 admin Other http://two.example.invalid/",
 		`SELECT group_concat(recording_id || ' ' || person_id) FROM recording_people`:                                                                                                     "r1 admin",
 		`SELECT count(*) FROM channels`:                 "1",

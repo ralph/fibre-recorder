@@ -119,7 +119,11 @@ func (s *Scheduler) Create(ctx context.Context, by string, req Request, key stri
 		if err != nil {
 			return err
 		}
-		if o := same(open, r); o != nil {
+		o, err := s.same(ctx, open, r)
+		if err != nil {
+			return err
+		}
+		if o != nil {
 			err = s.join(ctx, tx, open, o, r, now)
 			r = o
 		} else {

@@ -914,7 +914,7 @@ func TestSharedPlaylist(t *testing.T) {
 		return Input{Name: &name, ClientRef: ptr("ref"), URL: &url, GuideURL: &guide, ConnectionLimit: &limit}
 	}
 	p := add(ada, list("Ada's", plURL, "", 2), true)
-	same := add(ben, list("Ben's", plURL, guideURL, 1), false)
+	same := add(ben, list("Ben's", plURL+"#ben", guideURL, 1), false)
 	if same.ID != p.ID {
 		t.Fatal("the same address is another playlist")
 	}

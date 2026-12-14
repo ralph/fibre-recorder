@@ -6,8 +6,11 @@ CREATE TABLE people (
 ) STRICT;
 INSERT INTO people (id, name, created_at) VALUES ('admin', 'admin', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
 
--- Each client that is paired already gets a person of its own.
-INSERT INTO people (id, name, created_at) SELECT id, name, created_at FROM devices;
+-- Each client that was paired gets a person of its own. They are told apart
+-- by name when they pair again, so a second one gets a part of its id.
+INSERT INTO people (id, name, created_at) SELECT id, CASE
+    WHEN lower(name) = 'admin' OR EXISTS (SELECT 1 FROM devices o WHERE lower(o.name) = lower(d.name) AND o.id < d.id)
+    THEN name || ' ' || substr(id, -4) ELSE name END, created_at FROM devices d;
 ALTER TABLE devices ADD COLUMN person_id TEXT REFERENCES people (id); -- always set
 UPDATE devices SET person_id = id;
 
