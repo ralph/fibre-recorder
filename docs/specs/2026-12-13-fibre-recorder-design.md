@@ -66,7 +66,7 @@ SQLite in WAL mode with a busy timeout and versioned migrations. Times are store
 | `playlists` | id, name, `client_ref`, url†, guide_url†, the playlist's own `url-tvg`†, connection_limit, refresh state for playlist and guide (last success, next due, last error, failures in a row, generation), timestamps | † never returned in full (API shows `https://host/•••`), never logged. A known `client_ref` replaces instead of adding (decision 25). |
 | `channels` | id, playlist_id, position, name, number, group, logo, tvg_id, tvg_name, stream_url†, user agent and referrer from the playlist, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL (five passes, decision 25c). Missing from a refresh → `gone_at` set, row kept; back again → same id. |
 | `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day; 14 days ahead at most. No XMLTV id: identity is (channel, start, title). A guide import stages in `guide_staging`, then swaps in one short transaction (decision 25f). |
-| `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, description, episode, category, image, original start/end), follow_guide, where the guide last had it, start/end, padding before/after, when its times were asked for, effective start/end, whether it waits for a slot, status, outcome and reasons, playback_available, apple_playable, tracks, parts, duration, bytes, relative dir, `open`, timestamps | The programme snapshot never changes after creation; only times move (§6.5). `open` is 1 while the scheduler has something left to do. A deleted playlist leaves finished recordings with no channel_id. |
+| `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, description, episode, category, image, original start/end), follow_guide, where the guide last had it, start/end, padding before/after, when its times were asked for, effective start/end, whether it had to wait for a slot, `state` (§5), outcome and reasons, why its files wait, apple_playable, tracks, parts, duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). The status isn't stored: it follows from state and outcome. A deleted playlist leaves finished recordings with no channel_id. |
 | `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `changed`, `moved_by_guide`, `guide_ambiguous`, `conflict`, `late_start`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `cancelled`, `mp4_pending`, `finished`, `failed`. What a stream can repeat all night stops at 500 per recording. |
 | `devices` | id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
 | `pairing_codes` | id, code_hash, created, expires, used_at, failures | In the database so `fibre-recorder pair` works next to the running server (decision 23). |
@@ -76,22 +76,60 @@ Resume positions are M2.
 
 ## 5. Recording states
 
+One column, `state`, says where a recording is. Clients see the coarser `status`, which follows from it (decision 33).
+
+| State | Meaning | Status |
+|---|---|---|
+| `scheduled` | booked | `scheduled` |
+| `waiting` | it's time, but others are in the way | `scheduled`, phase `waiting` |
+| `recording` | its time is on; the capture says how it goes: phase `connecting`, `capturing` or `interrupted` | `recording` |
+| `ending` | its time is over, or it was stopped; capture writes what it still has | `finalizing` |
+| `joining` | its files are being made | `finalizing` |
+| `pending` | it has its outcome, but the files can't be made yet | the outcome |
+| `tidying` | it has its files; the thumbnail, or somebody who still watches the segments, is missing | the outcome |
+| `done` | nothing is left to do | the outcome |
+| `deleting` | its files are being deleted, then it's gone | `deleting` |
+
+The outcome is `completed`, `partial`, `failed` or `cancelled`.
+
 ```text
-scheduled ──start──► recording ──end / stop──► finalizing ──► completed
-    │                    │                         └────────► partial
-    │ cancel             │ window over, no media ───────────► failed
-    ▼                    ▼
- cancelled            (restart: new run if window open, else finalizing)
+scheduled ◄──► waiting
+    └──────┬──────┘
+         start
+           ▼
+       recording ──end, stop──► ending ──capture──► joining ──join──► tidying ──tidy──► done
+                                                       │                 ▲
+                                                     defer             join
+                                                       └──► pending ─────┘
+fail, cancel ──► done                                   delete ──► deleting ──► gone
 ```
 
-- Transitions are atomic: they read and write in one transaction that holds the write lock from its start, and each writes an event.
+These are all the steps there are. The same table is in the code (`internal/scheduler/state.go`), one function takes the steps, and a test compares the two.
+
+| Step | From | To | When |
+|---|---|---|---|
+| `block` | `scheduled` | `waiting` | It's time to start, but there's no room. |
+| `unblock` | `waiting` | `scheduled` | The guide or the user has moved it to later. |
+| `start` | `scheduled`, `waiting` | `recording` | It's time, and there's room. |
+| `end` | `recording` | `ending` | Its time is over. |
+| `stop` | `recording` | `ending` | The user has stopped it. |
+| `capture` | `recording`, `ending`, `joining` | `joining` | Capture is over, and there are media. After a restart this happens again. |
+| `defer` | `joining`, `pending` | `pending` | The files can't be made for now. |
+| `join` | `joining`, `pending` | `tidying` | The files are there. |
+| `tidy` | `tidying` | `done` | Thumbnail, segments: all done. |
+| `fail` | `scheduled`, `waiting`, `recording`, `ending`, `joining`, `pending` | `done` | There's nothing to play: its time passed, nothing came, or it's lost. |
+| `cancel` | `scheduled`, `waiting`, `ending` | `done` | Called off, or stopped before there were media. |
+| `delete` | `scheduled`, `waiting`, `ending`, `joining`, `pending`, `tidying`, `done` | `deleting` | The user has deleted it. |
+
+- Transitions are atomic: they read and write in one transaction that holds the write lock from its start. What a user would want to know becomes an event.
 - The database is the only truth. One loop compares it with what is going on, whenever a booking changes something, when something is due and at least every 30 s, so a restart, a changed guide and a jump of the clock all take the same path.
+- **`recording` means that its time is on.** Whoever reads a recording whose time is over gets it as `ending`, also if nobody has written that yet. So stopping it after its end changes nothing, and a later end is refused.
 - **Cancel** without media → `cancelled`. Cancelling again changes nothing. Cancel with media → stop, finalize → `partial`, reason `stopped_by_user`. Material is never discarded implicitly.
 - **`completed`:** the whole effective window was captured, gaps within the tolerance (default 10 s total).
 - **`partial`:** playable media, but the start was missed, gaps exceeded the tolerance, or it was stopped. Reasons: `late_start`, `gaps`, `stopped_by_user`, `disk_full`, `conflict`.
 - **`failed`:** no playable media. Reasons: `missed`, `conflict` (no slot until its time had passed), `source_unavailable`, `unsupported_format`, `disk_full`, `internal`.
-- `playback_available` is independent of status: true from the first segment on (watch while recording).
-- `DELETE` removes metadata and media. Refused (`409`) in `recording` and `finalizing`.
+- `playback_available` is independent of status: true from the first segment on (watch while recording), until the recording is deleted.
+- `DELETE` removes metadata and media. Refused (`409`) only while `recording`. Whatever works on the recording is stopped first. If its files can't be deleted, it stays `deleting`, can't be played any more, and every pass of the loop tries again, also after a restart.
 
 ## 6. Recording engine
 
@@ -151,7 +189,7 @@ A recording created from a programme stores its snapshot and `follow_guide = tru
 
 ### 6.6 Restart recovery
 
-There are no timers to rebuild: the loop finds what is due (§5). `recording` with the window still open → new run (the downtime is a gap); window over → `finalizing`. `finalizing` → start capture once more with its past end, which repairs the runs, ends the live playlist and judges again; then run the finalizer again, which only reads the runs. Before that, each recording's folder is reconciled with the database: run manifests are the truth for captured media (unlisted segments are deleted), temporary files are removed, and a folder whose `index.m3u8` exists but whose status isn't final repeats the database transition. Playback sessions are in memory in M1 and end with a restart; clients ask for a new one (`POST …/playback`), which they do anyway after a 404. A `scheduled` recording whose window passed while the recorder was down → `failed`, reason `missed`. Missed time is never reported as recorded. If a recording's folder is missing (a network disk that isn't there yet), it's waited for up to an hour; then the recording is `failed` with `internal`. If its window is still open, it's waited for only 5 minutes; then capture goes on in a new folder. Only one server can use a data folder: it holds a lock there.
+There are no timers to rebuild: the loop finds what isn't `done` (§5) and goes on with it. `recording` → new run (the downtime is a gap), unless its time is over: then it's `ending`. `ending` and `joining` → start capture once more with its past end, which repairs the runs, ends the live playlist and judges again; then run the finalizer again, which only reads the runs. `pending` → the finalizer, at once. `tidying` and `deleting` → what is left of it. Before that, each recording's folder is reconciled with the database: run manifests are the truth for captured media (unlisted segments are deleted), temporary files are removed, and a folder whose `index.m3u8` exists but whose recording isn't `tidying` yet repeats the database transition. Playback sessions are in memory in M1 and end with a restart; clients ask for a new one (`POST …/playback`), which they do anyway after a 404. A `scheduled` recording whose window passed while the recorder was down → `failed`, reason `missed`. Missed time is never reported as recorded. If a recording's folder is missing (a network disk that isn't there yet), it's waited for up to an hour; then the recording is `failed` with `internal`. If its window is still open, it's waited for only 5 minutes; then capture goes on in a new folder. Only one server can use a data folder: it holds a lock there.
 
 ## 7. API
 
@@ -164,14 +202,14 @@ Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `
 | POST | `/api/v1/pair` | `{code, device_name}` → `{device_id, token}`. The only unauthenticated API call. Rate-limited. |
 | POST | `/api/v1/pairing-codes` | An authenticated client asks for a code to pair another device ("add device"). |
 | GET, DELETE | `/api/v1/devices`, `/api/v1/devices/{id}` | List and revoke. |
-| POST, GET | `/api/v1/playlists` | Add `{name, url, guide_url?, client_ref?, connection_limit?}` → 201, first refresh runs asynchronously; a known `client_ref` → 200, updated. At most 100 (`409 limit_reached`). List shows redacted URLs and refresh state. |
+| POST, GET | `/api/v1/playlists` | Add `{name, url, guide_url?, client_ref?, connection_limit?}` → 201, first refresh runs asynchronously; a known `client_ref` → 200, updated. At most 100 (`409 limit_reached`). List shows redacted URLs and, for playlist and guide, the `state` of the refresh: `pending`, `ok`, `failed` or `none`. |
 | GET, PATCH, DELETE | `/api/v1/playlists/{id}` | `DELETE` with scheduled or running recordings on its channels → `409` listing them. |
 | POST | `/api/v1/playlists/{id}/refresh` | 202. |
 | GET | `/api/v1/channels?playlist=`, `/api/v1/channels/{id}` | tvg_id, name, number, group, logo, position, gone_at. Ordered by id. Never the stream URL. |
 | GET | `/api/v1/guide?channel=&from=&to=` | Programmes overlapping the range, bounded (≤ 48 h per request; default now to +6 h; up to 100 `channel` parameters, none means all). |
 | POST | `/api/v1/recordings` | `Idempotency-Key` header. Body: `channel_id`, and one of: `programme {start, title}` (copies the guide entry; `follow_guide` defaults to true); `start_at`/`end_at` (+ optional `title`); or `now: true` with optional `duration_seconds` or `end_at` (record now, §6.1). Optional padding. 201 with the effective window, or 409 for conflicts and for reused keys with a different payload. The same key with the same booking → 200 with the recording as it is now; if that was deleted → 409. A refused booking leaves no key behind. |
 | GET | `/api/v1/recordings` | Filters `status` (repeatable), `channel`; cursor. In the order they were booked. |
-| GET, PATCH, DELETE | `/api/v1/recordings/{id}` | `GET` includes events, parts, `apple_playable`, `playback_available`. `PATCH`: title, padding, times while `scheduled` (new times end following the guide); only a later end while `recording`. |
+| GET, PATCH, DELETE | `/api/v1/recordings/{id}` | `GET` includes events, parts, `apple_playable`, `playback_available`, the `phase` (§5), `video_file` (`making`, `waiting` with a reason, `ready`) and `actions`: what can be done now (`edit`, `extend`, `cancel`, `delete`, `play`). `PATCH`: title, padding, times while `scheduled` (new times end following the guide); only a later end while `recording`. `DELETE`: 204, or 202 with the recording as `deleting` if its files can't be deleted yet. |
 | POST | `/api/v1/recordings/{id}/cancel` | §5. |
 | GET | `/api/v1/recordings/{id}/thumbnail` | 404 until available. |
 | POST | `/api/v1/recordings/{id}/playback` | → `{url, expires_at, format: "hls", live}` (§7.1). |
