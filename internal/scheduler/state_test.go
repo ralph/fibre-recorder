@@ -16,6 +16,7 @@ import (
 
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/recorder"
 )
 
@@ -299,6 +300,44 @@ func TestDeleteLater(t *testing.T) {
 	})
 }
 
+// Files whose disk is away aren't deleted.
+func TestDeleteWithoutDisk(t *testing.T) {
+	onBench(t, func(b *bench) {
+		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Minute})
+		b.goTo("00:05")
+		r = b.must(r)
+		disk := b.cfg.Paths.Recordings
+		if err := errors.Join(os.Rename(disk, disk+"-away"), os.Mkdir(disk, 0o755)); err != nil {
+			b.Fatal(err)
+		}
+		if err := b.delete(r.ID); !errors.Is(err, errLeft) {
+			b.Error(err)
+		}
+		if err := errors.Join(os.Remove(disk), os.Rename(disk+"-away", disk)); err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("00:06")
+		if _, _, err := b.s.Get(b.Context(), r.ID); !errors.Is(err, ErrNotFound) {
+			b.Error(err)
+		}
+		if _, err := os.Stat(b.s.folder(r)); !errors.Is(err, os.ErrNotExist) {
+			b.Error("the files are still there")
+		}
+	})
+}
+
+// What there is so far is told as it is, not as it was stored.
+func TestProgressIsLive(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.s.statusEvery = time.Hour
+		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
+		b.goTo("00:30")
+		if got := b.must(r); !got.allows(ActionPlay) || got.Duration < 29*time.Minute {
+			b.Errorf("%+v", got)
+		}
+	})
+}
+
 // Nobody has to wait for a recording's files to delete it.
 func TestDeleteWhileFinalizing(t *testing.T) {
 	onBench(t, func(b *bench) {
@@ -313,9 +352,19 @@ func TestDeleteWhileFinalizing(t *testing.T) {
 			time.Sleep(wait)
 			synctest.Wait()
 			dir := filepath.Join(b.cfg.Paths.Recordings, b.must(r).Dir)
+			if _, err := b.viewers.Create(playback.Recording{ID: r.ID, Dir: b.must(r).Dir}, ""); err != nil {
+				b.Fatal(err)
+			}
+			go func() {
+				time.Sleep(time.Second) // the capture still writes
+				if b.viewers.Watched(r.ID) {
+					b.Error("somebody still watches it")
+				}
+			}()
 			if err := b.delete(r.ID); err != nil {
 				b.Error(err)
 			}
+			time.Sleep(time.Second)
 			if c := b.started()[len(b.started())-1]; !closed(c.Done()) {
 				b.Error("it's still recording")
 			}

@@ -216,6 +216,11 @@ func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res 
 	if stopped && !slices.Contains(reasons, recorder.StoppedByUser) {
 		reasons = append(reasons, recorder.StoppedByUser)
 	}
+	// The end was moved just after the capture had ended, and now it's too
+	// late to go on.
+	if late := r.EffectiveEnd.Sub(res.End); !stopped && late > 0 && res.Missing+late > s.Config().Recording.GapTolerance.Duration && !slices.Contains(reasons, recorder.Gaps) {
+		reasons = append(reasons, recorder.Gaps)
+	}
 	// After a restart the runs are judged again, but they don't tell
 	// everything: why it ended, for one.
 	if r.Outcome != recorder.Partial {
@@ -398,6 +403,7 @@ func (s *Scheduler) erase(r *Recording, wait time.Duration) *job {
 	rec := *r
 	go func() {
 		defer close(j.done)
+		s.Viewers.End(rec.ID) // an open file can keep a network folder from being deleted
 		if before != nil {
 			<-before.done
 		}
@@ -414,7 +420,6 @@ func (s *Scheduler) erase(r *Recording, wait time.Duration) *job {
 }
 
 func (s *Scheduler) remove(r *Recording) error {
-	s.Viewers.End(r.ID) // an open file can keep a network folder from being deleted
 	if r.Dir != "" {
 		if err := s.removeFolder(r); err != nil {
 			return err

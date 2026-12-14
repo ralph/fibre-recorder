@@ -599,6 +599,25 @@ func TestLongerAtTheLastMoment(t *testing.T) {
 	})
 }
 
+// If the later end has passed as well once that's noticed, the rest is missing.
+func TestLongerTooLate(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.lag = 30 * time.Second
+		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
+		b.goTo("00:30")
+		first := b.started()[0]
+		first.mu.Lock()
+		first.deaf = true
+		first.mu.Unlock()
+		b.goTo("00:59:59")
+		if _, err := b.s.Update(b.Context(), r.ID, Change{End: new(b.at("01:00:20"))}); err != nil {
+			b.Fatal(err)
+		}
+		b.goTo("01:05")
+		b.expect(r, "partial gaps", "scheduled started changed finished")
+	})
+}
+
 // Padding doesn't take the place of somebody who has a right to it.
 func TestPaddingAgainstOthers(t *testing.T) {
 	onBench(t, func(b *bench) {

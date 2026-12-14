@@ -523,10 +523,10 @@ func TestDeleteWithRecordings(t *testing.T) {
 	for _, c := range f.channels(t, p.ID) {
 		channel = c.ID
 	}
-	for i, state := range []string{"scheduled", "waiting", "recording", "ending", "done"} {
+	for i, state := range []string{"scheduled", "waiting", "recording", "ending", "done", "recording"} { // the last one is over
 		if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
-			asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', '', ?, '', '')`,
-			string(rune('a'+i)), channel, state); err != nil {
+			asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', ?, ?, '', '')`,
+			string(rune('a'+i)), channel, store.Time(t0.Add(time.Duration(5-i)*time.Hour)), state); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -541,7 +541,7 @@ func TestDeleteWithRecordings(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	if err := f.lib.db.QueryRow(`SELECT count(*) FROM recordings WHERE channel_id IS NULL`).Scan(&n); err != nil || n != 2 {
+	if err := f.lib.db.QueryRow(`SELECT count(*) FROM recordings WHERE channel_id IS NULL`).Scan(&n); err != nil || n != 3 {
 		t.Errorf("%d recordings left, %v", n, err)
 	}
 }

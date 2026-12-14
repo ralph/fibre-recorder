@@ -7,9 +7,12 @@
 package scheduler
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -337,7 +340,9 @@ func (s *Scheduler) observe(r *Recording) *Recording {
 	case StateRecording:
 		r.Phase = recorder.Connecting
 		if c := s.captureOf(r); c != nil {
-			r.Phase = c.Status().Phase
+			status := c.Status()
+			r.Phase = status.Phase
+			r.progress(status) // it's stored only now and then
 		}
 	}
 	return r
@@ -398,5 +403,10 @@ func (s *Scheduler) removeFolder(r *Recording) error {
 		return err
 	}
 	defer root.Close()
+	// A folder that isn't there may be gone, or its disk is away. Years stay
+	// when their recordings are deleted, so there would be at least those.
+	if all, err := fs.ReadDir(root.FS(), "."); err != nil || len(all) == 0 {
+		return cmp.Or(err, errors.New("the recordings folder is empty: its disk seems to be away"))
+	}
 	return root.RemoveAll(dir)
 }
