@@ -23,7 +23,7 @@ func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
 		s.recordingError(w, r, err)
 		return
 	}
-	if rec.State == scheduler.StateDeleting {
+	if rec.Status() == scheduler.StatusDeleting {
 		problem(w, http.StatusConflict, codeInvalidState, "the recording is being deleted")
 		return
 	}

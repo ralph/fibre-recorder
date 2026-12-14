@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"fibre-recorder/internal/finalize"
+	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/recorder"
 )
 
@@ -104,12 +104,10 @@ func TestStates(t *testing.T) {
 		if !slices.Contains(Statuses, r.Status()) {
 			t.Errorf("%s isn't listed", r.Status())
 		}
-		leaves := slices.ContainsFunc(slices.Collect(maps.Values(steps)), func(way struct {
-			from []State
-			to   State
-		}) bool {
-			return slices.Contains(way.from, state) && way.to != state
-		})
+		leaves := false
+		for s, way := range steps {
+			leaves = leaves || r.can(s) && way.to != state
+		}
 		if leaves == (state == StateDeleting) {
 			t.Errorf("%s leads somewhere: %v", state, leaves)
 		}
@@ -119,6 +117,30 @@ func TestStates(t *testing.T) {
 			t.Errorf("%+v", r)
 		}
 	}
+}
+
+// The library asks in SQL what claims says.
+func TestPlaylistInUse(t *testing.T) {
+	onBench(t, func(b *bench) {
+		var recs []*Recording
+		for i := range 9 {
+			recs = append(recs, b.create(Request{ChannelID: b.channels["One"], Start: b.t0.Add(time.Duration(i+1) * 5 * time.Hour), End: b.t0.Add(time.Duration(i+1)*5*time.Hour + time.Hour)}))
+		}
+		b.stop()
+		var want []string
+		for i, state := range []State{StateScheduled, StateWaiting, StateRecording, StateEnding, StateJoining, StatePending, StateTidying, StateDone, StateDeleting} {
+			if _, err := b.st.DB().Exec(`UPDATE recordings SET state = ? WHERE id = ?`, string(state), recs[i].ID); err != nil {
+				b.Fatal(err)
+			}
+			if b.must(recs[i]).claims() {
+				want = append(want, recs[i].ID)
+			}
+		}
+		var used *library.InUseError
+		if err := b.lib.Delete(b.Context(), b.list); !errors.As(err, &used) || !slices.Equal(used.Recordings, want) {
+			b.Errorf("%v, want %s", err, want)
+		}
+	})
 }
 
 // What is left to write after the end is no reason to call it partial.
@@ -216,7 +238,8 @@ func TestDeleteLater(t *testing.T) {
 			b.Fatal(err)
 		}
 		b.goTo("00:05")
-		w.setStuck(true)
+		r = b.must(r)
+		w.setStuck(r, true)
 		deleting(r.ID)
 		if _, _, err := b.s.Create(b.Context(), req, "key"); !errors.Is(err, ErrKeyReused) {
 			b.Error(err)
@@ -225,16 +248,32 @@ func TestDeleteLater(t *testing.T) {
 		b.stop()
 		b.start()
 		deleting(r.ID)
-		w.setStuck(false)
+		w.setStuck(r, false)
 		b.goTo("00:07")
 		gone(r.ID)
 
-		// Also when asked again.
+		// Less and less often.
 		r = b.create(req)
 		b.goTo("00:10")
-		w.setStuck(true)
+		r = b.must(r)
+		w.setStuck(r, true)
+		b.logs.Reset()
 		deleting(r.ID)
-		w.setStuck(false)
+		b.goTo("06:10")
+		if n := strings.Count(b.logs.String(), "can't be deleted yet"); n < 8 || n > 14 {
+			b.Errorf("tried %d times in six hours", n)
+		}
+		w.setStuck(r, false)
+		b.goTo("07:15")
+		gone(r.ID)
+
+		// At once when asked again.
+		r = b.create(req)
+		b.goTo("07:20")
+		r = b.must(r)
+		w.setStuck(r, true)
+		deleting(r.ID)
+		w.setStuck(r, false)
 		if err := b.delete(r.ID); err != nil {
 			b.Error(err)
 		}

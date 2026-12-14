@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -38,7 +37,6 @@ type playlistResp struct {
 
 func TestPlaylistLifecycle(t *testing.T) {
 	f := newFixture(t, nil)
-	ctx := context.Background()
 	f.net[testPlaylistURL] = "#EXTM3U url-tvg=\"" + testGuideURL + "\"\n" +
 		"#EXTINF:-1 tvg-id=\"one.example\" tvg-logo=\"https://img.example.invalid/1.png\" group-title=\"News\",One\nhttp://iptv.example.invalid/live/u/hunter2/1.ts\n" +
 		"#EXTINF:-1,Two\nhttp://iptv.example.invalid/live/u/hunter2/2.ts\n"
@@ -60,8 +58,7 @@ func TestPlaylistLifecycle(t *testing.T) {
 		t.Errorf("re-add: %d %s", rec.Code, rec.Body)
 	}
 
-	f.lib.RefreshPlaylist(ctx, p.ID)
-	f.lib.RefreshGuide(ctx, p.ID)
+	f.refresh(t, p.ID)
 	rec = f.do("GET", "/api/v1/playlists/"+p.ID, f.admin, "")
 	p = decode[playlistResp](t, rec.Body.String())
 	if p.Channels != 2 || p.GuideURL != "http://iptv.example.invalid/•••" || p.GuideURLSource != "playlist" || p.Refresh.Playlist.RefreshedAt == "" {
@@ -128,18 +125,14 @@ func TestRefreshState(t *testing.T) {
 		}
 	}
 	expect("pending", "pending")
-	refresh := func() {
-		f.lib.RefreshPlaylist(t.Context(), p.ID)
-		f.lib.RefreshGuide(t.Context(), p.ID)
-	}
-	refresh()
+	f.refresh(t, p.ID)
 	expect("ok", "none")
 	f.do("PATCH", "/api/v1/playlists/"+p.ID, f.admin, `{"guide_url":"`+testGuideURL+`"}`)
 	expect("ok", "pending")
-	refresh()
+	f.refresh(t, p.ID)
 	expect("ok", "failed")
 	delete(f.net, testPlaylistURL)
-	refresh()
+	f.refresh(t, p.ID)
 	expect("failed", "failed")
 	f.do("POST", "/api/v1/playlists/"+p.ID+"/refresh", f.admin, "")
 	expect("pending", "pending")
@@ -193,7 +186,6 @@ func TestGuideParameters(t *testing.T) {
 
 func TestGuideCursorKeepsItsWindow(t *testing.T) {
 	f := newFixture(t, nil)
-	ctx := context.Background()
 	var m3u, guide strings.Builder
 	m3u.WriteString("#EXTM3U\n")
 	guide.WriteString("<tv>")
@@ -207,8 +199,7 @@ func TestGuideCursorKeepsItsWindow(t *testing.T) {
 	f.net[testGuideURL] = guide.String()
 	rec := f.do("POST", "/api/v1/playlists", f.admin, `{"name":"x","url":"`+testPlaylistURL+`","guide_url":"`+testGuideURL+`"}`)
 	id := decode[playlistResp](t, rec.Body.String()).ID
-	f.lib.RefreshPlaylist(ctx, id)
-	f.lib.RefreshGuide(ctx, id)
+	f.refresh(t, id)
 
 	first := decode[pageJSON[map[string]any]](t, f.do("GET", "/api/v1/guide?limit=1", f.admin, "").Body.String())
 	f.clk.Advance(2 * time.Hour) // the programmes have ended: a fresh default window has none

@@ -20,17 +20,32 @@ const (
 	// start before the recording is lost: a network disk may take a while.
 	missingFolder = time.Hour
 	watchedEvery  = time.Minute
+	// eraseEvery is how soon files that can't be deleted are tried again. It
+	// doubles each time, up to eraseMax.
+	eraseEvery = 30 * time.Second
+	eraseMax   = time.Hour
 )
 
 // job is the work on one recording, from its start until there's nothing
-// left to do. Only Scheduler.pass starts one, and only once while the server
-// runs.
+// left to do. Scheduler.pass starts it, once while the server runs. Only if
+// the recording is deleted, another one takes over.
 type job struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	capture capture // nil if it was over before; Scheduler.mu guards it
-	erasing bool    // it deletes the recording
-	err     error   // why it couldn't; valid once done is closed
+
+	erasing bool // it deletes the recording
+	wait    time.Duration
+	// Valid once done is closed:
+	err  error // why it couldn't be deleted
+	next time.Time
+}
+
+// liveCapture is a capture with what belongs to it.
+type liveCapture struct {
+	capture
+	events chan recorder.Event
+	cancel context.CancelFunc
 }
 
 func (j *job) over() bool { return closed(j.done) }
@@ -51,28 +66,28 @@ func (s *Scheduler) begin(ctx context.Context, r *Recording) *job {
 	j := &job{cancel: cancel, done: make(chan struct{})}
 	rec := *r
 	over := r.State != StateRecording
-	var events chan recorder.Event
+	var c liveCapture
 	if !over {
-		j.capture, events = s.start(ctx, &rec, r.EffectiveEnd, s.open(&rec))
+		c = s.start(ctx, &rec, r.EffectiveEnd, s.open(&rec))
+		j.capture = c
 	}
 	go func() {
 		defer close(j.done)
 		defer cancel()
 		defer s.poke() // there's room for others
 		if over {
-			if !s.resume(ctx, cancel, &rec) {
+			if !s.resume(ctx, &rec) {
 				return
 			}
 		} else {
-			done, again := s.watch(ctx, cancel, &rec, j.capture, events)
+			done, again := s.watch(ctx, &rec, c)
 			for again { // its end was moved at the last moment
-				var c capture
-				c, events = s.start(ctx, &rec, rec.EffectiveEnd, s.open(&rec))
+				c = s.start(ctx, &rec, rec.EffectiveEnd, s.open(&rec))
 				s.mu.Lock()
 				j.capture = c
 				s.mu.Unlock()
 				s.poke() // the end may have moved once more
-				done, again = s.watch(ctx, cancel, &rec, c, events)
+				done, again = s.watch(ctx, &rec, c)
 			}
 			if !done {
 				return
@@ -103,36 +118,38 @@ func (s *Scheduler) open(r *Recording) source.Source {
 	})
 }
 
-func (s *Scheduler) start(ctx context.Context, r *Recording, end time.Time, src source.Source) (capture, chan recorder.Event) {
+func (s *Scheduler) start(ctx context.Context, r *Recording, end time.Time, src source.Source) liveCapture {
+	ctx, cancel := context.WithCancel(ctx)
 	events, id := make(chan recorder.Event, 256), r.ID // r changes meanwhile
-	return s.capture(ctx, recorder.Job{Dir: s.folder(r), Start: r.EffectiveStart, End: end, Resumed: r.PlaybackAvailable(), Source: src, Event: func(e recorder.Event) {
+	c := s.capture(ctx, recorder.Job{Dir: s.folder(r), Start: r.EffectiveStart, End: end, Resumed: r.PlaybackAvailable(), Source: src, Event: func(e recorder.Event) {
 		select {
 		case events <- e:
 		default:
 			s.Log.Warn("an event is lost: the database is too slow", "recording", id, "kind", e.Kind)
 		}
-	}}), events
+	}})
+	return liveCapture{c, events, cancel}
 }
 
 // watch stores what a capture does, until it ends. done means that its files
 // can be made, again that it has to go on: it ended before it heard of a
 // later end. If it's neither, there's nothing more to do for now. Either way
 // the capture is over: it doesn't write any more, nor has it a connection.
-func (s *Scheduler) watch(ctx context.Context, cancel context.CancelFunc, r *Recording, c capture, events chan recorder.Event) (done, again bool) {
+func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (done, again bool) {
 	timer := s.Clock.After(s.statusEvery)
 	for {
 		var batch []recorder.Event
 		over := false
 		select {
-		case e := <-events:
+		case e := <-c.events:
 			batch = append(batch, e)
 		case <-timer:
 			timer = s.Clock.After(s.statusEvery)
 		case <-c.Done():
 			over = true
 		}
-		for len(events) > 0 {
-			batch = append(batch, <-events)
+		for len(c.events) > 0 {
+			batch = append(batch, <-c.events)
 		}
 		status := c.Status()
 		var res recorder.Result
@@ -158,7 +175,7 @@ func (s *Scheduler) watch(ctx context.Context, cancel context.CancelFunc, r *Rec
 			return s.captured(ctx, tx, r, res, now)
 		})
 		if !ok {
-			cancel()
+			c.cancel()
 			<-c.Done()
 		}
 		if over || !ok {
@@ -184,11 +201,7 @@ func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res 
 	stopped := !r.StoppedAt.IsZero()
 	if res.Outcome == recorder.Failed {
 		if stopped {
-			r.Outcome, r.FinishedAt = Cancelled, now
-			if err := r.advance(stepCancel); err != nil {
-				return err
-			}
-			return addEvent(ctx, tx, r.ID, now, EventCancelled, nil)
+			return callOff(ctx, tx, r, now)
 		}
 		detail := map[string]any{}
 		if res.Err != nil {
@@ -226,7 +239,7 @@ func (s *Scheduler) removeEmpty(r *Recording) {
 
 // resume goes on with a recording whose capture was over before the server
 // started. What a power cut has done to the runs is repaired first.
-func (s *Scheduler) resume(ctx context.Context, cancel context.CancelFunc, r *Recording) bool {
+func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 	if r.State == StateTidying {
 		return true
 	}
@@ -262,9 +275,9 @@ func (s *Scheduler) resume(ctx context.Context, cancel context.CancelFunc, r *Re
 	if !r.StoppedAt.IsZero() {
 		end = earlier(end, r.StoppedAt)
 	}
-	c, events := s.start(ctx, r, end, nil)
+	c := s.start(ctx, r, end, nil)
 	if r.State == StateEnding {
-		done, _ := s.watch(ctx, cancel, r, c, events)
+		done, _ := s.watch(ctx, r, c)
 		return done
 	}
 	<-c.Done()
@@ -355,11 +368,12 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 // settle takes a step out of StateJoining: from now on, the recording shows
 // its outcome.
 func (r *Recording) settle(ctx context.Context, tx *sql.Tx, now time.Time, next step) error {
-	first := r.State == StateJoining
-	if err := r.advance(next); err != nil || !first {
+	if r.State != StateJoining {
+		return r.advance(next) // it does already
+	}
+	if err := r.conclude(next, r.Outcome, now); err != nil {
 		return err
 	}
-	r.FinishedAt = now
 	var detail map[string]any
 	if len(r.Reasons) > 0 {
 		detail = map[string]any{"reasons": r.Reasons}
@@ -368,19 +382,19 @@ func (r *Recording) settle(ctx context.Context, tx *sql.Tx, now time.Time, next 
 }
 
 // erase has a recording's files deleted, and then the recording. The job
-// takes over from the one there is, and tries once; pass starts the next one.
+// takes over from the one there is, and tries once; pass starts the next one
+// when it's time.
 // s.mu is held.
 func (s *Scheduler) erase(r *Recording) *job {
 	before := s.jobs[r.ID]
 	if before != nil && before.erasing && !before.over() {
 		return before
 	}
-	j := &job{done: make(chan struct{}), erasing: true}
+	j := &job{cancel: func() {}, done: make(chan struct{}), erasing: true, wait: eraseEvery}
 	if before != nil {
 		j.capture = before.capture // it still has its connection
-		if !before.erasing {
-			before.cancel()
-		}
+		j.wait = min(max(j.wait, 2*before.wait), eraseMax)
+		before.cancel()
 	}
 	s.jobs[r.ID] = j
 	rec := *r
@@ -390,6 +404,8 @@ func (s *Scheduler) erase(r *Recording) *job {
 			<-before.done
 		}
 		if j.err = s.remove(&rec); j.err != nil {
+			j.next = s.Clock.Now().Add(j.wait)
+			s.poke()
 			s.Log.Error("a recording can't be deleted yet", "recording", rec.ID, "err", j.err)
 			return
 		}

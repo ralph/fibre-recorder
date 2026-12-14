@@ -90,13 +90,17 @@ func nearest(found []library.Programme, r *Recording, running bool) (best *libra
 	return best, ambiguous
 }
 
-// freshenGuide has the guide loaded more often around a recording that
-// follows it.
-func (s *Scheduler) freshenGuide(ctx context.Context, r *Recording, now time.Time) {
-	if !r.FollowGuide || !r.claims() || now.Before(r.EffectiveStart.Add(-guideLead)) {
-		return
-	}
-	if err := s.Library.FreshenGuide(ctx, r.playlist); err != nil && ctx.Err() == nil {
-		s.Log.Warn("the guide can't be loaded for a recording", "recording", r.ID, "err", err)
+// freshenGuides has the guide loaded more often around the recordings that
+// follow it.
+func (s *Scheduler) freshenGuides(ctx context.Context, open []*Recording, now time.Time) {
+	done := map[string]bool{}
+	for _, r := range open {
+		if !r.FollowGuide || !r.claims() || now.Before(r.EffectiveStart.Add(-guideLead)) || done[r.playlist] {
+			continue
+		}
+		done[r.playlist] = true
+		if err := s.Library.FreshenGuide(ctx, r.playlist); err != nil && ctx.Err() == nil {
+			s.Log.Warn("the guide can't be loaded for a recording", "recording", r.ID, "err", err)
+		}
 	}
 }

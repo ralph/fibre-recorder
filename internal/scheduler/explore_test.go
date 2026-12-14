@@ -104,7 +104,6 @@ func (w *walk) do(op string) {
 	switch op {
 	case "restart":
 		w.stop()
-		w.viewers = playback.New(func() string { return w.cfg.Paths.Recordings }, w.s.Clock)
 		w.start()
 	case "crash":
 		w.bench.crash()
@@ -126,7 +125,7 @@ func (w *walk) do(op string) {
 			}
 		})
 	case "stuck":
-		w.setStuck(!w.stuck)
+		w.setStuck(w.r, !w.stuck)
 	}
 	if before == nil {
 		synctest.Wait()
@@ -165,13 +164,13 @@ func (w *walk) do(op string) {
 	synctest.Wait()
 }
 
-func (w *walk) setStuck(stuck bool) {
+func (w *walk) setStuck(r *Recording, stuck bool) {
 	w.stuck = stuck
 	mode := os.FileMode(0o755)
 	if stuck {
 		mode = 0o555
 	}
-	if err := os.Chmod(filepath.Join(w.cfg.Paths.Recordings, "2000"), mode); err != nil {
+	if err := os.Chmod(filepath.Dir(w.s.folder(r)), mode); err != nil {
 		w.Fatal(err)
 	}
 }
@@ -180,7 +179,7 @@ func (w *walk) setStuck(stuck bool) {
 func (w *walk) rest() {
 	w.Helper()
 	w.setDark(false)
-	w.setStuck(false)
+	w.setStuck(w.r, false)
 	time.Sleep(30 * time.Minute)
 	w.stop()
 	time.Sleep(25 * time.Hour) // whoever watched is gone
@@ -196,10 +195,9 @@ func (w *walk) rest() {
 	if w.deleted != (got == nil) {
 		w.Fatalf("deleted: %v, but it's %+v", w.deleted, got)
 	}
-	folders, _ := filepath.Glob(filepath.Join(w.cfg.Paths.Recordings, "*", "*"+w.r.ID[len(w.r.ID)-8:]+"]"))
 	if got == nil {
-		if len(folders) > 0 {
-			w.Errorf("its files are left: %s", folders)
+		if _, err := os.Stat(w.s.folder(w.r)); !errors.Is(err, os.ErrNotExist) {
+			w.Errorf("its files are left: %v", err)
 		}
 		return
 	}
@@ -225,7 +223,7 @@ func (b *bench) walk() *walk {
 	r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: 10 * time.Minute})
 	time.Sleep(time.Minute)
 	synctest.Wait()
-	return &walk{bench: b, r: r}
+	return &walk{bench: b, r: b.must(r)}
 }
 
 func needsPermissions(t *testing.T) {

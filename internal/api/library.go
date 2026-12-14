@@ -19,14 +19,6 @@ const (
 	maxGuideChannels = 100
 )
 
-// What the state of a refresh can be.
-const (
-	refreshPending = "pending" // it's due, or it's going on
-	refreshOK      = "ok"
-	refreshFailed  = "failed"
-	refreshNone    = "none" // there's no guide
-)
-
 type refreshJSON struct {
 	State       string    `json:"state"`
 	RefreshedAt time.Time `json:"refreshed_at,omitzero"`
@@ -65,24 +57,13 @@ func (s *server) toPlaylistJSON(p library.Playlist) playlistJSON {
 			j.GuideURLSource = "client"
 		}
 	}
-	now := s.Clock.Now()
-	j.Refresh.Playlist = toRefreshJSON(p.Playlist, now)
-	j.Refresh.Guide = toRefreshJSON(p.Guide, now)
-	if j.GuideURL == "" && j.Refresh.Guide.State == refreshOK {
-		j.Refresh.Guide.State = refreshNone
-	}
+	playlist, guide := p.RefreshStates(s.Clock.Now())
+	j.Refresh.Playlist, j.Refresh.Guide = toRefreshJSON(p.Playlist, playlist), toRefreshJSON(p.Guide, guide)
 	return j
 }
 
-func toRefreshJSON(r library.RefreshState, now time.Time) refreshJSON {
-	j := refreshJSON{State: refreshOK, RefreshedAt: r.RefreshedAt, NextAt: r.NextAt, Error: r.Error, Failures: r.Failures}
-	switch {
-	case !r.NextAt.After(now):
-		j.State = refreshPending
-	case r.Error != "":
-		j.State = refreshFailed
-	}
-	return j
+func toRefreshJSON(r library.RefreshState, state string) refreshJSON {
+	return refreshJSON{State: state, RefreshedAt: r.RefreshedAt, NextAt: r.NextAt, Error: r.Error, Failures: r.Failures}
 }
 
 // playlistInput is library.Input with JSON names (same fields, same order).

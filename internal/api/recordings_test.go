@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -43,8 +42,7 @@ func (f *fixture) withChannels(t *testing.T) (playlist, one, two string) {
 		`" channel="one.example"><title>News</title><desc>Today.</desc><category>Info</category></programme></tv>`
 	rec := f.do("POST", "/api/v1/playlists", f.admin, `{"name":"Home","url":"`+testPlaylistURL+`"}`)
 	playlist = decode[playlistResp](t, rec.Body.String()).ID
-	f.lib.RefreshPlaylist(context.Background(), playlist)
-	f.lib.RefreshGuide(context.Background(), playlist)
+	f.refresh(t, playlist)
 	channels := decode[pageJSON[struct{ ID string }]](t, f.do("GET", "/api/v1/channels", f.admin, "").Body.String())
 	if len(channels.Items) != 2 {
 		t.Fatalf("%+v", channels)

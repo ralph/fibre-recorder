@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -75,6 +76,15 @@ func (r *Recording) advance(s step) error {
 	return nil
 }
 
+// conclude takes a step after which a recording shows its outcome.
+func (r *Recording) conclude(s step, o recorder.Outcome, now time.Time) error {
+	if err := r.advance(s); err != nil {
+		return err
+	}
+	r.Outcome, r.FinishedAt = o, now
+	return nil
+}
+
 // lapse ends a recording whose time is over. That's done whenever one is read,
 // so that StateRecording always means that its time is on.
 func (r *Recording) lapse(now time.Time) {
@@ -86,7 +96,8 @@ func (r *Recording) lapse(now time.Time) {
 // planned reports whether a recording hasn't started yet.
 func (r *Recording) planned() bool { return r.State == StateScheduled || r.State == StateWaiting }
 
-// claims reports whether a recording has a claim to its time.
+// claims reports whether a recording has a claim to its time. The library
+// asks the same before it deletes a playlist.
 func (r *Recording) claims() bool { return r.planned() || r.State == StateRecording }
 
 // Cancelled is the outcome of a recording that was called off.
@@ -128,6 +139,15 @@ func (r *Recording) Status() Status {
 	return Status(r.Outcome)
 }
 
+// statusSQL is Status in SQL.
+var statusSQL = func() string {
+	expr := `CASE r.state`
+	for _, state := range slices.Sorted(maps.Keys(statusOf)) {
+		expr += fmt.Sprintf(` WHEN '%s' THEN '%s'`, state, statusOf[state])
+	}
+	return expr + ` ELSE r.outcome END`
+}()
+
 // Waiting is the phase of a recording that others are in the way of. While
 // it's recording, the phase is the recorder's.
 const Waiting recorder.Phase = "waiting"
@@ -143,25 +163,27 @@ const (
 	ActionPlay   Action = "play"
 )
 
+// allows reports whether an action is possible now.
+func (r *Recording) allows(a Action) bool {
+	switch a {
+	case ActionEdit:
+		return r.planned()
+	case ActionExtend:
+		return r.State == StateRecording
+	case ActionCancel:
+		return r.claims()
+	case ActionDelete:
+		return r.can(stepDelete)
+	case ActionPlay:
+		return r.PlaybackAvailable()
+	}
+	return false
+}
+
 // Actions are those that are possible now.
 func (r *Recording) Actions() []Action {
-	all := []struct {
-		action   Action
-		possible bool
-	}{
-		{ActionEdit, r.planned()},
-		{ActionExtend, r.State == StateRecording},
-		{ActionCancel, r.claims()},
-		{ActionDelete, r.can(stepDelete)},
-		{ActionPlay, r.PlaybackAvailable()},
-	}
-	actions := []Action{}
-	for _, a := range all {
-		if a.possible {
-			actions = append(actions, a.action)
-		}
-	}
-	return actions
+	all := []Action{ActionEdit, ActionExtend, ActionCancel, ActionDelete, ActionPlay}
+	return slices.DeleteFunc(all, func(a Action) bool { return !r.allows(a) })
 }
 
 // PlaybackAvailable reports whether there is something to play.

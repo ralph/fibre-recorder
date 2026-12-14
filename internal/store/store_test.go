@@ -285,7 +285,8 @@ func TestRecordingStates(t *testing.T) {
 	dir := t.TempDir()
 	path, backups := filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups")
 	before := fstest.MapFS{}
-	for _, name := range []string{"001_init.sql", "002_auth.sql", "003_library.sql", "004_recordings.sql"} {
+	old, _ := fs.Glob(migrationsFS(), "00[1-4]_*.sql")
+	for _, name := range old {
 		b, err := fs.ReadFile(migrationsFS(), name)
 		if err != nil {
 			t.Fatal(err)
@@ -296,7 +297,7 @@ func TestRecordingStates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range [][]string{ // the state it should get, and what it has
+	cases := [][]string{ // the state it should get, and what it has
 		{"scheduled", "scheduled", "0", "", "[]", "1"},
 		{"waiting", "scheduled", "1", "", "[]", "1"},
 		{"recording", "recording", "1", "", "[]", "1"},
@@ -307,7 +308,8 @@ func TestRecordingStates(t *testing.T) {
 		{"done completed", "completed", "0", "", "[{}]", "0"},
 		{"done failed", "failed", "0", "", "[]", "0"},
 		{"done cancelled", "cancelled", "0", "", "[]", "0"},
-	} {
+	}
+	for _, c := range cases {
 		if _, err := s.DB().Exec(`INSERT INTO recordings (id, status, waiting, stopped_at, parts, open, origin, title, channel_name, follow_guide, start_at, end_at,
 			padding_before, padding_after, asked_at, effective_start, effective_end, created_at, updated_at)
 			VALUES (?, ?, ?, nullif(?, ''), ?, ?, 'now', '', '', 0, '', '', 0, 0, '', '', '', '', '')`, c[0], c[1], c[2], c[3], c[4], c[5]); err != nil {
@@ -320,18 +322,13 @@ func TestRecordingStates(t *testing.T) {
 	}
 	defer s.Close()
 	rows, err := s.DB().Query(`SELECT id, rtrim(state || ' ' || outcome) FROM recordings`)
-	if err != nil {
-		t.Fatal(err)
+	states, err := Collect(rows, err, func(row Scanner) (c [2]string, err error) { err = row.Scan(&c[0], &c[1]); return c, err })
+	if err != nil || len(states) != len(cases) {
+		t.Errorf("%v, %v", states, err)
 	}
-	defer rows.Close()
-	n := 0
-	for ; rows.Next(); n++ {
-		var want, got string
-		if err := rows.Scan(&want, &got); err != nil || got != want {
-			t.Errorf("%q, want %q; %v", got, want, err)
+	for _, c := range states {
+		if c[0] != c[1] {
+			t.Errorf("%q, want %q", c[1], c[0])
 		}
-	}
-	if n != 10 {
-		t.Errorf("%d recordings", n)
 	}
 }

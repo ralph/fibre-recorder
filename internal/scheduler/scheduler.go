@@ -155,9 +155,6 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 		if _, err := s.replan(ctx, tx, open, now); err != nil {
 			return err
 		}
-		for _, r := range open {
-			r.lapse(now) // it may have to make room at once
-		}
 		if err := s.startDue(ctx, tx, open, now); err != nil {
 			return err
 		}
@@ -168,17 +165,24 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 		return next, err
 	}
 	s.guide = guide
+	next = s.work(ctx, open, now, next)
+	s.freshenGuides(ctx, open, now)
+	return next, nil
+}
 
+// work has a job for each recording with something to do now. It returns when
+// there's more to do, at the latest at next.
+func (s *Scheduler) work(ctx context.Context, open []*Recording, now, next time.Time) time.Time {
+	wake := func(at time.Time) {
+		if at.After(now) {
+			next = earlier(next, at)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	left := map[string]bool{}
 	for _, r := range open {
 		left[r.ID] = r.State != StateDone
-		wake := func(at time.Time) {
-			if at.After(now) {
-				next = earlier(next, at)
-			}
-		}
 		j := s.jobs[r.ID]
 		switch r.State {
 		case StateDone:
@@ -187,7 +191,11 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 			wake(r.EffectiveStart)
 			wake(r.EffectiveEnd)
 		case StateDeleting:
-			s.erase(r)
+			if j == nil || !j.erasing || j.over() && !now.Before(j.next) {
+				s.erase(r)
+			} else if j.over() {
+				wake(j.next)
+			}
 		default:
 			if j == nil {
 				j = s.begin(ctx, r)
@@ -205,11 +213,10 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 				wake(r.EffectiveEnd)
 			}
 		}
-		s.freshenGuide(ctx, r, now)
 	}
 	// What has stopped without finishing waits for the next start.
 	maps.DeleteFunc(s.jobs, func(id string, j *job) bool { return j.over() && !left[id] })
-	return next, nil
+	return next
 }
 
 // replan works out the windows again and tells when neighbours share their
@@ -222,6 +229,7 @@ func (s *Scheduler) replan(ctx context.Context, tx *sql.Tx, recs []*Recording, n
 	}
 	blocked := plan(recs, s.Config().Recording.MaxConcurrent, now)
 	for _, r := range recs {
+		r.lapse(now) // it may have to make room at once
 		if r.rival == "" || before[r.ID].end.Equal(r.EffectiveEnd) && before[r.ID].start.Equal(r.EffectiveStart) {
 			continue
 		}
@@ -303,10 +311,18 @@ func (s *Scheduler) connected(r *Recording) bool {
 	if r.State == StateRecording {
 		return true
 	}
+	c := s.captureOf(r)
+	return c != nil && !closed(c.Done())
+}
+
+// captureOf returns a recording's capture, or nil if there is none.
+func (s *Scheduler) captureOf(r *Recording) capture {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	j := s.jobs[r.ID]
-	return j != nil && j.capture != nil && !closed(j.capture.Done())
+	if j := s.jobs[r.ID]; j != nil {
+		return j.capture
+	}
+	return nil
 }
 
 // observe adds to a recording what only its job knows.
@@ -316,10 +332,8 @@ func (s *Scheduler) observe(r *Recording) *Recording {
 		r.Phase = Waiting
 	case StateRecording:
 		r.Phase = recorder.Connecting
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if j := s.jobs[r.ID]; j != nil && j.capture != nil {
-			r.Phase = j.capture.Status().Phase
+		if c := s.captureOf(r); c != nil {
+			r.Phase = c.Status().Phase
 		}
 	}
 	return r
@@ -327,10 +341,10 @@ func (s *Scheduler) observe(r *Recording) *Recording {
 
 // fail ends a recording that has no media.
 func (s *Scheduler) fail(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time, reason recorder.Reason, detail map[string]any) error {
-	if err := r.advance(stepFail); err != nil {
+	if err := r.conclude(stepFail, recorder.Failed, now); err != nil {
 		return err
 	}
-	r.Reasons, r.Outcome, r.FinishedAt = []recorder.Reason{reason}, recorder.Failed, now
+	r.Reasons = []recorder.Reason{reason}
 	d := map[string]any{"reasons": r.Reasons}
 	maps.Copy(d, detail)
 	s.Log.Warn("a recording failed", "recording", r.ID, "reason", reason)

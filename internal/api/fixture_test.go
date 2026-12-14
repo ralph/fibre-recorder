@@ -120,3 +120,9 @@ func from(addr string) func(*http.Request) {
 func header(k, v string) func(*http.Request) {
 	return func(r *http.Request) { r.Header.Set(k, v) }
 }
+
+// refresh loads a playlist and its guide, or tries to.
+func (f *fixture) refresh(t *testing.T, playlist string) {
+	f.lib.RefreshPlaylist(t.Context(), playlist)
+	f.lib.RefreshGuide(t.Context(), playlist)
+}

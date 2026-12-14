@@ -637,16 +637,15 @@ func (l *loop) finish() Result {
 // judge decides what became of the recording, from the media there is.
 func (l *loop) judge(res *Result) {
 	end := l.endAt
+	var early Reason // it ended before its end
+	switch l.why {
+	case stopped:
+		early = StoppedByUser
+	case diskFull:
+		early = DiskFull
+	}
 	if len(l.runs) == 0 {
-		res.Outcome = Failed
-		reason := cmp.Or(l.reason, SourceUnavailable)
-		switch l.why {
-		case diskFull:
-			reason = DiskFull
-		case stopped:
-			reason = StoppedByUser
-		}
-		res.Reasons = []Reason{reason}
+		res.Outcome, res.Reasons = Failed, []Reason{cmp.Or(early, l.reason, SourceUnavailable)}
 		return
 	}
 	late := max(0, l.runs[0].StartedAt.Sub(l.job.Start))
@@ -663,15 +662,12 @@ func (l *loop) judge(res *Result) {
 			gaps += max(0, to.Sub(from))
 		}
 	}
-	if l.why != stopped && l.why != diskFull {
+	if early == "" {
 		gaps += max(0, end.Sub(l.runs[len(l.runs)-1].end()))
 	}
 	res.Missing = late + gaps
-	switch l.why {
-	case stopped:
-		res.Reasons = append(res.Reasons, StoppedByUser)
-	case diskFull:
-		res.Reasons = append(res.Reasons, DiskFull)
+	if early != "" {
+		res.Reasons = append(res.Reasons, early)
 	}
 	if res.Missing > l.Tolerance {
 		// Either one alone, or both together.

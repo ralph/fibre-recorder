@@ -396,7 +396,7 @@ func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recordi
 		before := s.unplaced(open, now)
 		was := *r
 		switch {
-		case r.planned():
+		case r.allows(ActionEdit):
 			if c.Title != nil {
 				r.Title = *c.Title
 			}
@@ -415,7 +415,7 @@ func (s *Scheduler) Update(ctx context.Context, id string, c Change) (r *Recordi
 			if c.PaddingAfter != nil {
 				r.PaddingAfter = *c.PaddingAfter
 			}
-		case r.State == StateRecording:
+		case r.allows(ActionExtend):
 			if c.Title != nil || c.Start != nil || c.PaddingBefore != nil || c.PaddingAfter != nil {
 				return fmt.Errorf("%w: only end_at can be changed while it's recording", ErrState)
 			}
@@ -458,21 +458,18 @@ func (s *Scheduler) Cancel(ctx context.Context, id string) (r *Recording, err er
 		if r, err = load(ctx, tx, now, id); err != nil {
 			return err
 		}
-		next, kind := stepCancel, EventCancelled
 		switch {
 		case r.planned():
-			r.Outcome, r.FinishedAt = Cancelled, now
+			err = callOff(ctx, tx, r, now)
 		case r.State == StateRecording:
-			r.StoppedAt, next, kind = now, stepStop, EventStopped
-		case r.Status() == StatusFinalizing, r.Status() == StatusCancelled, r.State != StateDeleting && !r.StoppedAt.IsZero():
-			return nil
+			r.StoppedAt = now
+			err = errors.Join(r.advance(stepStop), addEvent(ctx, tx, r.ID, now, EventStopped, nil))
+		case r.State != StateDeleting && (r.Status() == StatusFinalizing || r.Outcome == Cancelled || !r.StoppedAt.IsZero()):
+			return nil // it's what the caller wants, or as good
 		default:
 			return fmt.Errorf("%w: the recording is over", ErrState)
 		}
-		if err := r.advance(next); err != nil {
-			return err
-		}
-		if err := addEvent(ctx, tx, r.ID, now, kind, nil); err != nil {
+		if err != nil {
 			return err
 		}
 		return save(ctx, tx, r, now)
@@ -484,26 +481,33 @@ func (s *Scheduler) Cancel(ctx context.Context, id string) (r *Recording, err er
 	return s.observe(r), nil
 }
 
+// callOff ends a recording that the user didn't want, before there were media.
+func callOff(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
+	if err := r.conclude(stepCancel, Cancelled, now); err != nil {
+		return err
+	}
+	return addEvent(ctx, tx, r.ID, now, EventCancelled, nil)
+}
+
 // Delete removes a recording and its files. If the files can't be deleted for
 // now, it returns the recording as it is left: it's tried again until they
 // are.
 func (s *Scheduler) Delete(ctx context.Context, id string) (left *Recording, err error) {
-	var r *Recording
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
-		if r, err = load(ctx, tx, now, id); err != nil || r.State == StateDeleting {
+		if left, err = load(ctx, tx, now, id); err != nil || left.State == StateDeleting {
 			return err
 		}
-		if r.advance(stepDelete) != nil {
+		if left.advance(stepDelete) != nil {
 			return fmt.Errorf("%w: stop the recording first", ErrState)
 		}
-		return save(ctx, tx, r, now)
+		return save(ctx, tx, left, now)
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
-	j := s.erase(r)
+	j := s.erase(left)
 	s.mu.Unlock()
 	s.poke() // there's room for others
 	select {
@@ -512,7 +516,7 @@ func (s *Scheduler) Delete(ctx context.Context, id string) (left *Recording, err
 		return nil, ctx.Err()
 	}
 	if j.err != nil {
-		return r, nil
+		return left, nil
 	}
 	return nil, nil
 }
@@ -547,19 +551,12 @@ func (s *Scheduler) List(ctx context.Context, f Filter, after string, limit int)
 		args = append(args, f.Channel)
 	}
 	if len(f.Statuses) > 0 {
-		either, done := []string{}, false
+		done := false
 		for _, status := range f.Statuses {
-			n := len(either)
-			for state, its := range statusOf {
-				if its == status {
-					either, args = append(either, `r.state = ?`), append(args, string(state))
-				}
-			}
-			if len(either) == n { // it's an outcome
-				either, args, done = append(either, `r.outcome = ? AND r.state IN ('pending', 'tidying', 'done')`), append(args, string(status)), true
-			}
+			args = append(args, string(status))
+			done = done || !slices.Contains(slices.Collect(maps.Values(statusOf)), status)
 		}
-		where += ` AND (` + strings.Join(either, ` OR `) + `)`
+		where += ` AND ` + statusSQL + ` IN (?` + strings.Repeat(`, ?`, len(f.Statuses)-1) + `)`
 		if !done {
 			where += ` AND r.state <> 'done'` // which they aren't, and there's an index
 		}
