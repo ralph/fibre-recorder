@@ -123,13 +123,14 @@ These are all the steps there are. The same table is in the code (`internal/sche
 
 - Transitions are atomic: they read and write in one transaction that holds the write lock from its start. What a user would want to know becomes an event.
 - The database is the only truth. One loop compares it with what is going on, whenever a booking changes something, when something is due and at least every 30 s, so a restart, a changed guide and a jump of the clock all take the same path.
-- **`recording` means that its time is on.** Whoever reads a recording whose time is over gets it as `ending`, also if nobody has written that yet. So stopping it after its end changes nothing, and a later end is refused.
+- **`recording` means that its time is on.** Whoever reads a recording whose time is over gets it as `ending`, also if nobody has written that yet. So stopping it after its end changes nothing, and a later end is refused. If a later end comes at the last moment, the capture goes on; if it has passed, too, by then, the rest is missing.
 - **Cancel** without media → `cancelled`. Cancelling again changes nothing. Cancel with media → stop, finalize → `partial`, reason `stopped_by_user`. Material is never discarded implicitly.
 - **`completed`:** the whole effective window was captured, gaps within the tolerance (default 10 s total).
 - **`partial`:** playable media, but the start was missed, gaps exceeded the tolerance, or it was stopped. Reasons: `late_start`, `gaps`, `stopped_by_user`, `disk_full`, `conflict`.
 - **`failed`:** no playable media. Reasons: `missed`, `conflict` (no slot until its time had passed), `source_unavailable`, `unsupported_format`, `disk_full`, `internal`.
+- What there is so far (tracks, duration, size, phase) is told as the capture has it now; it's stored every few seconds.
 - `playback_available` is independent of status: true from the first segment on (watch while recording), until the recording is deleted.
-- `DELETE` removes metadata and media. Refused (`409`) only while `recording`. Whatever works on the recording is stopped first. If its files can't be deleted, it stays `deleting`, can't be played any more, and every pass of the loop tries again, also after a restart.
+- `DELETE` removes metadata and media. Refused (`409`) only while `recording`. Whatever works on the recording is stopped first. If its files can't be deleted, it stays `deleting`, can't be played any more, and it's tried again after 30 s, then less and less often, at least once an hour, and after a restart. An empty recordings folder means that its disk is away: then nothing counts as deleted. Playback sessions end at once.
 
 ## 6. Recording engine
 
