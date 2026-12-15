@@ -18,7 +18,7 @@ finish() {
 trap finish EXIT
 fail() { echo "FAILED: $1" >&2; exit 1; }
 
-cp "$root/compose.yaml" .
+cp "$root/compose.yaml" "$root/packaging/docker/backup.sh" .
 cat >compose.override.yaml <<YAML
 services:
   fibre-recorder:
@@ -41,6 +41,14 @@ for f in fibre-recorder.toml fibre-recorder.db admin-token; do
 done
 docker compose logs | grep -q 'enter this pairing code' || fail "no pairing code in the log"
 docker compose logs | grep -q 'level=\(WARN\|ERROR\)' && fail "there are warnings"
+run fibre-recorder busy | grep -qx idle || fail "busy"
+sh backup.sh archives >/dev/null || fail "backup.sh"
+archive=$(ls archives/fibre-recorder-*.tar.gz)
+tar -tzf "$archive" >list
+for want in '^compose\.yaml$' '^config/admin-token$' '^config/backups/fibre-recorder-.*\.db$'; do
+	grep -q "$want" list || { cat list; fail "the archive has no $want"; }
+done
+grep -qx config/fibre-recorder.db list && fail "the archive has the live database"
 
 docker compose stop
 code=$(docker inspect --format '{{.State.ExitCode}}' fibre-recorder-test)

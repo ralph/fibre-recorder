@@ -63,10 +63,14 @@ jobs:
           MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
           HOMEBREW_TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
 
-      - name: compose.yaml for this version
+      - name: compose.yaml, update.sh and backup.sh for this version
         run: |
           mkdir release
           packaging/docker/compose.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" > release/compose.yaml
+          for f in update.sh backup.sh; do
+            sed "s|https://github.com/.*/blob/main/|https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/|" "packaging/docker/$f" > "release/$f"
+            grep -qF "https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/guide/" "release/$f"
+          done
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

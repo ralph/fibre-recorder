@@ -55,6 +55,7 @@ jobs:
         with:
           load: true
           tags: fibre-recorder:test
+      - run: shellcheck packaging/*/*.sh
       - run: packaging/docker/test.sh fibre-recorder:test
 
   archives:
