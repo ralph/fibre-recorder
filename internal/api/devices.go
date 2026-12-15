@@ -44,6 +44,42 @@ func (s *server) pair(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type proofJSON struct {
+	ServerID string `json:"server_id"`
+	Proof    string `json:"proof"`
+	Revoked  bool   `json:"revoked"`
+}
+
+// proof shows a device that this is its recorder, before it sends its token
+// (decision 35). Without a token; an unknown device counts as a failure.
+func (s *server) proof(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeviceID string `json:"device_id"`
+		Nonce    string `json:"nonce"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// Only where public clients are refused: through the internet's way in,
+	// whoever names the home address as Host could pass an app's question on.
+	if s.Config().Exposure != "lan" {
+		problem(w, http.StatusNotFound, codeNotFound, `proofs are given with exposure = "lan" only`)
+		return
+	}
+	proof, revoked, err := s.Auth.Proof(r.Context(), s.ServerID, req.DeviceID, r.Host, req.Nonce)
+	switch {
+	case errors.Is(err, auth.ErrBadNonce):
+		problem(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
+	case errors.Is(err, auth.ErrNotFound):
+		s.failed(r)
+		problem(w, http.StatusNotFound, codeDeviceUnknown, "no device with this id")
+	case err != nil:
+		s.internalError(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, proofJSON{s.ServerID, proof, revoked})
+	}
+}
+
 func (s *server) newPairingCode(w http.ResponseWriter, r *http.Request) {
 	code, expires, err := s.Auth.NewPairingCode(r.Context(), caller(r).DeviceID)
 	if errors.Is(err, auth.ErrBadToken) {

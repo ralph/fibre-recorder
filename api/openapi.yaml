@@ -7,7 +7,8 @@ info:
     The contract between Fibre Recorder and its clients. Features add their
     endpoints here first (spec §7). Errors are RFC 9457 problem details with a
     stable `code`. Every `/api/v1` call needs `Authorization: Bearer <token>`
-    (the admin token or a device token) except `POST /api/v1/pair`. The URLs
+    (the admin token or a device token) except `POST /api/v1/pair` and
+    `POST /api/v1/proof`. The URLs
     below `/media/` need none.
   license:
     name: To be decided with the open-source release
@@ -91,7 +92,7 @@ paths:
       operationId: pair
       summary: Trade a pairing code for a device token
       description: |
-        The only call without a token. Codes have six digits, last five
+        Without a token, as is `/proof`. Codes have six digits, last five
         minutes and work once. Every wrong code counts against all codes that
         are valid at that moment; five wrong tries void them.
 
@@ -137,6 +138,63 @@ paths:
         "403": { $ref: "#/components/responses/Refused" }
         "409":
           description: Somebody has this name already (`person_taken`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/proof:
+    post:
+      tags: [pairing]
+      operationId: prove
+      summary: Show a device that this is its recorder, before it sends its token
+      description: |
+        Without a token (decision 35). A device asks this at an address it
+        reaches by plain HTTP before it sends its token there, so a device at
+        the same address in another network never gets it.
+
+        `proof` is HMAC-SHA256, keyed with the SHA-256 of the device's token,
+        over these lines joined by a newline: `fibre-recorder proof v1`,
+        `server_id`, `device_id`, the `Host` header the request came with
+        (lowercase), `nonce`, and `active` or `revoked`. Base64url without
+        padding. A revoked device gets a proof too, with `revoked: true`.
+
+        Only with `exposure = "lan"`, where public clients are refused;
+        otherwise a 404 (`not_found`): through the way in from the internet,
+        a request could name the home address as `Host` and pass an app's
+        question on. An unknown device is a 404 (`device_unknown`) and counts
+        as a failed attempt.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [device_id, nonce]
+              properties:
+                device_id: { type: string, minLength: 1 }
+                nonce:
+                  type: string
+                  description: 16 to 64 random bytes, base64url without padding, canonical; new for each proof.
+      responses:
+        "200":
+          description: The proof.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [server_id, proof, revoked]
+                properties:
+                  server_id: { type: string }
+                  proof: { type: string }
+                  revoked: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404":
+          description: No device with this id (`device_unknown`), or `exposure` isn't `lan` (`not_found`).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -848,6 +906,7 @@ components:
             - too_many_failures
             - pairing_code_invalid
             - person_taken
+            - device_unknown
             - not_found
             - limit_reached
             - public_address_refused

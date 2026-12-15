@@ -23,6 +23,8 @@ With `exposure = "lan"`, requests from addresses on the internet are refused, ev
 
 Requests aren't encrypted at home. Somebody who can read your network's traffic can read the tokens. If you don't trust your network, use https or a VPN.
 
+An app sends its token only after the recorder has shown that it is the one the app paired with. So when the phone is in another network, a device there at the same address doesn't get the token.
+
 Tailscale and similar networks count as home.
 
 ## From the internet

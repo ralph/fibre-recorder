@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -207,4 +209,72 @@ func TestPairPerson(t *testing.T) {
 	if len(devices) != 3 || devices[0].Person != me.Person || devices[1].Person.Name != "Ben" || devices[2].Person != me.Person {
 		t.Errorf("%+v", devices)
 	}
+}
+
+func TestProof(t *testing.T) {
+	f := newFixture(t, nil)
+	d, token := f.pair(t, "Ada")
+	nonce := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	body := func(id, nonce string) string {
+		b, _ := json.Marshal(map[string]string{"device_id": id, "nonce": nonce})
+		return string(b)
+	}
+	ask := func(host string) proofJSON {
+		t.Helper()
+		rec := f.do("POST", "/api/v1/proof", "", body(d.ID, nonce), func(r *http.Request) { r.Host = host })
+		if rec.Code != http.StatusOK {
+			t.Fatalf("proof: %d %s", rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), token) {
+			t.Fatal("the token in the answer")
+		}
+		return decode[proofJSON](t, rec.Body.String())
+	}
+
+	// The device can check it with its own token, for this address only.
+	want := auth.ProofFor(token, "test-server-id", d.ID, "192.168.1.20:8080", nonce, false)
+	if got := ask("192.168.1.20:8080"); got != (proofJSON{"test-server-id", want, false}) {
+		t.Errorf("proof %+v, want %s", got, want)
+	}
+	if ask("tv.example.invalid").Proof == want {
+		t.Error("the same proof for another address")
+	}
+	if auth.ProofFor("frd_other", "test-server-id", d.ID, "192.168.1.20:8080", nonce, false) == want {
+		t.Error("another token makes the same proof")
+	}
+
+	// Revoked: still a proof, which says so and can't be changed to say otherwise.
+	if err := f.auth.Revoke(t.Context(), d.ID); err != nil {
+		t.Fatal(err)
+	}
+	revoked := auth.ProofFor(token, "test-server-id", d.ID, "192.168.1.20:8080", nonce, true)
+	if got := ask("192.168.1.20:8080"); got != (proofJSON{"test-server-id", revoked, true}) || revoked == want {
+		t.Errorf("revoked: %+v", got)
+	}
+
+	// Unknown devices count as failures; bad nonces don't get that far.
+	wantProblem(t, f.do("POST", "/api/v1/proof", "", body("nobody", nonce)), http.StatusNotFound, "device_unknown")
+	if !strings.Contains(f.logs.String(), `msg="authentication failed" client=192.168.1.10 route="POST /api/v1/proof"`) {
+		t.Errorf("no failure logged: %s", f.logs.String())
+	}
+	canonical := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 17)) // ends in "w": 4 bits that must be 0
+	for _, bad := range []string{base64.RawURLEncoding.EncodeToString(make([]byte, 15)), nonce + "=", strings.Repeat("A", 87), "",
+		nonce[:20] + "\n" + nonce[20:], canonical[:len(canonical)-1] + "x"} {
+		wantProblem(t, f.do("POST", "/api/v1/proof", "", body(d.ID, bad)), http.StatusBadRequest, "invalid_request")
+	}
+}
+
+// Through the way in from the internet a request could name the home address
+// as Host and pass an app's question on: no proofs there.
+func TestNoProofWithoutLAN(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		c.Exposure = "internet"
+		c.TrustedProxies = []string{"192.168.1.2/32"}
+	})
+	d, _ := f.pair(t, "Ada")
+	nonce := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	rec := f.do("POST", "/api/v1/proof", "", `{"device_id":"`+d.ID+`","nonce":"`+nonce+`"}`, from("192.168.1.2:4000"),
+		header("X-Forwarded-For", "203.0.113.9"), header("X-Forwarded-Proto", "https"),
+		func(r *http.Request) { r.Host = "192.168.1.20:8080" })
+	wantProblem(t, rec, http.StatusNotFound, "not_found")
 }

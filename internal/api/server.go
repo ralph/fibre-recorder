@@ -57,6 +57,7 @@ func (s *server) routes() []route {
 		{"GET", "/healthz", open, s.healthz},
 		{"GET", "/readyz", open, s.readyz},
 		{"POST", "/api/v1/pair", pairing, s.pair},
+		{"POST", "/api/v1/proof", pairing, s.proof},
 		{"GET", "/api/v1/info", token, s.info},
 		{"POST", "/api/v1/pairing-codes", token, s.newPairingCode},
 		{"GET", "/api/v1/devices", token, s.listDevices},
