@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"time"
@@ -41,6 +42,33 @@ func (s *server) pair(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.Log.Info("device paired", "device", d.ID, "name", d.Name, "person", d.Person.ID, "client", clientIP(r).String())
 		writeJSON(w, http.StatusCreated, map[string]any{"device_id": d.ID, "token": token, "person": d.Person})
+	}
+}
+
+// proof shows a device that this is its recorder, before it sends its token
+// (decision 35). Without a token; an unknown device counts as a failure.
+func (s *server) proof(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeviceID string `json:"device_id"`
+		Nonce    string `json:"nonce"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(req.Nonce)
+	if req.DeviceID == "" || err != nil || len(nonce) < 16 || len(nonce) > 64 {
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "send a device_id and a nonce of 16 to 64 bytes, base64url without padding")
+		return
+	}
+	proof, revoked, err := s.Auth.Proof(r.Context(), s.ServerID, req.DeviceID, r.Host, req.Nonce)
+	switch {
+	case errors.Is(err, auth.ErrUnknownDevice):
+		s.failed(r)
+		problem(w, http.StatusNotFound, codeDeviceUnknown, "no device with this id")
+	case err != nil:
+		s.internalError(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"server_id": s.ServerID, "proof": proof, "revoked": revoked})
 	}
 }
 
