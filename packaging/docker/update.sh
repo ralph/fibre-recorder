@@ -25,7 +25,8 @@ mkdir "$lock" 2>/dev/null || { log "another update is running"; exit 0; }
 trap 'rmdir "$lock"' EXIT
 
 # healthy waits up to three minutes for the container to be healthy. Not
-# compose up --wait: DSM 7.2 has a Compose that may wait for ever.
+# compose up --wait: older Composes (2.5 in early Container Managers) may
+# wait for ever.
 healthy() {
 	i=0
 	while [ "$i" -lt 90 ]; do
