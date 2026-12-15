@@ -9,28 +9,20 @@ PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH # schedu
 unset CDPATH
 cd -P "${1:-$(dirname "$0")}"
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') update: $*"; }
-# From here to the first docker call, keep it the same as in backup.sh.
-if docker compose version >/dev/null 2>&1; then
-	compose() { docker compose "$@"; }
-elif docker-compose version 2>/dev/null | grep -Eq ' v?[2-9]\.'; then
-	compose() { docker-compose "$@"; }
-else
-	log "needs Docker Compose, version 2 or later"
-	exit 1
-fi
+# Compose 2.20 or later, as DSM 7.4 has it (decision 36).
+docker compose version >/dev/null 2>&1 || { log "needs Docker Compose 2.20 or later (\"docker compose\")"; exit 1; }
 
 service=fibre-recorder
 lock=/tmp/fibre-recorder-update.lock # gone after a restart, if a run was cut short
 mkdir "$lock" 2>/dev/null || { log "another update is running"; exit 0; }
 trap 'rmdir "$lock"' EXIT
 
-# healthy waits up to three minutes for the container to be healthy. Not
-# compose up --wait: older Composes (2.5 in early Container Managers) may
-# wait for ever.
+# healthy waits up to three minutes for the container to be healthy, and
+# gives up at once when it isn't.
 healthy() {
 	i=0
 	while [ "$i" -lt 90 ]; do
-		case $(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$(compose ps --all --quiet "$service")" 2>/dev/null) in
+		case $(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$(docker compose ps --all --quiet "$service")" 2>/dev/null) in
 		"running healthy" | "running ") return 0 ;; # "running ": without a health check
 		"running unhealthy" | exited* | dead*) return 1 ;;
 		esac
@@ -40,7 +32,7 @@ healthy() {
 	return 1
 }
 
-container=$(compose ps --all --quiet "$service")
+container=$(docker compose ps --all --quiet "$service")
 if [ -z "$container" ]; then
 	log "there's no Fibre Recorder in $(pwd): start it once with \"docker compose up -d\""
 	exit 1
@@ -52,12 +44,12 @@ if [ "$running" != true ]; then
 	log "it's stopped, so it stays as it is"
 	exit 0
 fi
-image=$(compose config --images | head -n 1) # as compose.yaml has it now
+image=$(docker compose config --images | head -n 1) # as compose.yaml has it now
 
 # A name of its own keeps the running image, so it can come back.
 previous=fibre-recorder:previous
 docker tag "$old" "$previous" 2>/dev/null || previous= # it has no name any more
-compose pull --quiet "$service"
+docker compose pull --quiet "$service"
 if [ "$old" = "$(docker image inspect --format '{{.Id}}' "$image")" ]; then
 	[ -z "$previous" ] || docker image rm "$previous" >/dev/null
 	log "up to date"
@@ -78,16 +70,16 @@ if ! snapshot=$(docker exec "$container" fibre-recorder backup); then
 fi
 [ -n "$previous" ] || log "the running version has no image any more, so there's no way back but the snapshot"
 
-if compose up --detach "$service" && healthy; then
+if docker compose up --detach "$service" && healthy; then
 	[ -z "$previous" ] || docker image rm "$previous" >/dev/null 2>&1 || true # and the old image, unless it has other names
-	log "updated: $(compose exec -T "$service" fibre-recorder version || echo "$image")"
+	log "updated: $(docker compose exec -T "$service" fibre-recorder version || echo "$image")"
 	exit 0
 fi
 log "the new version doesn't start properly. Its log:"
-compose logs --tail 50 "$service"
+docker compose logs --tail 50 "$service"
 if [ -n "$previous" ]; then
 	docker tag "$previous" "$image"
-	if compose up --detach "$service" && healthy; then
+	if docker compose up --detach "$service" && healthy; then
 		log "the old version runs again"
 		exit 1
 	fi

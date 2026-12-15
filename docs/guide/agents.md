@@ -29,6 +29,8 @@ Everything below runs as root on the machine the recorder will run on. Docker ne
 
 The best way: a terminal that both of you can use. The person signs in there (`ssh name@nas`), runs `sudo -i`, and types their password themselves. Then you run the commands in that shell. If your tools can't share a terminal with the person, give them each block to paste and ask for what it prints.
 
+On a Synology, `docker` is in `/usr/local/bin`, which a command sent with `ssh nas 'command'` doesn't have in its path; the shell of `sudo -i` has it. If `docker` isn't found, `export PATH=$PATH:/usr/local/bin`.
+
 In that root shell, `echo "$SUDO_UID:$SUDO_GID"` prints the numbers of the person's own user, e.g. `1026:100` on a Synology. Note them: the recorder runs as that user, never as root. If they're empty because the person signs in as root directly, use `1000:1000`.
 
 ## 3. Check
@@ -36,8 +38,8 @@ In that root shell, `echo "$SUDO_UID:$SUDO_GID"` prints the numbers of the perso
 | Check | Command | Good | Otherwise |
 |---|---|---|---|
 | A Synology? | `test -f /etc/synoinfo.conf && echo Synology` | `Synology`: follow the Synology parts below | Nothing: any other Linux |
-| Docker | `docker version --format '{{.Server.Version}} {{.Server.Arch}}'` | Version 20.10 or later; `amd64` or `arm64` | No Docker: on a Synology, the person installs *Container Manager* in the Package Center (DSM 7.2 or later; it isn't there for every model). Elsewhere, Docker Engine from docs.docker.com, as the person agrees. Another processor: it doesn't run there. Stop. |
-| Compose | `docker compose version`, else `docker-compose version` | Version 2 or later (DSM 7.4 has 2.20). Use whichever works from now on; this page writes `docker compose` | On a Synology, update Container Manager. Elsewhere, Docker's own packages have it (`docker-compose-plugin`); a distribution's own Docker may lack it. |
+| Docker | `docker version --format '{{.Server.Version}} {{.Server.Arch}}'` | Version 20.10 or later; `amd64` or `arm64` | No Docker: on a Synology, the person installs *Container Manager* in the Package Center (DSM 7.4 or later; it isn't there for every model). Elsewhere, Docker Engine from docs.docker.com, as the person agrees. Another processor: it doesn't run there. Stop. |
+| Compose | `docker compose version` | 2.20 or later, as DSM 7.4 has it. The older `docker-compose` doesn't count. | On a Synology, update DSM and Container Manager. Elsewhere, Docker's own packages have it (`docker-compose-plugin`); a distribution's own Docker may lack it. Stop. |
 | The port | `{ ss -ltn 2>/dev/null \|\| netstat -ltn; } \| grep -c ':8080 '` | `0` | Another program has it: choose another port (8081, 8090, …) and check that one. |
 | Released? | `curl -fsSL -o /dev/null -w '%{http_code}\n' https://github.com/OWNER/fibre-recorder/releases/latest/download/compose.yaml` | `200` | There is no release yet. Stop and tell the person. |
 | Already there? | `docker ps -a --filter name=^fibre-recorder$ --format '{{.Status}}'` | Nothing | It's installed: see [Updates](docker.md#updates). Don't install it a second time. |
@@ -47,7 +49,7 @@ In that root shell, `echo "$SUDO_UID:$SUDO_GID"` prints the numbers of the perso
 Ask in one message, and propose an answer for each:
 
 1. **Where should the recordings go?** They can get large: several GB an hour in HD. On a Synology it must be inside a shared folder that the person sees in File Station, e.g. `/volume1/video/Fibre Recorder`. List the shared folders with `ls -d /volume*/*/ | grep -v '@'`; propose `video` if it's there, otherwise ask which one. Never make a new folder right under `/volume1`: that isn't a shared folder, and File Station doesn't show it.
-2. **The time zone**, as in `Europe/Berlin`. A Synology doesn't say it in that form. Propose the one of the computer you run on, if it's where the person is: `readlink /etc/localtime` on a Mac (the part after `zoneinfo/`), `timedatectl show -p Timezone --value` on Linux.
+2. **The time zone**, as in `Europe/Berlin`. Propose the machine's own: `readlink /etc/localtime`, the part after `zoneinfo/` (on DSM 7.4 too), or `timedatectl show -p Timezone --value`.
 3. **A name** for the recorder, as Fibre Tuner shows it. Proposal: none, and the app shows the machine's name.
 4. **Automatic updates** at night: yes or no. Proposal: yes.
 5. **Where should the daily backup of the settings go?** It's small. Proposal on a Synology: `/volume1/docker/fibre-recorder-backups`, and the person adds that folder to Hyper Backup, if they use it. Elsewhere: a folder on another disk, or one their own backup covers.
@@ -157,7 +159,7 @@ Pairing codes last five minutes and work once. So ask the person to open Fibre T
 docker exec fibre-recorder fibre-recorder pair
 ```
 
-Give them the six digits. Fibre Tuner finds the recorder by itself; if not, they enter the address, e.g. `192.168.1.5:8080` (`ip -4 -o addr show scope global` shows the machine's address). Others in the household pair their own app later in the same way, each with a code of their own.
+Give them the six digits. Fibre Tuner finds the recorder by itself; if not, they enter the address, e.g. `192.168.1.5:8080` (`ip -4 -o addr show scope global` lists the machine's addresses: take the one in the home network, e.g. `192.168.…`, not those of `docker…` or `169.254.…`). Others in the household pair their own app later in the same way, each with a code of their own.
 
 Playlists are added in Fibre Tuner, or as in [Without an app](api.md).
 

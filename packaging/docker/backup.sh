@@ -16,18 +16,11 @@ umask 077 # the archive has the admin token and the playlists' addresses
 mkdir -p "$1"
 dest=$(cd -P "$1" && pwd)
 cd -P "$(dirname "$0")"
-# From here to the first docker call, keep it the same as in update.sh.
-if docker compose version >/dev/null 2>&1; then
-	compose() { docker compose "$@"; }
-elif docker-compose version 2>/dev/null | grep -Eq ' v?[2-9]\.'; then
-	compose() { docker-compose "$@"; }
-else
-	log "needs Docker Compose, version 2 or later"
-	exit 1
-fi
+# Compose 2.20 or later, as DSM 7.4 has it (decision 36).
+docker compose version >/dev/null 2>&1 || { log "needs Docker Compose 2.20 or later (\"docker compose\")"; exit 1; }
 
 service=fibre-recorder
-container=$(compose ps --all --quiet "$service")
+container=$(docker compose ps --all --quiet "$service")
 if [ -z "$container" ]; then
 	log "there's no Fibre Recorder in $(pwd)"
 	exit 1

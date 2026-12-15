@@ -4,7 +4,7 @@ Works on 64-bit Intel and ARM. A Raspberry Pi needs a 64-bit system. On a Mac, u
 
 An AI agent can do all of this for you, with [its own guide](agents.md).
 
-## Synology (DSM 7.2 or later)
+## Synology (DSM 7.4 or later)
 
 1. **Folders.** In File Station, make `docker/fibre-recorder/config` and a folder for the recordings, e.g. `Fibre Recorder` in the shared folder `video`.
 2. **Your user's numbers.** Sign in over SSH and run `id`. It prints something like `uid=1026(anna) gid=100(users)`: that's `1026:100`. The user needs to be allowed to write to both folders.
