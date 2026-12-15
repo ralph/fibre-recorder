@@ -99,3 +99,19 @@ func TestHealthcheckCommand(t *testing.T) {
 		t.Errorf("without a server: exit %d, %q", code, errOut)
 	}
 }
+
+func TestBusyCommand(t *testing.T) {
+	dir := t.TempDir()
+	args := []string{"busy", "--config", filepath.Join(dir, "fibre-recorder.toml"), "--set", "paths.data=" + dir}
+	if code, _, _ := runCmd(t, args...); code == 0 {
+		t.Fatal("busy without a database should fail")
+	}
+	st, err := store.Open(t.Context(), filepath.Join(dir, "fibre-recorder.db"), filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close() // the server keeps running
+	if code, out, errOut := runCmd(t, args...); code != 0 || out != "idle\n" {
+		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
+	}
+}

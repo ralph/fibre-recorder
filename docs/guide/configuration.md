@@ -53,7 +53,7 @@ Times are written like `90s`, `15m` or `12h`, sizes like `500MB` or `2GB`. Lists
 | `tls.cert_file` | `FIBRE_RECORDER_TLS_CERT_FILE` | `""` | Your own certificate, for https without a proxy. Restart after renewing it. |
 | `tls.key_file` | `FIBRE_RECORDER_TLS_KEY_FILE` | `""` | Its key. |
 | `transcode.video` | `FIBRE_RECORDER_TRANSCODE_VIDEO` | `"off"` | For a later version. |
-| `backup.keep` | `FIBRE_RECORDER_BACKUP_KEEP` | `7` | Daily database snapshots to keep. `0`: none are made. |
+| `backup.keep` | `FIBRE_RECORDER_BACKUP_KEEP` | `7` | Daily database snapshots to keep. `0`: none are made, and those from `fibre-recorder backup` (and so from `backup.sh`) are never deleted. |
 
 `FIBRE_RECORDER_CONFIG` or `--config` is the path of the settings file, if it isn't in the data folder.
 

@@ -67,6 +67,8 @@ release:
   extra_files:
     - glob: api/openapi.yaml
     - glob: release/compose.yaml
+    - glob: release/update.sh
+    - glob: release/backup.sh
   footer: |
     ## Docker
 
