@@ -12,7 +12,7 @@ out=$(sed -e "s|https://github.com/.*/blob/main/|https://github.com/$1/blob/$2/|
 want="https://github.com/$1/blob/$2/docs/guide/"
 if [ "$3" = compose.yaml ]; then
 	out=$(echo "$out" | sed -e "s|image: [^ ]*|image: $image:$version|")
-	want="image: $image:$version "
+	echo "$out" | grep -qF "image: $image:$version " || { echo "$3: there's no \"image: $image:$version\"" >&2; exit 1; }
 fi
 echo "$out" | grep -qF "$want" || { echo "$3: there's no \"$want\"" >&2; exit 1; }
 echo "$out"

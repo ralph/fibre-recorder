@@ -51,7 +51,10 @@ if [ "$busy" != idle ]; then
 	exit 0
 fi
 
-if ! compose up --detach --wait --wait-timeout 180 "$service"; then
+wait=--wait
+if compose up --help 2>/dev/null | grep -q -- --wait-timeout; then wait="--wait --wait-timeout 180"; fi
+# shellcheck disable=SC2086 # two words, or one
+if ! compose up --detach $wait "$service"; then
 	log "the new version doesn't start properly. Its log:"
 	compose logs --tail 50 "$service"
 	if [ -n "$previous" ]; then

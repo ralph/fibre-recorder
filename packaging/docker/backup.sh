@@ -51,6 +51,7 @@ if [ -z "$snapshot" ]; then
 fi
 set -- --exclude fibre-recorder.db --exclude fibre-recorder.db-wal --exclude fibre-recorder.db-shm
 for f in "$data"/backups/*; do
+	[ -e "$f" ] || continue # none at all
 	[ "${f##*/}" = "$snapshot" ] || set -- "$@" --exclude "${f##*/}"
 done
 
