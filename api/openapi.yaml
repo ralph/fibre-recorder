@@ -7,7 +7,8 @@ info:
     The contract between Fibre Recorder and its clients. Features add their
     endpoints here first (spec §7). Errors are RFC 9457 problem details with a
     stable `code`. Every `/api/v1` call needs `Authorization: Bearer <token>`
-    (the admin token or a device token) except `POST /api/v1/pair`. The URLs
+    (the admin token or a device token) except `POST /api/v1/pair` and
+    `POST /api/v1/proof`. The URLs
     below `/media/` need none.
   license:
     name: To be decided with the open-source release
@@ -156,11 +157,14 @@ paths:
         `proof` is HMAC-SHA256, keyed with the SHA-256 of the device's token,
         over these lines joined by a newline: `fibre-recorder proof v1`,
         `server_id`, `device_id`, the `Host` header the request came with
-        (lowercase), and `nonce`. Base64url without padding. A revoked device
-        gets a proof too, with `revoked: true`.
+        (lowercase), `nonce`, and `active` or `revoked`. Base64url without
+        padding. A revoked device gets a proof too, with `revoked: true`.
 
-        An unknown device is a 404 (`device_unknown`) and counts as a failed
-        attempt.
+        Only with `exposure = "lan"`, where public clients are refused;
+        otherwise a 404 (`not_found`): through the way in from the internet,
+        a request could name the home address as `Host` and pass an app's
+        question on. An unknown device is a 404 (`device_unknown`) and counts
+        as a failed attempt.
       security: []
       requestBody:
         required: true
@@ -174,7 +178,7 @@ paths:
                 device_id: { type: string, minLength: 1 }
                 nonce:
                   type: string
-                  description: 16 to 64 random bytes, base64url without padding; new for each proof.
+                  description: 16 to 64 random bytes, base64url without padding, canonical; new for each proof.
       responses:
         "200":
           description: The proof.
@@ -190,7 +194,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Refused" }
         "404":
-          description: No device with this id (`device_unknown`).
+          description: No device with this id (`device_unknown`), or `exposure` isn't `lan` (`not_found`).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }

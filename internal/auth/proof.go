@@ -21,7 +21,9 @@ func (s *Store) Proof(ctx context.Context, serverID, deviceID, host, nonce strin
 	if len(nonce) > base64.RawURLEncoding.EncodedLen(len(buf)) {
 		return "", false, ErrBadNonce
 	}
-	if n, err := base64.RawURLEncoding.Decode(buf[:], []byte(nonce)); err != nil || n < 16 {
+	// Strict and canonical: one spelling for each nonce, and no line breaks in the signed lines.
+	n, err := base64.RawURLEncoding.Strict().Decode(buf[:], []byte(nonce))
+	if err != nil || n < 16 || base64.RawURLEncoding.EncodeToString(buf[:n]) != nonce {
 		return "", false, ErrBadNonce
 	}
 	// Revoked devices included, unlike Authenticate: their hash stays stored.
@@ -34,18 +36,23 @@ func (s *Store) Proof(ctx context.Context, serverID, deviceID, host, nonce strin
 	if err != nil {
 		return "", false, err
 	}
-	return proofFor(key, serverID, deviceID, host, nonce), revoked, nil
+	return proofFor(key, serverID, deviceID, host, nonce, revoked), revoked, nil
 }
 
 // ProofFor is the proof as the device works it out from its token.
-func ProofFor(token, serverID, deviceID, host, nonce string) string {
-	return proofFor(hash(token), serverID, deviceID, host, nonce)
+func ProofFor(token, serverID, deviceID, host, nonce string, revoked bool) string {
+	return proofFor(hash(token), serverID, deviceID, host, nonce, revoked)
 }
 
 // proofFor is HMAC-SHA256, keyed with the token's hash, over the format's
-// name, the server id, the device id, the Host and the nonce, one per line.
-func proofFor(tokenHash []byte, serverID, deviceID, host, nonce string) string {
+// name, the server id, the device id, the Host, the nonce and whether the
+// device is revoked, one per line: nobody in between can change any of them.
+func proofFor(tokenHash []byte, serverID, deviceID, host, nonce string, revoked bool) string {
+	status := "active"
+	if revoked {
+		status = "revoked"
+	}
 	mac := hmac.New(sha256.New, tokenHash)
-	mac.Write([]byte(strings.Join([]string{"fibre-recorder proof v1", serverID, deviceID, strings.ToLower(host), nonce}, "\n")))
+	mac.Write([]byte(strings.Join([]string{"fibre-recorder proof v1", serverID, deviceID, strings.ToLower(host), nonce, status}, "\n")))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }

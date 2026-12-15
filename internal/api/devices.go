@@ -60,6 +60,12 @@ func (s *server) proof(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// Only where public clients are refused: through the internet's way in,
+	// whoever names the home address as Host could pass an app's question on.
+	if s.Config().Exposure != "lan" {
+		problem(w, http.StatusNotFound, codeNotFound, `proofs are given with exposure = "lan" only`)
+		return
+	}
 	proof, revoked, err := s.Auth.Proof(r.Context(), s.ServerID, req.DeviceID, r.Host, req.Nonce)
 	switch {
 	case errors.Is(err, auth.ErrBadNonce):
