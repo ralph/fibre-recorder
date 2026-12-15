@@ -79,11 +79,14 @@ mkdir -p "$PROJECT/config" && chown "$IDS" "$PROJECT/config"
 ```bash
 cd "$PROJECT"
 for f in compose.yaml update.sh backup.sh; do curl -fsSLO "https://github.com/OWNER/fibre-recorder/releases/latest/download/$f"; done
+esc() { printf '%s' "$1" | sed 's/[&|\\]/\\&/g'; }   # for names like "TV & Films"
 sed -i -e "s|user: \"1000:1000\"|user: \"$IDS\"|" \
-  -e "s|- ./recordings:/recordings|- \"$RECORDINGS:/recordings\"|" \
+  -e "s|- ./recordings:/recordings|- \"$(esc "$RECORDINGS"):/recordings\"|" \
   -e "s|TZ: Europe/Berlin|TZ: $TZONE|" \
   -e "s|FIBRE_RECORDER_LISTEN: \":8080\"|FIBRE_RECORDER_LISTEN: \":$PORT\"|" compose.yaml
 ```
+
+A folder name with `"` in it doesn't work in `compose.yaml`: choose another one.
 
 With automatic updates, the image needs a tag that moves on: the release names its own version, which never changes. Until version 1.0 that's `latest`; from then on the major version, as in `:1`, so that a new major version waits for the person:
 
@@ -91,7 +94,7 @@ With automatic updates, the image needs a tag that moves on: the release names i
 sed -i 's|\(image: [^ ]*\):[^ ]*|\1:latest|' compose.yaml
 ```
 
-With a name: `sed -i 's|# FIBRE_RECORDER_NAME: "Living room"|FIBRE_RECORDER_NAME: "THE NAME"|' compose.yaml`.
+With a name (without `"`): `NAME="Living room"`, then `sed -i "s|# FIBRE_RECORDER_NAME: \"Living room\"|FIBRE_RECORDER_NAME: \"$(esc "$NAME")\"|" compose.yaml`.
 
 Then check what's there. The second command prints nothing if the file is fine:
 
@@ -105,17 +108,18 @@ Keep `network_mode: host`, unless the TV source (e.g. TVHeadend) runs on the sam
 ## 6. Start and check
 
 ```bash
-docker compose up -d --wait
+docker compose up -d
+docker inspect --format '{{.State.Health.Status}}' fibre-recorder
 curl -s "http://127.0.0.1:$PORT/healthz"
 ```
 
-The first one ends when the recorder is healthy, after a few seconds (at most two minutes). The second one says `{"status":"ok"}`. If not, see [If something fails](#if-something-fails).
+Repeat the second command until it says `healthy`, after a few seconds (at most two minutes; `starting` means wait). Don't use `docker compose up --wait`: some versions wait for ever. The third one says `{"status":"ok"}`. If not, see [If something fails](#if-something-fails).
 
 On a Synology with the firewall on (*Control Panel*, *Security*, *Firewall*), the person allows TCP on the port and UDP 5353 (Bonjour) for the local network. Without that, the app doesn't find the recorder.
 
 ## 7. Scheduled tasks
 
-Backup at 4:00, update at 4:30. Both print a line about what they did. `update.sh` doesn't install anything while the recorder records, is finishing a recording, or is about to start one within 15 minutes; it tries again the next night. If the new version doesn't start, it goes back to the old one.
+Backup at 4:00, update at 4:30. Both print a line about what they did. `update.sh` doesn't install anything while the recorder records, is finishing a recording, or is about to start one within 15 minutes; it tries again the next night. Before it installs, it makes a snapshot of the database; if the new version doesn't start, it goes back to the old one, and its log says what to do if that doesn't start either.
 
 Run both once now. The first one prints the archive it made, the second `up to date`:
 
@@ -176,7 +180,6 @@ In a few lines:
 | `address already in use` | Another program has the port | Another port, in `FIBRE_RECORDER_LISTEN`. |
 | `unauthorized` or `denied` when the image is pulled | The image isn't public yet | Stop and tell the person. |
 | `no matching manifest` | A 32-bit system (e.g. Raspberry Pi OS 32-bit) | It doesn't run there. |
-| `unknown flag: --wait` | Compose before 2.1 | Leave out `--wait`, and check with `docker inspect --format '{{.State.Health.Status}}' fibre-recorder` until it says `healthy`. Updates need a newer Compose. |
 | `healthy` and `ok`, but the app doesn't find it | Firewall, or another network (guest Wi-Fi, VLAN) | The person checks the firewall; or enter the address in the app. |
 | `update.sh` says `busy, next time` every night | Something records at 4:30 every night | Move the update task to another time. |
 | `update.sh` says `it's stopped` | The container doesn't run, or restarts again and again | Look at the log; the script doesn't update a recorder that isn't running. |

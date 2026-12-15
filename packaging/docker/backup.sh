@@ -33,6 +33,7 @@ if [ -z "$container" ]; then
 	exit 1
 fi
 data=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}}{{end}}{{end}}' "$container")
+[ -n "$data" ] || { log "the container has no folder for /config"; exit 1; }
 data=$(cd -P "$data" 2>/dev/null && pwd) || { log "can't find the data folder"; exit 1; }
 case $dest/ in "$data"/*) log "DESTINATION can't be in the data folder"; exit 1 ;; esac
 
@@ -49,6 +50,7 @@ if [ -z "$snapshot" ]; then
 		[ -e "$f" ] && snapshot=${f##*/}
 	done
 fi
+[ -n "$snapshot" ] || { log "there's no snapshot of the database, so no archive"; exit 1; }
 set -- --exclude fibre-recorder.db --exclude fibre-recorder.db-wal --exclude fibre-recorder.db-shm
 for f in "$data"/backups/*; do
 	[ -e "$f" ] || continue # none at all
