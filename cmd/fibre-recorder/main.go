@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"runtime"
 	"syscall"
+	"time"
 
 	"fibre-recorder/internal/app"
 	"fibre-recorder/internal/auth"
@@ -18,6 +19,7 @@ import (
 	"fibre-recorder/internal/buildinfo"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/scheduler"
 	"fibre-recorder/internal/store"
 )
 
@@ -28,6 +30,7 @@ Commands:
   backup        write a database snapshot now
   pair          print a pairing code for a new client (the server can be running)
   healthcheck   ask the running server whether it answers (exit code 0 or 1)
+  busy          print what an update now would interrupt, or "idle"
   version       print the version
 
 Flags for all but version:
@@ -53,7 +56,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case "serve", "backup", "pair", "healthcheck":
+	case "serve", "backup", "pair", "healthcheck", "busy":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 		return 2
@@ -86,6 +89,8 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		err = runPair(ctx, o, stdout)
 	case "healthcheck":
 		err = app.Healthcheck(ctx, o)
+	case "busy":
+		err = runBusy(ctx, o, stdout)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "fibre-recorder:", err)
@@ -130,5 +135,30 @@ func runPair(ctx context.Context, o app.Options, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "Pairing code: %s\nEnter it in Fibre Tuner before %s. It works once.\n",
 		code, expires.Local().Format("15:04 MST"))
+	return nil
+}
+
+// runBusy tells update.sh whether to wait (decision 36). Like pair, it reads
+// the database, so it needs neither the port nor a token.
+func runBusy(ctx context.Context, o app.Options, stdout io.Writer) error {
+	cfg, err := app.LoadConfig(o)
+	if err != nil {
+		return err
+	}
+	st, err := store.OpenExisting(ctx, cfg.DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	busy, err := scheduler.Busy(ctx, st.DB(), time.Now())
+	if err != nil {
+		return err
+	}
+	if len(busy) == 0 {
+		busy = []string{"idle"}
+	}
+	for _, line := range busy {
+		fmt.Fprintln(stdout, line)
+	}
 	return nil
 }
