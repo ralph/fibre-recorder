@@ -213,40 +213,33 @@ func TestPairPerson(t *testing.T) {
 
 func TestProof(t *testing.T) {
 	f := newFixture(t, nil)
-	code, _, _ := f.auth.NewPairingCode(t.Context(), "")
-	d, token, err := f.auth.Pair(t.Context(), code, "Fibre Tuner", "Ada")
-	if err != nil {
-		t.Fatal(err)
-	}
+	d, token := f.pair(t, "Ada")
 	nonce := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
-	at := func(host string) func(*http.Request) { return func(r *http.Request) { r.Host = host } }
-	type answer struct {
-		ServerID string `json:"server_id"`
-		Proof    string
-		Revoked  bool
+	body := func(id, nonce string) string {
+		b, _ := json.Marshal(map[string]string{"device_id": id, "nonce": nonce})
+		return string(b)
 	}
-	ask := func(host string) answer {
+	ask := func(host string) proofJSON {
 		t.Helper()
-		rec := f.do("POST", "/api/v1/proof", "", `{"device_id":"`+d.ID+`","nonce":"`+nonce+`"}`, at(host))
+		rec := f.do("POST", "/api/v1/proof", "", body(d.ID, nonce), func(r *http.Request) { r.Host = host })
 		if rec.Code != http.StatusOK {
 			t.Fatalf("proof: %d %s", rec.Code, rec.Body)
 		}
 		if strings.Contains(rec.Body.String(), token) {
 			t.Fatal("the token in the answer")
 		}
-		return decode[answer](t, rec.Body.String())
+		return decode[proofJSON](t, rec.Body.String())
 	}
 
 	// The device can check it with its own token, for this address only.
-	got := ask("192.168.1.20:8080")
-	want := auth.ProofFor(auth.TokenHash(token), "test-server-id", d.ID, "192.168.1.20:8080", nonce)
-	if got.ServerID != "test-server-id" || got.Proof != want || got.Revoked {
+	want := auth.ProofFor(token, "test-server-id", d.ID, "192.168.1.20:8080", nonce)
+	if got := ask("192.168.1.20:8080"); got != (proofJSON{"test-server-id", want, false}) {
 		t.Errorf("proof %+v, want %s", got, want)
 	}
-	if other := ask("tv.example.invalid"); other.Proof == want {
+	if ask("tv.example.invalid").Proof == want {
 		t.Error("the same proof for another address")
 	}
-	if got := ask("192.168.1.20:8080"); auth.ProofFor(auth.TokenHash("frd_other"), "test-server-id", d.ID, "192.168.1.20:8080", nonce) == got.Proof {
+	if auth.ProofFor("frd_other", "test-server-id", d.ID, "192.168.1.20:8080", nonce) == want {
 		t.Error("another token makes the same proof")
 	}
 
@@ -254,18 +247,16 @@ func TestProof(t *testing.T) {
 	if err := f.auth.Revoke(t.Context(), d.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got := ask("192.168.1.20:8080"); got.Proof != want || !got.Revoked {
+	if got := ask("192.168.1.20:8080"); got != (proofJSON{"test-server-id", want, true}) {
 		t.Errorf("revoked: %+v", got)
 	}
 
 	// Unknown devices count as failures; bad nonces don't get that far.
-	wantProblem(t, f.do("POST", "/api/v1/proof", "", `{"device_id":"nobody","nonce":"`+nonce+`"}`), http.StatusNotFound, "device_unknown")
+	wantProblem(t, f.do("POST", "/api/v1/proof", "", body("nobody", nonce)), http.StatusNotFound, "device_unknown")
 	if !strings.Contains(f.logs.String(), `msg="authentication failed" client=192.168.1.10 route="POST /api/v1/proof"`) {
 		t.Errorf("no failure logged: %s", f.logs.String())
 	}
-	short := base64.RawURLEncoding.EncodeToString(make([]byte, 15))
-	for _, body := range []string{`{"device_id":"` + d.ID + `","nonce":"` + short + `"}`, `{"device_id":"` + d.ID + `","nonce":"` + nonce + `="}`,
-		`{"nonce":"` + nonce + `"}`, `{"device_id":"` + d.ID + `","nonce":"` + strings.Repeat("A", 87) + `"}`} {
-		wantProblem(t, f.do("POST", "/api/v1/proof", "", body), http.StatusBadRequest, "invalid_request")
+	for _, bad := range []string{base64.RawURLEncoding.EncodeToString(make([]byte, 15)), nonce + "=", strings.Repeat("A", 87), ""} {
+		wantProblem(t, f.do("POST", "/api/v1/proof", "", body(d.ID, bad)), http.StatusBadRequest, "invalid_request")
 	}
 }
