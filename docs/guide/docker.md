@@ -2,6 +2,8 @@
 
 Works on 64-bit Intel and ARM. A Raspberry Pi needs a 64-bit system. On a Mac, use the [native version](mac.md) instead.
 
+An AI agent can do all of this for you, with [its own guide](agents.md).
+
 ## Synology (DSM 7.2 or later)
 
 1. **Folders.** In File Station, make `docker/fibre-recorder/config` and a folder for the recordings, e.g. `Fibre Recorder` in the shared folder `video`.
@@ -58,9 +60,16 @@ Then replace `network_mode: host` with:
 
 Apps don't find the recorder by themselves then: enter the address. Don't leave out `0.0.0.0`: it keeps Docker from also accepting IPv6, where every request seems to come from your own network, even one from the internet. With rootless Docker that's the case for IPv4 too, so never forward a port of your router to it. Also set `FIBRE_RECORDER_NAME`, as the host name is only a number now.
 
-## Updating
+## Updates
 
-Change the version in `compose.yaml` (or keep `latest`), then:
+**Automatically:** `update.sh` comes with every release, next to `compose.yaml`. Put it into the same folder and run it once a day as a scheduled task, as root. It installs a new version only when nothing is being recorded and nothing starts within 15 minutes; otherwise it tries again next time. Without a new version, it changes nothing.
+
+- **Synology:** *Control Panel*, *Task Scheduler*, *Create*, *Scheduled Task*, *User-defined script*. User `root`, daily at 4:30, and as the command `sh /volume1/docker/fibre-recorder/update.sh`.
+- **Elsewhere:** a line in root's crontab, e.g. `30 4 * * * sh /opt/fibre-recorder/update.sh`.
+
+This needs a tag in `image:` that moves on: `latest`, or from version 1.0 on, the major version, as in `:1`. A new major version may need steps of its own, so with `:1` it waits for you.
+
+**By hand:** change the version in `compose.yaml` (or keep `latest`), then:
 
 ```bash
 docker compose pull

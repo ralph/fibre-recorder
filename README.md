@@ -17,6 +17,8 @@ It has no user interface of its own, and no channels: you need a playlist from y
 - [Mac](docs/guide/mac.md)
 - [Linux without Docker](docs/guide/linux.md)
 
+Or let an AI agent install it: point it to [Installing with an AI agent](docs/guide/agents.md), which also sets up updates and backups.
+
 Then: [Configuration](docs/guide/configuration.md) · [Backup](docs/guide/backup.md) · [Access from the internet](docs/guide/internet.md) · [Security](docs/guide/security.md) · [Without an app](docs/guide/api.md)
 
 ## Development

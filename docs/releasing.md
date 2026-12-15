@@ -36,7 +36,7 @@ In this order, so that nobody else can start a release once the secrets are ther
 ## Once, before the repository becomes public
 
 - Choose a license and add `LICENSE`. The archives and the image then also need the notices of the Go libraries, and the image is subject to the licenses of Debian's ffmpeg (GPL).
-- Replace `OWNER` in `compose.yaml`, `README.md` and `docs/guide/`, and change the Go module's name to the repository's path (decision 19), also in `Dockerfile` and `.goreleaser.yaml`.
+- Replace `OWNER` in `compose.yaml`, `README.md`, `docs/guide/` and `packaging/docker/`, and change the Go module's name to the repository's path (decision 19), also in `Dockerfile` and `.goreleaser.yaml`.
 - Turn on *Private vulnerability reporting*, which [Security](guide/security.md) mentions.
 - Make the GHCR package public after the first release.
 
