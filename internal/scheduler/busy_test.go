@@ -1,7 +1,6 @@
 package scheduler
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -11,34 +10,32 @@ func TestBusy(t *testing.T) {
 	onBench(t, func(b *bench) {
 		b.finalizer(func(f *fakeFinalizer) { f.takes = time.Minute })
 		b.guide("one 20:15 21:45 Film")
-		b.book("One 20:15 Film") // 20:13 with padding
-		busy := func() string {
+		r := b.book("One 20:15 Film") // 20:13 with padding
+		busy := func(want Status) {
 			b.Helper()
-			got, err := Busy(b.Context(), b.st.DB(), time.Now().UTC())
+			got, err := Busy(b.Context(), b.st.DB(), time.Now())
 			if err != nil {
 				b.Fatal(err)
 			}
-			return strings.Join(got, "; ")
+			if want == "" {
+				if len(got) != 0 {
+					b.Errorf("at %s: %v", time.Now().Format("15:04:05"), got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].ID != r.ID || got[0].Status() != want {
+				b.Errorf("at %s: %v, want %s", time.Now().Format("15:04:05"), got, want)
+			}
 		}
 		b.skipTo("19:57")
-		if got := busy(); got != "" {
-			b.Errorf("at 19:57: %q", got)
-		}
+		busy("")
 		b.goTo("19:58:30")
-		if got := busy(); got != `"Film" (One) starts at 20:13` {
-			b.Errorf("at 19:58:30: %q", got)
-		}
+		busy(StatusScheduled)
 		b.goTo("20:30")
-		if got := busy(); got != `"Film" (One) records until 21:55` {
-			b.Errorf("at 20:30: %q", got)
-		}
+		busy(StatusRecording)
 		b.goTo("21:55:30")
-		if got := busy(); got != `"Film" (One) is being finished` {
-			b.Errorf("at 21:55:30: %q", got)
-		}
+		busy(StatusFinalizing)
 		b.goTo("21:58")
-		if got := busy(); got != "" {
-			b.Errorf("when it's done: %q", got)
-		}
+		busy("")
 	})
 }

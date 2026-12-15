@@ -99,12 +99,19 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	return 0
 }
 
-func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
+// openExisting opens the database read-only, for commands that may run
+// alongside the server.
+func openExisting(ctx context.Context, o app.Options) (config.Config, *store.Store, error) {
 	cfg, err := app.LoadConfig(o)
 	if err != nil {
-		return err
+		return cfg, nil, err
 	}
 	st, err := store.OpenExisting(ctx, cfg.DatabasePath())
+	return cfg, st, err
+}
+
+func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
+	cfg, st, err := openExisting(ctx, o)
 	if err != nil {
 		return err
 	}
@@ -138,27 +145,34 @@ func runPair(ctx context.Context, o app.Options, stdout io.Writer) error {
 	return nil
 }
 
-// runBusy tells update.sh whether to wait (decision 36). Like pair, it reads
-// the database, so it needs neither the port nor a token.
+// runBusy tells update.sh whether to wait (decision 36): it prints what an
+// update now would harm, or "idle". Like pair, it reads the database, so it
+// needs neither the port nor a token.
 func runBusy(ctx context.Context, o app.Options, stdout io.Writer) error {
-	cfg, err := app.LoadConfig(o)
-	if err != nil {
-		return err
-	}
-	st, err := store.OpenExisting(ctx, cfg.DatabasePath())
+	_, st, err := openExisting(ctx, o)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	busy, err := scheduler.Busy(ctx, st.DB(), time.Now())
+	now := time.Now()
+	busy, err := scheduler.Busy(ctx, st.DB(), now)
 	if err != nil {
 		return err
 	}
 	if len(busy) == 0 {
-		busy = []string{"idle"}
+		fmt.Fprintln(stdout, "idle")
 	}
-	for _, line := range busy {
-		fmt.Fprintln(stdout, line)
+	for _, r := range busy {
+		what := "is being finished"
+		switch {
+		case r.Status() == scheduler.StatusRecording:
+			what = "records until " + r.EffectiveEnd.Local().Format("15:04")
+		case r.EffectiveStart.After(now):
+			what = "starts at " + r.EffectiveStart.Local().Format("15:04")
+		case r.Status() == scheduler.StatusScheduled:
+			what = "waits for room to record"
+		}
+		fmt.Fprintf(stdout, "%q (%s) %s\n", r.Title, r.ChannelName, what)
 	}
 	return nil
 }

@@ -6,11 +6,13 @@
 # Guide: https://github.com/OWNER/fibre-recorder/blob/main/docs/guide/docker.md#updates
 set -eu
 PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH # scheduled tasks have hardly one
-cd "${1:-$(dirname "$0")}"
+unset CDPATH
+cd -P "${1:-$(dirname "$0")}"
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') update: $*"; }
+# From here to the first docker call, keep it the same as in backup.sh.
 if docker compose version >/dev/null 2>&1; then
 	compose() { docker compose "$@"; }
-elif docker-compose version 2>/dev/null | grep -q ' v\?[2-9]\.'; then
+elif docker-compose version 2>/dev/null | grep -Eq ' v?[2-9]\.'; then
 	compose() { docker-compose "$@"; }
 else
 	log "needs Docker Compose, version 2 or later"
@@ -23,43 +25,41 @@ if [ -z "$container" ]; then
 	log "there's no Fibre Recorder in $(pwd): start it once with \"docker compose up -d\""
 	exit 1
 fi
-if [ "$(docker inspect --format '{{.State.Running}}' "$container")" != true ]; then
+read -r running old image <<EOF2
+$(docker inspect --format '{{.State.Running}} {{.Image}} {{.Config.Image}}' "$container")
+EOF2
+if [ "$running" != true ]; then
 	log "it's stopped, so it stays as it is"
 	exit 0
 fi
 
+# A name of its own keeps the running image, so it can come back.
+previous=fibre-recorder:previous
+docker tag "$old" "$previous" 2>/dev/null || previous= # it has no name any more
 compose pull --quiet "$service"
-old=$(docker inspect --format '{{.Image}}' "$container")
-new=$(docker image inspect --format '{{.Id}}' "$(compose config --images | head -n 1)")
-if [ "$old" = "$new" ]; then
+if [ "$old" = "$(docker image inspect --format '{{.Id}}' "$image")" ]; then
+	[ -z "$previous" ] || docker image rm "$previous" >/dev/null
 	log "up to date"
 	exit 0
 fi
-if ! busy=$(compose exec -T "$service" fibre-recorder busy); then
+if ! busy=$(docker exec "$container" fibre-recorder busy); then
 	log "can't tell whether it's busy, so it stays as it is"
 	exit 1
 fi
 if [ "$busy" != idle ]; then
-	log "busy, next time: $(echo "$busy" | paste -sd ';' -)"
+	log "busy, next time: $(echo "$busy" | tr '\n' ' ')"
 	exit 0
 fi
 
-compose up --detach "$service"
-container=$(compose ps --all --quiet "$service")
-i=0
-while :; do
-	health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container")
-	case $health in
-	healthy) break ;;
-	running) [ "$i" -lt 5 ] || break ;; # without a health check
-	esac
-	if [ "$i" -ge 180 ]; then
-		log "the new version isn't healthy ($health). Its log:"
-		compose logs --tail 50 "$service"
-		exit 1
+if ! compose up --detach --wait --wait-timeout 180 "$service"; then
+	log "the new version doesn't start properly. Its log:"
+	compose logs --tail 50 "$service"
+	if [ -n "$previous" ]; then
+		log "so the old one comes back. If it doesn't start either, it may need the database from before: see Restoring in docs/guide/backup.md"
+		docker tag "$previous" "$image"
+		compose up --detach "$service"
 	fi
-	i=$((i + 1))
-	sleep 1
-done
-docker image rm "$old" >/dev/null 2>&1 || true # still tagged, or in use elsewhere
-log "updated: $(compose exec -T "$service" fibre-recorder version)"
+	exit 1
+fi
+[ -z "$previous" ] || docker image rm "$previous" >/dev/null 2>&1 || true # and the old image, unless it has other names
+log "updated: $(compose exec -T "$service" fibre-recorder version || echo "$image")"

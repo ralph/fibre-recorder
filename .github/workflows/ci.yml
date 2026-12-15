@@ -82,4 +82,5 @@ jobs:
       - name: What the release makes of it
         run: |
           packaging/homebrew/formula.sh "$GITHUB_REPOSITORY" "$(jq -r .version dist/metadata.json)" dist/checksums.txt | ruby -c
-          packaging/docker/compose.sh "$GITHUB_REPOSITORY" v1.2.3 | docker compose -f - config --quiet
+          packaging/docker/release.sh "$GITHUB_REPOSITORY" v1.2.3 compose.yaml | docker compose -f - config --quiet
+          for f in update.sh backup.sh; do packaging/docker/release.sh "$GITHUB_REPOSITORY" v1.2.3 "$f" | sh -n; done
