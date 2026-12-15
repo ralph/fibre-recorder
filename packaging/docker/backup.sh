@@ -9,7 +9,7 @@ set -eu
 PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH # scheduled tasks have hardly one
 unset CDPATH
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') backup: $*"; }
-[ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: backup.sh DESTINATION [KEEP]" >&2; exit 2; }
+case $# in 1 | 2) ;; *) echo "usage: backup.sh DESTINATION [KEEP]" >&2; exit 2 ;; esac
 keep=${2:-14}
 case $keep in '' | *[!0-9]* | 0) echo "KEEP is a number, at least 1" >&2; exit 2 ;; esac
 umask 077 # the archive has the admin token and the playlists' addresses
