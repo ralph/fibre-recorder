@@ -1,0 +1,101 @@
+/* Fibre Recorder website: the Fibre Tuner site's tokens and type (docs/plans/2026-12-16-website.md, decision 4).
+   Tokens live in @theme, so Tailwind utilities (bg-night, text-muted, font-display, …) use them. */
+@import 'tailwindcss';
+
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url('/assets/fonts/bricolage-grotesque-latin.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/assets/fonts/inter-latin.woff2') format('woff2');
+}
+
+@theme {
+  --font-sans: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Bricolage Grotesque', Inter, system-ui, sans-serif;
+
+  --color-bg: light-dark(#f6f3ff, #140d26);
+  --color-card: light-dark(#ffffff, #20173a);
+  --color-ink: light-dark(#1e1838, #ede8ff);
+  --color-muted: light-dark(#554d74, #b8aedb);
+  --color-line: light-dark(#e4ddfb, #33295a);
+  --color-frame: light-dark(#2a2150, #e9e3ff);
+  --color-link: light-dark(#4a2fc0, #c7b8ff);
+  --color-link-hover: light-dark(#2e1a8a, #e2d9ff);
+  --color-focus: light-dark(#1450b8, #3fa9ff);
+
+  --color-night: #1b1130;
+  --color-night-line: #33295a;
+  --color-night-chip: #4b3b78;
+  --color-on-night: #e6deff;
+  --color-on-night-muted: #b8aedb;
+  --color-screen: #211a3d;
+  --color-knob: #7a68b8;
+  --color-cable: #ffc23a;
+  --color-plug: #3d7bf0;
+
+  --color-r1: #ff4d5e;
+  --color-r2: #ff9a3d;
+  --color-r3: #ffd84a;
+  --color-r4: #4fd18b;
+  --color-r5: #3fa9ff;
+  --color-r6: #9b7bff;
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  html[lang='de'] body {
+    hyphens: auto;
+  }
+  html[lang='de'] h1 {
+    hyphens: manual;
+  }
+  body {
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font: 17px/1.6 var(--font-sans);
+    overflow-x: clip;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    line-height: 1.05;
+    text-wrap: balance;
+  }
+  /* Underlined, so links don't rely on colour alone (WCAG 1.4.1); buttons and cards say no-underline. */
+  a {
+    color: var(--color-link);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  a:hover {
+    color: var(--color-link-hover);
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-focus);
+    outline-offset: 3px;
+    border-radius: 4px;
+  }
+  /* On the night bars the light theme's dark blue would vanish. */
+  .bg-night :focus-visible {
+    outline-color: var(--color-r5);
+  }
+}
+
+@utility rainbow {
+  background: linear-gradient(90deg, var(--color-r1) 0 16.66%, var(--color-r2) 0 33.33%, var(--color-r3) 0 50%,
+      var(--color-r4) 0 66.66%, var(--color-r5) 0 83.33%, var(--color-r6) 0);
+}

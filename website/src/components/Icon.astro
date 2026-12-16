@@ -1,0 +1,10 @@
+---
+// Line icons of the landing page's features.
+import type { Feature } from '../data/home';
+interface Props { name: Feature; class?: string }
+const { name, class: className } = Astro.props;
+---
+{name === 'guide' && <svg class={className} viewBox="0 0 32 32" fill="none" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><rect x="5" y="7" width="22" height="19" rx="4" /><path d="M5 13h22 M11 18h4 M11 22h10" /></svg>}
+{name === 'file' && <svg class={className} viewBox="0 0 32 32" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h10l6 6v18H9z M19 4v6h6" /><path d="M14 16l6 3.5-6 3.5z" /></svg>}
+{name === 'home' && <svg class={className} viewBox="0 0 32 32" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 15L16 6l11 9 M8 13v14h16V13" /><circle cx="16" cy="20" r="3" /></svg>}
+{name === 'people' && <svg class={className} viewBox="0 0 32 32" fill="none" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="4" /><circle cx="22" cy="12" r="3" /><path d="M4 26c0-4 3-7 7-7s7 3 7 7 M19 19.5c1-.3 2-.5 3-.5 3 0 6 2.5 6 6.5" /></svg>}

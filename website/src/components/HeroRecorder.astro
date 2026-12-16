@@ -1,0 +1,42 @@
+---
+// The hero picture: a small home server with a recording light, and the yellow cable to a TV. The light blinks three
+// times (under five seconds, WCAG 2.2.2), not with reduced motion; drawn in its end state, it needs no script.
+interface Props { label: string }
+const { label } = Astro.props;
+---
+<svg class="block h-auto w-full" viewBox="0 0 560 360" role="img" aria-label={label}>
+  <path class="cable" d="M182 250 C 260 330, 330 150, 392 214" fill="none" stroke-width="10" stroke-linecap="round" />
+  <g>
+    <rect x="48" y="96" width="150" height="200" rx="26" fill="#E9E3FF" />
+    <rect x="70" y="126" width="106" height="30" rx="9" class="fill-screen" />
+    <rect x="70" y="168" width="106" height="30" rx="9" class="fill-screen" />
+    <rect x="70" y="210" width="106" height="30" rx="9" class="fill-screen" />
+    <circle class="rec fill-r1" cx="86" cy="268" r="9" />
+    <text x="102" y="274" font-family="Inter, system-ui, sans-serif" font-size="17" font-weight="700" fill="#1B1130">REC</text>
+    <path d="M76 296h24l-3 12h-18z M146 296h24l-3 12h-18z" fill="#E9E3FF" />
+  </g>
+  <g>
+    <rect x="352" y="130" width="176" height="130" rx="30" fill="#fff" />
+    <rect x="368" y="146" width="120" height="98" rx="20" class="fill-screen" />
+    <path d="M415 177 L447 195 L415 213 Z" fill="#fff" />
+    <circle class="fill-knob" cx="508" cy="172" r="8" /><circle class="fill-knob" cx="508" cy="200" r="6" />
+    <path d="M378 260h22l-3 12h-16z M480 260h22l-3 12h-16z" fill="#fff" />
+    <path d="M440 130 L414 100 M440 130 L470 96" stroke="#fff" stroke-width="7" stroke-linecap="round" />
+  </g>
+</svg>
+
+<style>
+  .cable {
+    stroke: var(--color-cable);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .rec {
+      animation: rec 1.6s steps(1, end) 3;
+    }
+  }
+  @keyframes rec {
+    50% {
+      opacity: 0.25;
+    }
+  }
+</style>

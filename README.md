@@ -11,6 +11,8 @@ It has no user interface of its own, and no channels: you need a playlist from y
 
 **Status:** not released yet. The recorder works; the part in Fibre Tuner is being built.
 
+Website: [recorder.saltybytes.de](https://recorder.saltybytes.de), from [`website/`](website/README.md).
+
 ## Install
 
 - [Docker](docs/guide/docker.md): Synology and other NAS, Linux, Raspberry Pi

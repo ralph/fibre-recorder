@@ -1,0 +1,84 @@
+---
+// Every page: head tags with both language versions, the skip link and the stylesheet (as on the Fibre Tuner site).
+import '../styles/global.css';
+import { labels, routes, type Lang, type Ref } from '../data/site';
+
+interface Props {
+  lang: Lang;
+  ref: Ref;
+  title: string;
+  description: string;
+  /** `/`: the English page, which picks the visitor's language first. */
+  root?: boolean;
+}
+const { lang, ref, title, description, root = false } = Astro.props;
+const twins = routes[ref];
+// Absolute URLs on the domain in astro.config.mjs.
+const url = (path: string) => new URL(path, Astro.site).href;
+const canonical = url(twins[lang]);
+const fullTitle = ref === 'home' ? title : `${title} · Fibre Recorder`;
+---
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    {root && (
+      <script is:inline>
+        // / picks a language: a choice made with the switch wins, then the first of the browser's languages that
+        // the site has; English otherwise. Without JavaScript this page is the English one.
+        (function () {
+          var lang = null;
+          try { lang = localStorage.getItem('lang'); } catch (e) {}
+          if (lang !== 'de' && lang !== 'en') {
+            lang = 'en';
+            var list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ''];
+            for (var i = 0; i < list.length; i++) {
+              var tag = String(list[i]).toLowerCase();
+              if (/^de(-|$)/.test(tag)) { lang = 'de'; break; }
+              if (/^en(-|$)/.test(tag)) { break; }
+            }
+          }
+          location.replace('/' + lang + '/' + location.search + location.hash);
+        })();
+      </script>
+    )}
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="alternate" hreflang="en" href={url(twins.en)} />
+    <link rel="alternate" hreflang="de" href={url(twins.de)} />
+    <link rel="alternate" hreflang="x-default" href={url(twins.en)} />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Fibre Recorder" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:locale" content={lang === 'de' ? 'de_DE' : 'en_GB'} />
+    <meta name="theme-color" content="#1B1130" />
+    <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  </head>
+  <body>
+    <a
+      class="fixed left-4 -top-24 z-50 rounded-xl bg-white px-4 py-2.5 font-semibold text-night focus:top-4"
+      href="#main">{labels[lang].skip}</a
+    >
+    <slot />
+    <script>
+      // The EN | DE switch and the footer's language link remember the choice, so / opens that language next time.
+      // Nothing else is stored; no cookies.
+      document.addEventListener('click', (event) => {
+        const link = (event.target as Element | null)?.closest?.('a[data-lang]');
+        if (!link) return;
+        try {
+          localStorage.setItem('lang', link.getAttribute('data-lang') ?? '');
+        } catch {
+          /* storage blocked: fine */
+        }
+      });
+    </script>
+  </body>
+</html>

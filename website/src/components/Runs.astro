@@ -1,0 +1,14 @@
+---
+// A paragraph's parts (data/docs.ts): text, `code`, or a link to a guide on GitHub, which German hyphenation
+// mustn't break (setting names like recording.separate).
+import type { Run } from '../data/docs';
+import { guideURL } from '../data/site';
+
+interface Props { runs: Run[] }
+const { runs } = Astro.props;
+---
+{runs.map((run) =>
+  typeof run === 'string' ? run
+  : 'code' in run ? <code class="rounded-md border border-line bg-card px-1.5 py-0.5 font-mono text-[0.9em]">{run.code}</code>
+  : <a class="[hyphens:manual]" href={guideURL(run.guide)}>{run.text}</a>
+)}

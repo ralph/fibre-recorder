@@ -1,0 +1,12 @@
+---
+// Apple's official "Download on the App Store" badge for the language, unaltered and served from this site
+// (it loads nothing from other servers), linked to the app's App Store page. Apple asks for at least 40 px
+// height and clear space of a quarter of the height around it; the gap around the badge covers that.
+import { appStoreURL, labels, type Lang } from '../data/site';
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const t = labels[lang];
+---
+<a href={appStoreURL} class="inline-block rounded-[10px]">
+  <img src={`/assets/app-store-badge-${lang}.svg`} alt={t.appStore} width="156" height="52" class="block h-[52px] w-auto" />
+</a>
