@@ -78,6 +78,12 @@ docker compose up -d
 
 A running recording is interrupted for a few seconds and then goes on. See also [Backup](backup.md).
 
+**Which version runs:** `update.sh` says it, or:
+
+```bash
+docker compose exec fibre-recorder fibre-recorder version
+```
+
 ## If something is wrong
 
 - **The container starts again and again.** Look at the log. Usually the two folders belong to another user than `user:` says. The log then has `permission denied` and the numbers. On a Synology, also check `group_add:`.
