@@ -2,7 +2,11 @@
 // the recorder) and egress (where the recorder may connect) share.
 package netaddr
 
-import "net/netip"
+import (
+	"net"
+	"net/netip"
+	"slices"
+)
 
 // cgnat is 100.64.0.0/10 (RFC 6598): carrier-grade NAT, also Tailscale.
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
@@ -20,4 +24,44 @@ func IsPrivate(ip netip.Addr) bool {
 // discovery doesn't announce the recorder there.
 func IsPublic(ip netip.Addr) bool {
 	return ip.IsGlobalUnicast() && !IsPrivate(ip)
+}
+
+// OnLink reports whether ip is in one of the host's own IPv6 /64 networks
+// (local, from LocalNetworks). Such an address is a neighbour although it is
+// public: with IPv6, each device at home has a global address in the home
+// network's /64. IPv4 never counts: a home network has no public IPv4
+// addresses, but a rented server may share its subnet with strangers.
+func OnLink(ip netip.Addr, local []netip.Prefix) bool {
+	ip = ip.Unmap()
+	return ip.Is6() && slices.ContainsFunc(local, func(p netip.Prefix) bool {
+		return p.Addr().Is6() && p.Bits() == 64 && p.Contains(ip)
+	})
+}
+
+// LocalNetworks lists the networks of the host's interfaces.
+func LocalNetworks() ([]netip.Prefix, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Prefix
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(n.IP)
+		if !ok {
+			continue
+		}
+		ones, _ := n.Mask.Size()
+		ip = ip.Unmap()
+		if ip.Is4() && ones > 32 {
+			ones -= 96
+		}
+		if p, err := ip.Prefix(ones); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }

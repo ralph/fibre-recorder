@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -94,6 +95,9 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 		Config:     func() *config.Config { return &f.cfg },
 		ServerID:   "test-server-id",
 		Log:        log,
+		LocalNetworks: func() []netip.Prefix {
+			return []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("2001:db8:1:2::/64")}
+		},
 	})
 	return f
 }
