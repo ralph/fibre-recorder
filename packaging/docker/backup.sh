@@ -4,7 +4,7 @@
 # the newest KEEP (14) there. Keep it next to compose.yaml and run it once a
 # day as a scheduled task, as root. The recordings aren't in it.
 # Usage: backup.sh DESTINATION [KEEP]
-# Guide: https://github.com/OWNER/fibre-recorder/blob/main/docs/guide/backup.md
+# Guide: https://github.com/ralph/fibre-recorder/blob/main/docs/guide/backup.md
 set -eu
 PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH # scheduled tasks have hardly one
 unset CDPATH

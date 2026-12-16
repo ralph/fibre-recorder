@@ -22,7 +22,7 @@ If DSM's firewall is on, allow the port (8080, TCP) and Bonjour (5353, UDP) for 
 ```bash
 mkdir -p fibre-recorder/config fibre-recorder/recordings
 cd fibre-recorder
-curl -fLO https://github.com/OWNER/fibre-recorder/releases/latest/download/compose.yaml
+curl -fLO https://github.com/ralph/fibre-recorder/releases/latest/download/compose.yaml
 id   # if it isn't uid=1000 gid=1000, change "user:" in compose.yaml
 docker compose up -d
 docker compose logs
