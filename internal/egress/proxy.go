@@ -56,7 +56,7 @@ func (c *Client) Proxy() (*Proxy, error) {
 	p := &Proxy{c: c, ln: ln, ctx: ctx, stop: stop, grants: map[string]context.Context{}}
 	p.relay = &httputil.ReverseProxy{
 		// The incoming request is in absolute form already: it goes where
-		// it says. ServeHTTP has put the grant's context on it.
+		// it says. ServeHTTP has tied its context to the grant.
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			// Without it the transport would ask for gzip and unpack it;
 			// ffmpeg gets the bytes as the source sends them.
@@ -125,7 +125,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// HTTPS comes as CONNECT; anything else isn't for the sources.
 		w.WriteHeader(http.StatusBadRequest)
 	default:
-		p.relay.ServeHTTP(w, r.WithContext(ctx))
+		// Ends when ffmpeg goes away or the grant does.
+		rctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(ctx, cancel)()
+		p.relay.ServeHTTP(w, r.WithContext(rctx))
 	}
 }
 

@@ -55,7 +55,7 @@ func TestProxyWithFFmpeg(t *testing.T) {
 	}
 	defer p.Close()
 
-	read := func(src string) error {
+	read := func(src string) (string, error) {
 		proxyURL, revoke := p.Grant()
 		defer revoke()
 		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin",
@@ -66,17 +66,15 @@ func TestProxyWithFFmpeg(t *testing.T) {
 		args = append(args, "-i", src, "-map", "0", "-c", "copy", "-f", "null", "-")
 		cmd := exec.CommandContext(t.Context(), "ffmpeg", args...)
 		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Logf("%s: %s", src, out)
-		}
-		return err
+		return string(out), err
 	}
 	for _, src := range []string{"http://tv.example/a.ts", "https://tv.example/a.ts", "http://tv.example/a.m3u8"} {
-		if err := read(src); err != nil {
-			t.Errorf("%s through the proxy: %v", src, err)
+		if out, err := read(src); err != nil {
+			t.Errorf("%s through the proxy: %v\n%s", src, err, out)
 		}
 	}
-	if err := read("http://127.0.0.1:9/a.ts"); err == nil {
-		t.Error("ffmpeg read from loopback through the proxy")
+	// The proxy refuses it with a 502.
+	if out, err := read("http://127.0.0.1:9/a.ts"); err == nil || !strings.Contains(out, "5XX") {
+		t.Errorf("loopback through the proxy: %v\n%s", err, out)
 	}
 }
