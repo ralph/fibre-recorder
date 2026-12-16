@@ -116,25 +116,33 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusProxyAuthRequired)
 		return
 	}
+	// Ends when ffmpeg goes away or the grant does.
+	rctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(ctx, cancel)()
 	switch {
+	case r.ContentLength != 0 || len(r.TransferEncoding) > 0:
+		// Nothing for the sources has a body; don't wait for one.
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusBadRequest)
 	case r.Method == http.MethodConnect:
-		p.tunnel(ctx, w, r.Host)
+		if r.URL.Host == "" || r.URL.Path != "" { // only host:port, not a path and a Host header
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		p.tunnel(rctx, w, r.URL.Host)
 	case r.Method != http.MethodGet && r.Method != http.MethodHead:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	case !r.URL.IsAbs() || r.URL.Scheme != "http" || r.Header.Get("Upgrade") != "":
 		// HTTPS comes as CONNECT; anything else isn't for the sources.
 		w.WriteHeader(http.StatusBadRequest)
 	default:
-		// Ends when ffmpeg goes away or the grant does.
-		rctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		defer context.AfterFunc(ctx, cancel)()
 		p.relay.ServeHTTP(w, r.WithContext(rctx))
 	}
 }
 
 // tunnel connects to host under the policy and pipes bytes both ways
-// until either side is done or the grant ends.
+// until either side is done, ffmpeg goes away or the grant ends.
 func (p *Proxy) tunnel(ctx context.Context, w http.ResponseWriter, host string) {
 	up, err := p.c.dial(ctx, "tcp", host, p.c.opts.AllowPrivate())
 	if err != nil {
@@ -148,29 +156,23 @@ func (p *Proxy) tunnel(ctx context.Context, w http.ResponseWriter, host string) 
 	}
 	defer down.Close()
 	// Revoking the grant closes both ends; also if it happened meanwhile.
+	// The hijacked connection no longer ends ctx by itself.
 	defer context.AfterFunc(ctx, func() { up.Close(); down.Close() })()
 	if _, err := io.WriteString(down, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		return
 	}
-	done := make(chan struct{})
+	// The first side to finish ends both: a source doesn't wait for a half-
+	// closed connection, and neither does ffmpeg.
+	done := make(chan struct{}, 2)
 	go func() {
 		// What ffmpeg sent after the CONNECT (its TLS hello) may be
 		// buffered already: rw.Reader hands it over first.
 		io.Copy(up, rw.Reader)
-		closeWrite(up)
-		close(done)
+		done <- struct{}{}
 	}()
-	io.Copy(down, up)
-	closeWrite(down)
+	go func() {
+		io.Copy(down, up)
+		done <- struct{}{}
+	}()
 	<-done
-}
-
-// closeWrite half-closes a TCP connection, so the other side sees the end
-// of what this side sends but can still finish its own.
-func closeWrite(c net.Conn) {
-	if tc, ok := c.(interface{ CloseWrite() error }); ok {
-		tc.CloseWrite()
-	} else {
-		c.Close()
-	}
 }

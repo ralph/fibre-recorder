@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -176,6 +177,8 @@ func TestProxyRefusesOtherRequests(t *testing.T) {
 		"POST http://tv.example/ HTTP/1.1\r\nHost: tv.example\r\nContent-Length: 0":                    http.StatusMethodNotAllowed,
 		"GET /x HTTP/1.1\r\nHost: tv.example":                                                          http.StatusBadRequest, // origin form: not for a proxy
 		"GET http://tv.example/ HTTP/1.1\r\nHost: tv.example\r\nConnection: Upgrade\r\nUpgrade: other": http.StatusBadRequest,
+		"GET http://tv.example/ HTTP/1.1\r\nHost: tv.example\r\nContent-Length: 5":                     http.StatusBadRequest, // a body
+		"CONNECT /x HTTP/1.1\r\nHost: tv.example:443":                                                  http.StatusBadRequest, // not host:port
 	} {
 		if resp, _ := raw(t, p, proxyURL, head, ""); resp.StatusCode != want {
 			t.Errorf("%q: %d, want %d", head, resp.StatusCode, want)
@@ -207,9 +210,7 @@ func TestProxyTunnels(t *testing.T) {
 
 	// Revoking ends the open tunnel.
 	revoke()
-	if _, err := br.ReadByte(); err == nil {
-		t.Error("the tunnel is still open after revoke")
-	}
+	wantClosed(t, br, "after revoke")
 }
 
 func TestProxyTunnelKeepsThePolicy(t *testing.T) {
@@ -231,11 +232,20 @@ func TestProxyClose(t *testing.T) {
 	}
 
 	p.Close()
-	if _, err := br.ReadByte(); err == nil {
-		t.Error("the tunnel is still open after Close")
-	}
+	wantClosed(t, br, "after Close")
 	revoke() // after Close: harmless
 	if _, err := net.Dial("tcp", p.ln.Addr().String()); err == nil {
 		t.Error("the proxy still listens after Close")
+	}
+}
+
+// wantClosed fails unless the proxy closes the connection: a read that
+// only times out means it's still open.
+func wantClosed(t *testing.T, br *bufio.Reader, when string) {
+	t.Helper()
+	_, err := br.ReadByte()
+	var ne net.Error
+	if err == nil || errors.As(err, &ne) && ne.Timeout() {
+		t.Errorf("the tunnel is still open %s: %v", when, err)
 	}
 }
