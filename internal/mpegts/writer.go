@@ -26,8 +26,8 @@ func (w *AudioWriter) Segment() []byte {
 		0xf0, 0, // no programme descriptors
 		streamTypeADTS, 0xe0 | audioPID>>8, audioPID & 0xff, 0xf0, 0,
 	})
-	out := w.packets(nil, patPID, 0, append([]byte{0}, pat...), -1)
-	return w.packets(out, pmtPID, 1, append([]byte{0}, pmt...), -1)
+	out := w.packets(nil, patPID, 0, pat, -1)
+	return w.packets(out, pmtPID, 1, pmt, -1)
 }
 
 // Frame appends an ADTS frame to out, presented at pts (90 kHz, 33 bits).
@@ -42,14 +42,15 @@ func (w *AudioWriter) Frame(out, frame []byte, pts int64) []byte {
 	return w.packets(out, audioPID, 2, pes, pts)
 }
 
-// psi is a PSI section with its checksum: table id, then the extension
-// (the transport stream id or programme number), then data.
+// psi is a PSI section with its checksum, after a pointer field: table id,
+// then the extension (the transport stream id or programme number), then
+// data.
 func psi(table byte, extension int, data []byte) []byte {
 	length := 5 + len(data) + 4
 	s := append([]byte{table, 0xb0 | byte(length>>8), byte(length),
 		byte(extension >> 8), byte(extension), 0xc1, 0, 0}, data...)
 	crc := crc32(s)
-	return append(s, byte(crc>>24), byte(crc>>16), byte(crc>>8), byte(crc))
+	return append([]byte{0}, append(s, byte(crc>>24), byte(crc>>16), byte(crc>>8), byte(crc))...)
 }
 
 // packets cuts payload into packets of pid and appends them to out. The

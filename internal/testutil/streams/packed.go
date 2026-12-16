@@ -59,27 +59,45 @@ func PackedAAC(at time.Duration, tag byte) []byte { return append(ID3(at), ADTS(
 // stamped with its first timestamp.
 func Pack(t testing.TB, ts []byte) []byte {
 	t.Helper()
-	var es []byte
-	first := int64(-1)
-	for ; len(ts) >= mpegts.PacketSize; ts = ts[mpegts.PacketSize:] {
-		p := mpegts.Packet(ts[:mpegts.PacketSize])
-		payload := p.Payload()
-		if p.PID() < 0x20 || p.PID() == 0x1fff || len(payload) == 0 {
-			continue // tables and filling
+	pts, es := PES(t, ts)
+	if len(pts) == 0 || len(es) == 0 {
+		t.Fatal("no audio to pack")
+	}
+	return append(append(id3Stamp(pts[0]), OtherID3()...), es...)
+}
+
+// PES reads the first elementary stream of MPEG-TS: the PTS of each of its
+// PES packets, and their content. It fails t when a continuity counter
+// jumps, on any PID.
+func PES(t testing.TB, ts []byte) (pts []int64, es []byte) {
+	t.Helper()
+	next := map[int]byte{}
+	pid := -1
+	for ; len(ts) > 0; ts = ts[mpegts.PacketSize:] {
+		if len(ts) < mpegts.PacketSize {
+			t.Fatalf("%d bytes left over", len(ts))
 		}
-		if p.UnitStart() {
-			if len(payload) < 9 || payload[0] != 0 || payload[1] != 0 || payload[2] != 1 || payload[3]&0xe0 != 0xc0 {
-				continue // a table
-			}
-			if first < 0 && payload[7]&0x80 != 0 {
-				first = int64(payload[9]>>1&7)<<30 | int64(payload[10])<<22 | int64(payload[11]>>1)<<15 | int64(payload[12])<<7 | int64(payload[13]>>1)
+		p := mpegts.Packet(ts[:mpegts.PacketSize])
+		cc := p[3] & 0x0f
+		if want, ok := next[p.PID()]; ok && cc != want && p.PID() != 0x1fff {
+			t.Errorf("PID %d: counter %d, want %d", p.PID(), cc, want)
+		}
+		next[p.PID()] = (cc + 1) & 0x0f
+		payload := p.Payload()
+		start := p.UnitStart() && len(payload) >= 14 && payload[0] == 0 && payload[1] == 0 && payload[2] == 1
+		if pid < 0 && start {
+			pid = p.PID()
+		}
+		if p.PID() != pid {
+			continue
+		}
+		if start {
+			if payload[7]&0x80 != 0 {
+				pts = append(pts, int64(payload[9]>>1&7)<<30|int64(payload[10])<<22|int64(payload[11]>>1)<<15|int64(payload[12])<<7|int64(payload[13]>>1))
 			}
 			payload = payload[9+int(payload[8]):]
 		}
 		es = append(es, payload...)
 	}
-	if first < 0 || len(es) == 0 {
-		t.Fatal("no audio to pack")
-	}
-	return append(append(id3Stamp(first), OtherID3()...), es...)
+	return pts, es
 }

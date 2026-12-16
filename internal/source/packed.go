@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 
 	"fibre-recorder/internal/hls"
 	"fibre-recorder/internal/mpegts"
@@ -43,8 +44,10 @@ func (k *packer) pack(b []byte, s hls.Segment) ([]byte, error) {
 		}
 		pts = k.end
 	}
-	out := k.w.Segment()
+	// About a tenth more than the frames: packet headers and PES headers.
+	out := slices.Grow(k.w.Segment(), len(rest)*11/10+mpegts.PacketSize)
 	rate, samples := 0, int64(0)
+	at := func() int64 { return pts + samples*90_000/int64(rate) } // of the next frame
 	for len(rest) > 0 {
 		if _, _, after := id3(rest); len(after) < len(rest) {
 			rest = after // a tag between frames
@@ -57,14 +60,14 @@ func (k *packer) pack(b []byte, s hls.Segment) ([]byte, error) {
 		if rate == 0 {
 			rate = sampleRate(rest)
 		}
-		out = k.w.Frame(out, rest[:n], pts+samples*90_000/int64(rate))
+		out = k.w.Frame(out, rest[:n], at())
 		samples += 1024 * int64(rest[6]&3+1)
 		rest = rest[n:]
 	}
 	if rate == 0 {
 		return nil, errors.New("a packed audio segment has no AAC")
 	}
-	k.ended, k.endSeq, k.end = true, s.Sequence, pts+samples*90_000/int64(rate)
+	k.ended, k.endSeq, k.end = true, s.Sequence, at()
 	return out, nil
 }
 
@@ -82,9 +85,9 @@ func id3(b []byte) (pts int64, found bool, rest []byte) {
 			size += 10
 		}
 		if flags&0x40 != 0 && len(body) >= 4 { // an extended header
-			skip, ok := syncsafe(body[:4])
+			skip, ok := size32(body[:4], version)
 			if version == 3 {
-				skip, ok = int(body[0])<<24|int(body[1])<<16|int(body[2])<<8|int(body[3])+4, true
+				skip += 4 // v2.3 doesn't count its size
 			}
 			if !ok || skip > len(body) {
 				skip = len(body)
@@ -93,10 +96,7 @@ func id3(b []byte) (pts int64, found bool, rest []byte) {
 		}
 		for len(body) >= 10 && body[0] != 0 {
 			id := string(body[:4])
-			n, ok := syncsafe(body[4:8])
-			if version == 3 {
-				n, ok = int(body[4])<<24|int(body[5])<<16|int(body[6])<<8|int(body[7]), true
-			}
+			n, ok := size32(body[4:8], version)
 			if !ok || n > len(body)-10 {
 				break
 			}
@@ -109,6 +109,14 @@ func id3(b []byte) (pts int64, found bool, rest []byte) {
 		b = b[min(len(b), 10+size):]
 	}
 	return pts, found, b
+}
+
+// size32 reads a size in an ID3 tag: plain in v2.3, syncsafe in v2.4.
+func size32(b []byte, version byte) (int, bool) {
+	if version == 3 {
+		return int(b[0])<<24 | int(b[1])<<16 | int(b[2])<<8 | int(b[3]), true
+	}
+	return syncsafe(b)
 }
 
 // syncsafe reads a 28-bit number with 7 bits to a byte.
