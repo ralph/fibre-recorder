@@ -2,6 +2,7 @@ package egress_test
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,11 +22,10 @@ import (
 func TestProxyWithFFmpeg(t *testing.T) {
 	streams.NeedFFmpeg(t)
 	ts := streams.Media{Length: 2 * time.Second}.TS(t)
-	var seg strings.Builder
-	seg.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:2,\n/a.ts\n#EXT-X-ENDLIST\n")
+	const playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:2,\n/a.ts\n#EXT-X-ENDLIST\n"
 	mux := http.NewServeMux()
 	mux.HandleFunc("/a.ts", func(w http.ResponseWriter, r *http.Request) { w.Write(ts) })
-	mux.HandleFunc("/a.m3u8", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(seg.String())) })
+	mux.HandleFunc("/a.m3u8", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, playlist) })
 	plain := httptest.NewServer(mux)
 	defer plain.Close()
 	tls := httptest.NewTLSServer(mux)

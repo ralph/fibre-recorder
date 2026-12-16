@@ -13,6 +13,21 @@ import (
 	"time"
 )
 
+// proxyWorld is a world whose tv.example is a public address, with a
+// proxy and one grant.
+func proxyWorld(t *testing.T, h http.Handler) (w *world, p *Proxy, proxyURL string, revoke func()) {
+	t.Helper()
+	w = newWorld(t, h)
+	w.name("tv.example", "203.0.113.5")
+	p, err := w.client().Proxy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	proxyURL, revoke = p.Grant()
+	return w, p, proxyURL, revoke
+}
+
 // viaProxy is an HTTP client that goes through the proxy at proxyURL.
 func viaProxy(proxyURL string) *http.Client {
 	u, _ := url.Parse(proxyURL)
@@ -22,16 +37,6 @@ func viaProxy(proxyURL string) *http.Client {
 			return http.ErrUseLastResponse // as the proxy itself: the client follows
 		},
 	}
-}
-
-func startProxy(t *testing.T, w *world) *Proxy {
-	t.Helper()
-	p, err := w.client().Proxy()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { p.Close() })
-	return p
 }
 
 func get(t *testing.T, c *http.Client, url string) (int, string, http.Header) {
@@ -45,16 +50,36 @@ func get(t *testing.T, c *http.Client, url string) (int, string, http.Header) {
 	return resp.StatusCode, string(b), resp.Header
 }
 
+// raw sends head (a request line and headers, no blank line) with the
+// grant's credentials, then extra, and reads the proxy's answer.
+func raw(t *testing.T, p *Proxy, proxyURL, head, extra string) (*http.Response, *bufio.Reader) {
+	t.Helper()
+	conn, err := net.Dial("tcp", p.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	u, _ := url.Parse(proxyURL)
+	pass, _ := u.User.Password()
+	auth, _ := http.NewRequest(http.MethodGet, "http://x/", nil)
+	auth.SetBasicAuth(u.User.Username(), pass)
+	fmt.Fprintf(conn, "%s\r\nProxy-Authorization: %s\r\n\r\n%s", head, auth.Header.Get("Authorization"), extra)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: strings.Fields(head)[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, br
+}
+
 func TestProxyRelaysHTTP(t *testing.T) {
 	var seen http.Header
-	w := newWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+	_, _, proxyURL, _ := proxyWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		seen = r.Header.Clone()
 		rw.Header().Set("X-Source", "yes")
 		fmt.Fprint(rw, "stream ", r.URL.RequestURI())
 	}))
-	w.name("tv.example", "203.0.113.5")
-	p := startProxy(t, w)
-	proxyURL, _ := p.Grant()
 
 	code, body, h := get(t, viaProxy(proxyURL), "http://tv.example/live/1.ts?token=t")
 	if code != 200 || body != "stream /live/1.ts?token=t" || h.Get("X-Source") != "yes" {
@@ -69,10 +94,7 @@ func TestProxyRelaysHTTP(t *testing.T) {
 }
 
 func TestProxyWantsAGrant(t *testing.T) {
-	w := newWorld(t, http.HandlerFunc(hello))
-	w.name("tv.example", "203.0.113.5")
-	p := startProxy(t, w)
-	proxyURL, revoke := p.Grant()
+	w, _, proxyURL, revoke := proxyWorld(t, http.HandlerFunc(hello))
 
 	u, _ := url.Parse(proxyURL)
 	for name, cred := range map[string]*url.Userinfo{
@@ -97,11 +119,9 @@ func TestProxyWantsAGrant(t *testing.T) {
 }
 
 func TestProxyKeepsThePolicy(t *testing.T) {
-	w := newWorld(t, http.HandlerFunc(hello))
+	w, _, proxyURL, _ := proxyWorld(t, http.HandlerFunc(hello))
 	w.name("rebind.example", "203.0.113.5", "127.0.0.1")
 	w.own = []netip.Addr{netip.MustParseAddr("192.168.1.10")}
-	p := startProxy(t, w)
-	proxyURL, _ := p.Grant()
 	c := viaProxy(proxyURL)
 
 	for _, target := range []string{
@@ -134,12 +154,9 @@ func TestProxyKeepsThePolicy(t *testing.T) {
 }
 
 func TestProxyPassesRedirectsOn(t *testing.T) {
-	w := newWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+	w, _, proxyURL, _ := proxyWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		http.Redirect(rw, r, "http://127.0.0.1/secret", http.StatusFound)
 	}))
-	w.name("tv.example", "203.0.113.5")
-	p := startProxy(t, w)
-	proxyURL, _ := p.Grant()
 
 	code, _, h := get(t, viaProxy(proxyURL), "http://tv.example/")
 	if code != http.StatusFound || h.Get("Location") != "http://127.0.0.1/secret" {
@@ -153,48 +170,30 @@ func TestProxyPassesRedirectsOn(t *testing.T) {
 }
 
 func TestProxyRefusesOtherRequests(t *testing.T) {
-	w := newWorld(t, http.HandlerFunc(hello))
-	w.name("tv.example", "203.0.113.5")
-	p := startProxy(t, w)
-	proxyURL, _ := p.Grant()
-	c := viaProxy(proxyURL)
+	_, p, proxyURL, _ := proxyWorld(t, http.HandlerFunc(hello))
 
-	resp, err := c.Post("http://tv.example/", "text/plain", strings.NewReader("x"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Errorf("POST: %d, want 405", resp.StatusCode)
-	}
-
-	// A request in origin form: not for a proxy.
-	auth := authHeader(t, proxyURL)
-	conn := dialProxy(t, p)
-	fmt.Fprintf(conn, "GET /x HTTP/1.1\r\nHost: tv.example\r\nProxy-Authorization: %s\r\n\r\n", auth)
-	if resp, err := http.ReadResponse(bufio.NewReader(conn), nil); err != nil || resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("origin form: %v %v, want 400", resp, err)
+	for head, want := range map[string]int{
+		"POST http://tv.example/ HTTP/1.1\r\nHost: tv.example\r\nContent-Length: 0":                    http.StatusMethodNotAllowed,
+		"GET /x HTTP/1.1\r\nHost: tv.example":                                                          http.StatusBadRequest, // origin form: not for a proxy
+		"GET http://tv.example/ HTTP/1.1\r\nHost: tv.example\r\nConnection: Upgrade\r\nUpgrade: other": http.StatusBadRequest,
+	} {
+		if resp, _ := raw(t, p, proxyURL, head, ""); resp.StatusCode != want {
+			t.Errorf("%q: %d, want %d", head, resp.StatusCode, want)
+		}
 	}
 }
 
 func TestProxyTunnels(t *testing.T) {
-	w := newWorld(t, http.HandlerFunc(hello))
-	w.name("tv.example", "203.0.113.5")
-	p := startProxy(t, w)
-	proxyURL, revoke := p.Grant()
-	auth := authHeader(t, proxyURL)
+	w, p, proxyURL, revoke := proxyWorld(t, http.HandlerFunc(hello))
 
-	conn := dialProxy(t, p)
-	br := bufio.NewReader(conn)
 	// The request through the tunnel comes right after the CONNECT, as a TLS
 	// hello would.
-	fmt.Fprintf(conn, "CONNECT tv.example:443 HTTP/1.1\r\nHost: tv.example:443\r\nProxy-Authorization: %s\r\n\r\n"+
-		"GET /through HTTP/1.1\r\nHost: tv.example\r\nUser-Agent: tunnel\r\n\r\n", auth)
-	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("CONNECT: %v %v", resp, err)
+	resp, br := raw(t, p, proxyURL, "CONNECT tv.example:443 HTTP/1.1\r\nHost: tv.example:443",
+		"GET /through HTTP/1.1\r\nHost: tv.example\r\nUser-Agent: tunnel\r\n\r\n")
+	if resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %d", resp.StatusCode)
 	}
-	resp, err = http.ReadResponse(br, nil)
+	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,58 +207,35 @@ func TestProxyTunnels(t *testing.T) {
 
 	// Revoking ends the open tunnel.
 	revoke()
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := br.ReadByte(); err == nil {
 		t.Error("the tunnel is still open after revoke")
 	}
 }
 
 func TestProxyTunnelKeepsThePolicy(t *testing.T) {
-	w := newWorld(t, http.HandlerFunc(hello))
-	p := startProxy(t, w)
-	proxyURL, _ := p.Grant()
+	w, p, proxyURL, _ := proxyWorld(t, http.HandlerFunc(hello))
 
-	conn := dialProxy(t, p)
-	fmt.Fprintf(conn, "CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22\r\nProxy-Authorization: %s\r\n\r\n", authHeader(t, proxyURL))
-	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
-	if err != nil || resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("CONNECT to loopback: %v %v, want 502", resp, err)
+	if resp, _ := raw(t, p, proxyURL, "CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22", ""); resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("CONNECT to loopback: %d, want 502", resp.StatusCode)
 	}
 	if len(w.dialed) != 0 {
 		t.Errorf("dialed %v", w.dialed)
 	}
 }
 
-func TestProxyCloseEndsGrants(t *testing.T) {
-	w := newWorld(t, http.HandlerFunc(hello))
-	p := startProxy(t, w)
-	_, revoke := p.Grant()
+func TestProxyClose(t *testing.T) {
+	_, p, proxyURL, revoke := proxyWorld(t, http.HandlerFunc(hello))
+	resp, br := raw(t, p, proxyURL, "CONNECT tv.example:443 HTTP/1.1\r\nHost: tv.example:443", "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %d", resp.StatusCode)
+	}
+
 	p.Close()
+	if _, err := br.ReadByte(); err == nil {
+		t.Error("the tunnel is still open after Close")
+	}
 	revoke() // after Close: harmless
 	if _, err := net.Dial("tcp", p.ln.Addr().String()); err == nil {
 		t.Error("the proxy still listens after Close")
 	}
-	if u, _ := p.Grant(); u == "" {
-		t.Error("Grant after Close should still return a URL, one that doesn't work")
-	}
-}
-
-func dialProxy(t *testing.T, p *Proxy) net.Conn {
-	t.Helper()
-	conn, err := net.Dial("tcp", p.ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	return conn
-}
-
-func authHeader(t *testing.T, proxyURL string) string {
-	t.Helper()
-	u, _ := url.Parse(proxyURL)
-	r, _ := http.NewRequest(http.MethodGet, "http://x/", nil)
-	pass, _ := u.User.Password()
-	r.SetBasicAuth(u.User.Username(), pass)
-	return r.Header.Get("Authorization")
 }
