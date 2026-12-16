@@ -15,7 +15,11 @@ docker compose version >/dev/null 2>&1 || { log "needs Docker Compose 2.20 or la
 service=fibre-recorder
 lock=/tmp/fibre-recorder-update.lock # gone after a restart, if a run was cut short
 mkdir "$lock" 2>/dev/null || { log "another update is running"; exit 0; }
-trap 'rmdir "$lock"' EXIT
+# After a stop through Container Manager, it takes the recorder for one
+# stopped on purpose and would keep quiet about a crash: a start through it
+# tells it otherwise (decision 39). It answers with an error then, as it asks
+# for the replaced container, but takes note.
+trap 'rmdir "$lock"; [ -z "${dsm:-}" ] || synowebapi_call start >/dev/null || true' EXIT
 
 # On a Synology, Container Manager sends an email for every stop it didn't make
 # itself: "stopped unexpectedly". So it stops the recorder, through its own API,
@@ -25,9 +29,13 @@ dsm_stop() {
 	[ -x /usr/syno/bin/synowebapi ] || return 0
 	current=$(docker compose ps --quiet "$service")
 	[ -n "$current" ] || return 0
-	name=$(docker inspect --format '{{.Name}}' "$current")
-	timeout 120 /usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method=stop version=1 name="\"${name#/}\"" 2>&1 | grep -q '"success" *: *true' ||
+	dsm=$(docker inspect --format '{{.Name}}' "$current")
+	dsm=${dsm#/}
+	synowebapi_call stop | grep -q '"success" *: *true' ||
 		log "Container Manager didn't stop it; Compose does (an email may follow)"
+}
+synowebapi_call() {
+	timeout 120 /usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method="$1" version=1 name="\"$dsm\"" 2>&1
 }
 
 # healthy waits up to three minutes for the container to be healthy, and
