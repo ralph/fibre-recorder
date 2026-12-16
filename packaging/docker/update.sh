@@ -17,6 +17,19 @@ lock=/tmp/fibre-recorder-update.lock # gone after a restart, if a run was cut sh
 mkdir "$lock" 2>/dev/null || { log "another update is running"; exit 0; }
 trap 'rmdir "$lock"' EXIT
 
+# On a Synology, Container Manager sends an email for every stop it didn't make
+# itself: "stopped unexpectedly". So it stops the recorder, through its own API,
+# before Compose replaces it (decision 39): the service's container as it runs
+# now, as a name may change; one that has exited needs no stop.
+dsm_stop() {
+	[ -x /usr/syno/bin/synowebapi ] || return 0
+	current=$(docker compose ps --quiet "$service")
+	[ -n "$current" ] || return 0
+	name=$(docker inspect --format '{{.Name}}' "$current")
+	timeout 120 /usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method=stop version=1 name="\"${name#/}\"" 2>&1 | grep -q '"success" *: *true' ||
+		log "Container Manager didn't stop it; Compose does (an email may follow)"
+}
+
 # healthy waits up to three minutes for the container to be healthy, and
 # gives up at once when it isn't.
 healthy() {
@@ -74,15 +87,22 @@ if ! snapshot=$(docker exec "$container" fibre-recorder backup); then
 fi
 [ -n "$previous" ] || log "the running version has no image any more, so there's no way back but the snapshot"
 
+dsm_stop
 if docker compose up --detach "$service" && healthy; then
 	[ -z "$previous" ] || docker image rm "$previous" >/dev/null 2>&1 || true # and the old image, unless it has other names
 	log "updated: $(docker compose exec -T "$service" fibre-recorder version || echo "$image")"
 	exit 0
 fi
 log "the new version doesn't start properly. Its log:"
-docker compose logs --tail 50 "$service"
+docker compose logs --tail 50 "$service" || true
+# Stopped, but not replaced: Compose didn't get that far.
+if docker start "$container" >/dev/null 2>&1 && healthy; then
+	log "the old version runs again"
+	exit 1
+fi
 if [ -n "$previous" ]; then
 	docker tag "$previous" "$image"
+	dsm_stop
 	if docker compose up --detach "$service" && healthy; then
 		log "the old version runs again"
 		exit 1

@@ -64,7 +64,7 @@ Apps don't find the recorder by themselves then: enter the address. Don't leave 
 
 **Automatically:** `update.sh` comes with every release, next to `compose.yaml`. Put it into the same folder and run it once a day as a scheduled task, as root. It installs a new version only when nothing is being recorded and nothing starts within 15 minutes; otherwise it tries again next time. Without a new version, it changes nothing.
 
-- **Synology:** *Control Panel*, *Task Scheduler*, *Create*, *Scheduled Task*, *User-defined script*. User `root`, daily at 4:30, and as the command `sh /volume1/docker/fibre-recorder/update.sh`.
+- **Synology:** *Control Panel*, *Task Scheduler*, *Create*, *Scheduled Task*, *User-defined script*. User `root`, daily at 4:30, and as the command `sh /volume1/docker/fibre-recorder/update.sh`. It stops the recorder through Container Manager, so no [email](#synology-the-email-stopped-unexpectedly) comes.
 - **Elsewhere:** a line in root's crontab, e.g. `30 4 * * * sh /opt/fibre-recorder/update.sh`.
 
 This needs a tag in `image:` that moves on: `latest`, or from version 1.0 on, the major version, as in `:1`. A new major version may need steps of its own, so with `:1` it waits for you.
@@ -77,6 +77,16 @@ docker compose up -d
 ```
 
 A running recording is interrupted for a few seconds and then goes on. See also [Backup](backup.md).
+
+### Synology: the email "stopped unexpectedly"
+
+Container Manager sends it for every stop it didn't make itself, also for a clean one when Compose replaces the container. `update.sh` stops the recorder through Container Manager first, so updates send none. By hand, do the same before `docker compose up -d`, as root:
+
+```bash
+/usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method=stop version=1 name='"fibre-recorder"'
+```
+
+Without it, the email is the only harm.
 
 **Which version runs:** `update.sh` says it, or:
 
