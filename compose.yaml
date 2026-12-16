@@ -9,6 +9,7 @@ services:
     init: true
     stop_grace_period: 45s                  # to end running recordings properly
     user: "1000:1000"                       # who owns the two folders; run `id` to see yours (Synology e.g. "1026:100")
+    # group_add: ["101"]                    # that user's other groups from `id`, so it may write where they may (Synology: 101, administrators)
     network_mode: host                      # apps find the recorder by themselves; another way: see the guide
     environment:
       TZ: Europe/Berlin                     # for the dates in folder names
