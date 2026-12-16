@@ -41,7 +41,7 @@ Pull requests from forks get no secrets, and pull anonymously. A stable release 
 In this order, so that nobody else can start a release once the secrets are there. Rules and environments need GitHub Pro while the repository is private.
 
 1. Settings, *Rules*: a ruleset for tags `v*`, so that only you can make, move and delete them.
-2. A repository `homebrew-tap` with the same owner, and with a README: an empty one can't be checked out.
+2. A repository `homebrew-fibre-recorder` with the same owner (the tap `OWNER/fibre-recorder`, after the convention `homebrew-<name>`), and with a README: an empty one can't be checked out.
 3. Settings, *Environments*: make `release`, and allow only tags `v*`. Put the secrets there:
 
    | Secret | |
@@ -49,12 +49,12 @@ In this order, so that nobody else can start a release once the secrets are ther
    | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | Access token with "Read & Write" for `fibre-recorder`. |
    | `MACOS_SIGN_P12`, `MACOS_SIGN_PASSWORD` | "Developer ID Application" certificate with its key, exported as `.p12`, as base64 (`base64 -i cert.p12`), and the file's password. |
    | `MACOS_NOTARY_ISSUER_ID`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_KEY` | App Store Connect API key with the role Developer; the `.p8` file as base64. |
-   | `HOMEBREW_TAP_KEY` | Private part of a deploy key with write access to the repository `homebrew-tap`. |
+   | `HOMEBREW_TAP_KEY` | Private part of a deploy key with write access to the repository `homebrew-fibre-recorder`. |
 
 ## Once, before the repository becomes public
 
 - Choose a license and add `LICENSE`. The archives and the image then also need the notices of the Go libraries, and the image is subject to the licenses of Debian's ffmpeg (GPL).
-- Done (16 December 2026): `OWNER` is `ralph` in `compose.yaml`, `docs/guide/` and `packaging/docker/`, and `ralph/homebrew-tap` exists. Still to do: change the Go module's name to the repository's path (decision 19), also in `Dockerfile` and `.goreleaser.yaml`.
+- Done (16 December 2026): `OWNER` is `ralph` in `compose.yaml`, `docs/guide/` and `packaging/docker/`, and `ralph/homebrew-fibre-recorder` exists. Still to do: change the Go module's name to the repository's path (decision 19), also in `Dockerfile` and `.goreleaser.yaml`.
 - Turn on *Private vulnerability reporting*, which [Security](guide/security.md) mentions.
 - Make the GHCR package public after the first release.
 

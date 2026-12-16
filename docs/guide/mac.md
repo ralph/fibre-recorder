@@ -3,7 +3,7 @@
 Needs [Homebrew](https://brew.sh), which also installs ffmpeg.
 
 ```bash
-brew install ralph/tap/fibre-recorder
+brew install ralph/fibre-recorder/fibre-recorder
 brew services start fibre-recorder
 ```
 
