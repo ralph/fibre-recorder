@@ -155,6 +155,7 @@ jobs:
           name: digest-${{ strategy.job-index }}
           path: digests/*
           retention-days: 1
+          overwrite: true # the job runs again
 
   release:
     needs: [prepare, tested, ci, image]
