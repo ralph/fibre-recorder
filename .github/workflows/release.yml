@@ -240,7 +240,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.NEWEST == 'true'
         with:
-          repository: ${{ github.repository_owner }}/homebrew-tap
+          repository: ${{ github.repository_owner }}/homebrew-fibre-recorder
           ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
           path: release/tap
       - name: Homebrew formula

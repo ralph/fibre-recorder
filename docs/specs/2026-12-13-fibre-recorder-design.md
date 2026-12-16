@@ -322,7 +322,7 @@ Backups: back up `/config` with any file-level tool (Hyper Backup, rsync). The l
 
 ### 10.2 Mac
 
-Universal binary, Developer ID signed and notarised. Homebrew tap: `brew install ralph/tap/fibre-recorder` (depends on `ffmpeg`), `brew services start fibre-recorder` runs it under launchd. Data: `~/Library/Application Support/Fibre Recorder`; recordings default to `~/Movies/Fibre Recorder`.
+Universal binary, Developer ID signed and notarised. Homebrew tap: `brew install ralph/fibre-recorder/fibre-recorder` (tap repository `ralph/homebrew-fibre-recorder`) (depends on `ffmpeg`), `brew services start fibre-recorder` runs it under launchd. Data: `~/Library/Application Support/Fibre Recorder`; recordings default to `~/Movies/Fibre Recorder`.
 
 ### 10.3 Linux binary
 
