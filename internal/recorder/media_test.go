@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +61,39 @@ func probeRun(t *testing.T, r Run) (frames int, tracks string) {
 	return streams.Frames(t, media), streams.Tracks(t, media)
 }
 
+// firstTimes is when the video and the audio of a run start, in seconds. It
+// goes by their second and third frame: ffmpeg moves the very first one to
+// the start of the run.
+func firstTimes(t *testing.T, r Run) (video, audio float64) {
+	t.Helper()
+	media, err := os.ReadFile(filepath.Join(r.Dir, ffmpeg.InitFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(r.Dir, r.Segments[0].Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var times [2][]float64 // by stream
+	for line := range strings.Lines(streams.FFprobe(t, append(media, b...), "-show_entries", "packet=stream_index,pts_time", "-of", "csv=p=0")) {
+		index, at, _ := strings.Cut(strings.TrimSpace(line), ",")
+		i, err := strconv.Atoi(index)
+		f, err2 := strconv.ParseFloat(at, 64)
+		if err != nil || err2 != nil || i > 1 {
+			t.Fatalf("ffprobe: %q", line)
+		}
+		times[i] = append(times[i], f)
+	}
+	start := func(ts []float64) float64 {
+		if len(ts) < 3 {
+			t.Fatalf("%d frames", len(ts))
+		}
+		slices.Sort(ts)
+		return ts[1] - (ts[2] - ts[1])
+	}
+	return start(times[0]), start(times[1])
+}
+
 func TestLiveTS(t *testing.T) {
 	t.Parallel()
 	a := streams.Media{Length: 10 * time.Second}.TS(t)
@@ -98,11 +133,11 @@ func TestLiveTS(t *testing.T) {
 
 func TestLiveHLSWithSeparateAudio(t *testing.T) {
 	t.Parallel()
-	for name, fmp4 := range map[string]bool{"TS": false, "fMP4": true} {
+	for name, c := range map[string]struct{ fmp4, packed bool }{"TS": {}, "fMP4": {fmp4: true}, "packed AAC": {packed: true}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			v := &streams.Playlist{Segments: streams.Media{Length: 20 * time.Second, Audio: "none", FMP4: fmp4}.HLS(t), First: 4000, PerLoad: 1, Endless: true}
-			a := &streams.Playlist{Segments: streams.Media{Length: 20 * time.Second, Video: "none", FMP4: fmp4, Segment: 3 * time.Second}.HLS(t), First: 12, PerLoad: 1, Endless: true}
+			v := &streams.Playlist{Segments: streams.Media{Length: 20 * time.Second, Audio: "none", FMP4: c.fmp4}.HLS(t), First: 4000, PerLoad: 1, Endless: true}
+			a := &streams.Playlist{Segments: streams.Media{Length: 20 * time.Second, Video: "none", FMP4: c.fmp4, Packed: c.packed, Segment: 3 * time.Second}.HLS(t), First: 12, PerLoad: 1, Endless: true}
 			v.Publish(7)
 			a.Publish(4)
 			s := streams.NewServer(t)
@@ -123,6 +158,13 @@ func TestLiveHLSWithSeparateAudio(t *testing.T) {
 			frames, tracks := probeRun(t, runs[0])
 			if want := runs[0].Duration().Seconds() * 25; math.Abs(float64(frames)-want) > 2 || tracks != "h264 320 aac 2" {
 				t.Errorf("%d frames, want %v; %s", frames, want, tracks)
+			}
+			// Sound and picture are together as in the source. The run starts
+			// with the picture at 8 s and with the audio segment that covers
+			// it, from 6 s on.
+			video, audio := firstTimes(t, runs[0])
+			if math.Abs(video-audio-2) > 0.1 {
+				t.Errorf("video starts at %v s, audio at %v s, want 2 s apart", video, audio)
 			}
 		})
 	}

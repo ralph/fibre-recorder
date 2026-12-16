@@ -76,6 +76,7 @@ type track struct {
 
 	initMap hls.Map // what init was loaded for
 	init    []byte
+	packer  packer // for packed audio segments
 
 	// Carried over to the next piece.
 	gap                     time.Duration
@@ -174,7 +175,12 @@ func (t *track) loadOnce(ctx context.Context, s hls.Segment) (piece, error) {
 	if err != nil {
 		return piece{}, err
 	}
-	if data, err = checkSegment(data, t.init != nil); err != nil {
+	if packedAAC(data) {
+		data, err = t.packer.pack(data, s)
+	} else {
+		data, err = checkSegment(data, t.init != nil)
+	}
+	if err != nil {
 		return piece{}, err
 	}
 	p := piece{Segment: s, init: t.init, data: data, at: t.positionOf(s)}
@@ -184,7 +190,7 @@ func (t *track) loadOnce(ctx context.Context, s hls.Segment) (piece, error) {
 }
 
 // checkSegment makes sure a segment is MPEG-TS, cut to whole packets, or
-// complete fMP4 with an init section.
+// complete fMP4 with an init section. Packed AAC is packed before.
 func checkSegment(b []byte, hasInit bool) ([]byte, error) {
 	if at, ok := tsStart(b[:min(len(b), sniffLen)]); ok {
 		b = b[at:]
@@ -201,9 +207,9 @@ func checkSegment(b []byte, hasInit bool) ([]byte, error) {
 			}
 			return b, nil
 		}
-		// Bare AAC, MP3 or AC-3, usually after an ID3 tag.
+		// Packed MP3 or AC-3, usually after an ID3 tag.
 		if string(b[:3]) == "ID3" || b[0] == 0xff && b[1]&0xe0 == 0xe0 || b[0] == 0x0b && b[1] == 0x77 {
-			return nil, fmt.Errorf("%w: packed audio segments", ErrUnsupported)
+			return nil, fmt.Errorf("%w: packed audio segments other than AAC", ErrUnsupported)
 		}
 	}
 	return nil, errors.New("a segment is neither MPEG-TS nor fMP4")

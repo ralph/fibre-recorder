@@ -29,6 +29,9 @@ type Media struct {
 	Segment time.Duration
 	Lead    time.Duration // how much earlier the sound starts
 	FMP4    bool          // HLS segments are fMP4 instead of MPEG-TS
+	// Packed makes HLS segments packed audio (bare AAC with ID3 tags), for
+	// programmes without video.
+	Packed bool
 }
 
 // TS is the programme as one MPEG-TS stream.
@@ -70,7 +73,11 @@ func (m Media) HLS(t testing.TB) []Segment {
 	}
 	var out []Segment
 	for _, s := range p.Media.Segments {
-		out = append(out, Segment{Data: read(s.URI), Init: init, Duration: s.Duration})
+		data := read(s.URI)
+		if m.Packed {
+			data = Pack(t, data)
+		}
+		out = append(out, Segment{Data: data, Init: init, Duration: s.Duration})
 	}
 	return out
 }
