@@ -7,9 +7,9 @@ An AI agent can do all of this for you, with [its own guide](agents.md).
 ## Synology (DSM 7.4 or later)
 
 1. **Folders.** In File Station, make `docker/fibre-recorder/config` and a folder for the recordings, e.g. `Fibre Recorder` in the shared folder `video`.
-2. **Your user's numbers.** Sign in over SSH and run `id`. It prints something like `uid=1026(anna) gid=100(users)`: that's `1026:100`. The user needs to be allowed to write to both folders.
+2. **Your user's numbers.** Sign in over SSH and run `id`. It prints something like `uid=1026(anna) gid=100(users) groups=100(users),101(administrators)`: that's `1026:100`, and `101` is another group. The recorder needs the other groups as well, as DSM gives the permissions of shared folders to groups.
 3. **The project.** Open Container Manager, *Project*, *Create*. Choose `docker/fibre-recorder` as the path, *Create docker-compose.yml*, and paste [`compose.yaml`](../../compose.yaml). Change:
-   - `user:` to your numbers,
+   - `user:` to your numbers, and `group_add:` to your other groups (remove the `#`),
    - the first volume to `/volume1/docker/fibre-recorder/config:/config`,
    - the second one to `"/volume1/video/Fibre Recorder:/recordings"`,
    - `TZ` to your time zone.
@@ -80,7 +80,7 @@ A running recording is interrupted for a few seconds and then goes on. See also 
 
 ## If something is wrong
 
-- **The container starts again and again.** Look at the log. Usually the two folders belong to another user than `user:` says. The log then has `permission denied` and the numbers.
+- **The container starts again and again.** Look at the log. Usually the two folders belong to another user than `user:` says. The log then has `permission denied` and the numbers. On a Synology, also check `group_add:`.
 - **`address already in use`.** Another program has the port: see [Settings](#settings).
 - **The app can't reach it, but the NAS can.** Check the NAS's firewall.
 - **The disks never sleep.** Docker before version 25 writes to the disk after every health check, once a minute. Turn it off in `compose.yaml` with `healthcheck: { disable: true }`, next to `image:`. Other containers and the loading of the guide wake disks as well.

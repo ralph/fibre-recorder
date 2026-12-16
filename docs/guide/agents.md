@@ -31,7 +31,7 @@ The best way: a terminal that both of you can use. The person signs in there (`s
 
 On a Synology, `docker` is in `/usr/local/bin`, which a command sent with `ssh nas 'command'` doesn't have in its path; the shell of `sudo -i` has it. If `docker` isn't found, `export PATH=$PATH:/usr/local/bin`.
 
-In that root shell, `echo "$SUDO_UID:$SUDO_GID"` prints the numbers of the person's own user, e.g. `1026:100` on a Synology. Note them: the recorder runs as that user, never as root. If they're empty because the person signs in as root directly, use `1000:1000`.
+In that root shell, `id "$SUDO_USER"` prints the person's own user, e.g. `uid=1026(anna) gid=100(users) groups=100(users),101(administrators)` on a Synology. Note `1026:100`: the recorder runs as that user, never as root. Note the other groups as well, here `101`: the recorder gets them too, so that it may write wherever the person may. On a Synology that matters: a shared folder's permissions in DSM are given to groups such as *administrators*, and may even forbid `users`, so with `1026:100` alone the recorder can't write to `video` although the person can. If `$SUDO_USER` is empty because the person signs in as root directly, ask for their user name and run `id` with it.
 
 ## 3. Check
 
@@ -63,6 +63,7 @@ PROJECT=/volume1/docker/fibre-recorder            # elsewhere: /opt/fibre-record
 RECORDINGS="/volume1/video/Fibre Recorder"
 BACKUPS=/volume1/docker/fibre-recorder-backups    # elsewhere e.g. /srv/backups/fibre-recorder
 IDS=1026:100                                      # from A shell
+EXTRA_GROUPS="101"                                # from A shell, the other groups; "" if none
 TZONE=Europe/Berlin
 PORT=8080
 ```
@@ -86,6 +87,7 @@ sed -i -e "s|user: \"1000:1000\"|user: \"$IDS\"|" \
   -e "s|- ./recordings:/recordings|- \"$(esc "$RECORDINGS"):/recordings\"|" \
   -e "s|TZ: Europe/Berlin|TZ: $TZONE|" \
   -e "s|FIBRE_RECORDER_LISTEN: \":8080\"|FIBRE_RECORDER_LISTEN: \":$PORT\"|" compose.yaml
+[ -z "$EXTRA_GROUPS" ] || sed -i "s|# group_add: \[\"101\"\]|group_add: [$(echo $EXTRA_GROUPS | sed 's/[0-9][0-9]*/"&"/g; s/ /, /g')]|" compose.yaml
 ```
 
 A folder name with `"` in it doesn't work in `compose.yaml`: choose another one.
@@ -101,7 +103,7 @@ With a name (without `"`): `NAME="Living room"`, then `sed -i "s|# FIBRE_RECORDE
 Then check what's there. The second command prints nothing if the file is fine:
 
 ```bash
-grep -nE 'image:|user:|:/config|:/recordings|TZ:|LISTEN|NAME' compose.yaml
+grep -nE 'image:|user:|group_add|:/config|:/recordings|TZ:|LISTEN|NAME' compose.yaml
 docker compose config --quiet
 ```
 
@@ -115,7 +117,7 @@ docker inspect --format '{{.State.Health.Status}}' fibre-recorder
 curl -s "http://127.0.0.1:$PORT/healthz"
 ```
 
-Repeat the second command until it says `healthy`, after a few seconds (at most two minutes; `starting` means wait). Don't use `docker compose up --wait`: some versions wait for ever. The third one says `{"status":"ok"}`. If not, see [If something fails](#if-something-fails).
+Repeat the second command until it says `healthy` (`starting` means wait). Docker 25 and later checks every two seconds at first; older versions, as on DSM 7.4, check after a minute for the first time, so allow three minutes. Don't use `docker compose up --wait`: some versions wait for ever. The third one says `{"status":"ok"}`. If not, see [If something fails](#if-something-fails).
 
 On a Synology with the firewall on (*Control Panel*, *Security*, *Firewall*), the person allows TCP on the port and UDP 5353 (Bonjour) for the local network. Without that, the app doesn't find the recorder.
 
@@ -178,7 +180,7 @@ In a few lines:
 
 | What you see | Why | What to do |
 |---|---|---|
-| The container starts again and again; the log has `permission denied` and two numbers | The folders belong to another user than `user:` says | Check with `ls -ln`; fix `user:` or the owner of the folders, then `docker compose up -d`. On a Synology, shared folders also have permissions in DSM (*Control Panel*, *Shared Folder*): the person's user needs to be allowed to write. |
+| The container starts again and again; the log has `permission denied` and two numbers | The folders belong to another user than `user:` says | Check with `ls -ln`; fix `user:` or the owner of the folders, then `docker compose up -d`. On a Synology, shared folders also have permissions in DSM (*Control Panel*, *Shared Folder*), often given to groups: check that `group_add:` has the person's other groups (see [A shell](#2-a-shell)). Don't change the folder's permissions and don't run the recorder as root. |
 | `address already in use` | Another program has the port | Another port, in `FIBRE_RECORDER_LISTEN`. |
 | `unauthorized` or `denied` when the image is pulled | The image isn't public yet | Stop and tell the person. |
 | `no matching manifest` | A 32-bit system (e.g. Raspberry Pi OS 32-bit) | It doesn't run there. |
