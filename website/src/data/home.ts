@@ -42,7 +42,7 @@ export const home = {
         { name: 'Mac', text: 'Apple silicon and Intel', page: 'mac.md' },
         { name: 'Linux', text: 'With systemd, without Docker', page: 'linux.md' },
       ],
-      agent: 'Or let an AI agent install it, with updates and backups: it has a guide of its own.',
+      agent: 'From the first release on, an AI agent can install it for you, with updates and backups: it has a guide of its own.',
     },
     channels: {
       title: 'Where do the channels come from?',
@@ -93,7 +93,7 @@ export const home = {
         { name: 'Mac', text: 'Apple Silicon und Intel', page: 'mac.md' },
         { name: 'Linux', text: 'Mit systemd, ohne Docker', page: 'linux.md' },
       ],
-      agent: 'Oder lass einen KI-Agenten ihn installieren, mit Updates und Backups: Für ihn gibt es eine eigene Anleitung.',
+      agent: 'Ab der ersten fertigen Version kann ihn auch ein KI-Agent für dich installieren, mit Updates und Backups: Für ihn gibt es eine eigene Anleitung.',
     },
     channels: {
       title: 'Woher kommen die Sender?',

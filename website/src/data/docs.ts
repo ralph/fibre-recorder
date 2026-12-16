@@ -32,21 +32,21 @@ export const docs = {
           [{ text: 'Docker', guide: 'docker.md' }, ': Synology (DSM 7.4 or later) and other NAS, Linux, Raspberry Pi. 64-bit Intel and ARM.'],
           [{ text: 'Mac', guide: 'mac.md' }, ': runs in the background whenever you’re signed in.'],
           [{ text: 'Linux without Docker', guide: 'linux.md' }, ': with systemd and ffmpeg 6.1 or later.'],
-          [{ text: 'With an AI agent', guide: 'agents.md' }, ': a runbook it follows step by step, including nightly updates and backups. It never asks for your passwords.'],
+          [{ text: 'With an AI agent', guide: 'agents.md' }, ': a runbook it follows step by step, including nightly updates and backups, from the first release on. It never asks for your passwords.'],
         ],
       },
       {
         id: 'pair',
         title: 'Pair Fibre Tuner',
         body: [
-          ['When the recorder starts, its log has a pairing code. Enter it in Fibre Tuner. The code is valid for five minutes and works once. For another one, run this with Docker, or the second line on a Mac (Linux: see its ', { text: 'guide', guide: 'linux.md' }, '):'],
+          ['When the recorder starts and no device is paired yet, its log has a pairing code. Enter it in Fibre Tuner. The code is valid for five minutes and works once. For another one, run this with Docker, or the second line on a Mac (Linux: see its ', { text: 'guide', guide: 'linux.md' }, '):'],
         ],
         code: 'docker exec fibre-recorder fibre-recorder pair\nfibre-recorder pair',
         list: [
           ['Fibre Tuner finds the recorder on your network by itself. If it doesn’t, enter its address, e.g. ', { code: '192.168.1.5:8080' }, '.'],
           ['Paired once, it works on all your devices with the same iCloud account.'],
           ['Others in your household pair their own app, each with a code and a name of their own. Everybody sees, plays and deletes all recordings, unless you set ', { text: 'recording.separate', guide: 'configuration.md#recording' }, '.'],
-          ['Set up for access from the internet, the recorder doesn’t announce itself and puts no code in its log: run the command, and enter the address.'],
+          ['Set up for access from the internet (', { code: 'exposure = "internet"' }, '), the recorder doesn’t announce itself and puts no code in its log: run the command, and enter the address. Over a VPN, everything stays as at home.'],
         ],
       },
       {
@@ -75,7 +75,7 @@ export const docs = {
         id: 'away',
         title: 'Away from home',
         body: [
-          ['You don’t need this to watch at home. From outside, a VPN is best, e.g. Tailscale or your router’s: nothing about the recorder changes, and nobody else can reach it. A reverse proxy with https works too; read ', { text: 'Security', guide: 'security.md' }, ' first. Never forward a port of your router to the recorder: by default it refuses everything from the internet. See ', { text: 'Access from the internet', guide: 'internet.md' }, '.'],
+          ['You don’t need this to watch at home. From outside, a VPN is best, e.g. Tailscale or your router’s: nothing about the recorder changes, and nobody else can reach it. A reverse proxy with https works too; read ', { text: 'Security', guide: 'security.md' }, ' first. Never forward a port of your router to the recorder. By default it refuses everything from the internet, but only as long as it sees who is really calling, which some Docker setups hide. See ', { text: 'Access from the internet', guide: 'internet.md' }, '.'],
         ],
       },
       {
@@ -113,21 +113,21 @@ export const docs = {
           [{ text: 'Docker', guide: 'docker.md' }, ': Synology (ab DSM 7.4) und andere NAS, Linux, Raspberry Pi. 64-Bit Intel und ARM.'],
           [{ text: 'Mac', guide: 'mac.md' }, ': läuft im Hintergrund, solange du angemeldet bist.'],
           [{ text: 'Linux ohne Docker', guide: 'linux.md' }, ': mit systemd und ffmpeg ab 6.1.'],
-          [{ text: 'Mit einem KI-Agenten', guide: 'agents.md' }, ': eine Anleitung, die er Schritt für Schritt abarbeitet, mit nächtlichen Updates und Backups. Nach deinen Passwörtern fragt er nie.'],
+          [{ text: 'Mit einem KI-Agenten', guide: 'agents.md' }, ': eine Anleitung, die er Schritt für Schritt abarbeitet, mit nächtlichen Updates und Backups, ab der ersten fertigen Version. Nach deinen Passwörtern fragt er nie.'],
         ],
       },
       {
         id: 'pair',
         title: 'Fibre Tuner verbinden',
         body: [
-          ['Beim Start schreibt der Recorder einen Code in sein Log. Gib ihn in Fibre Tuner ein. Der Code gilt fünf Minuten und nur einmal. Für einen neuen nimm mit Docker die erste Zeile, auf dem Mac die zweite (Linux: siehe die ', { text: 'Anleitung', guide: 'linux.md' }, '):'],
+          ['Ist noch kein Gerät verbunden, schreibt der Recorder beim Start einen Code in sein Log. Gib ihn in Fibre Tuner ein. Der Code gilt fünf Minuten und nur einmal. Für einen neuen nimm mit Docker die erste Zeile, auf dem Mac die zweite (Linux: siehe die ', { text: 'Anleitung', guide: 'linux.md' }, '):'],
         ],
         code: 'docker exec fibre-recorder fibre-recorder pair\nfibre-recorder pair',
         list: [
           ['Fibre Tuner findet den Recorder in deinem Netzwerk von selbst. Wenn nicht, gib seine Adresse ein, etwa ', { code: '192.168.1.5:8080' }, '.'],
           ['Einmal verbunden, klappt es auf allen deinen Geräten mit demselben iCloud-Account.'],
           ['Andere in deinem Haushalt verbinden ihre eigene App, jede mit eigenem Code und Namen. Alle sehen, spielen und löschen alle Aufnahmen, außer du stellst ', { text: 'recording.separate', guide: 'configuration.md#recording' }, ' ein.'],
-          ['Ist der Recorder für den Zugang aus dem Internet eingerichtet, meldet er sich nicht im Netzwerk und schreibt keinen Code ins Log: Nimm den Befehl, und gib die Adresse ein.'],
+          ['Ist der Recorder für den Zugang aus dem Internet eingerichtet (', { code: 'exposure = "internet"' }, '), meldet er sich nicht im Netzwerk und schreibt keinen Code ins Log: Nimm den Befehl, und gib die Adresse ein. Über ein VPN bleibt alles wie zu Hause.'],
         ],
       },
       {
@@ -156,7 +156,7 @@ export const docs = {
         id: 'away',
         title: 'Von unterwegs',
         body: [
-          ['Zu Hause brauchst du das nicht. Von draußen geht es am besten über ein VPN, etwa Tailscale oder das deines Routers: Am Recorder ändert sich nichts, und niemand sonst erreicht ihn. Ein Reverse Proxy mit https geht auch; lies vorher ', { text: 'Security', guide: 'security.md' }, '. Gib nie einen Port deines Routers an den Recorder frei: Von sich aus lehnt er alles aus dem Internet ab. Siehe ', { text: 'Access from the internet', guide: 'internet.md' }, '.'],
+          ['Zu Hause brauchst du das nicht. Von draußen geht es am besten über ein VPN, etwa Tailscale oder das deines Routers: Am Recorder ändert sich nichts, und niemand sonst erreicht ihn. Ein Reverse Proxy mit https geht auch; lies vorher ', { text: 'Security', guide: 'security.md' }, '. Gib nie einen Port deines Routers an den Recorder frei. Von sich aus lehnt er alles aus dem Internet ab, aber nur, solange er sieht, wer wirklich anfragt, und manche Docker-Einrichtungen verbergen das. Siehe ', { text: 'Access from the internet', guide: 'internet.md' }, '.'],
         ],
       },
       {
