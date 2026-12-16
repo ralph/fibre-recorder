@@ -34,12 +34,13 @@ func TestOnLink(t *testing.T) {
 	local := []netip.Prefix{
 		netip.MustParsePrefix("2001:db8:1:2::/64"),
 		netip.MustParsePrefix("203.0.113.0/24"),
-		netip.MustParsePrefix("2001:db8::/32"), // too wide: not a home network
-		netip.MustParsePrefix("198.51.0.0/15"), // the same
+		netip.MustParsePrefix("2001:db8::/32"),       // not a /64: not a home network
+		netip.MustParsePrefix("2001:db8:9:9::5/128"), // the same
 	}
 	for in, want := range map[string]bool{
-		"2001:db8:1:2::9": true, "203.0.113.77": true, "::ffff:203.0.113.77": true,
-		"2001:db8:1:3::9": false, "203.0.114.1": false, "2001:db8:7::1": false, "198.51.100.1": false,
+		"2001:db8:1:2::9": true,
+		"2001:db8:1:3::9": false, "2001:db8:7::1": false, "2001:db8:9:9::5": false,
+		"203.0.113.77": false, "::ffff:203.0.113.77": false, // IPv4 never
 	} {
 		if got := OnLink(netip.MustParseAddr(in), local); got != want {
 			t.Errorf("OnLink(%s) = %v, want %v", in, got, want)

@@ -5,6 +5,7 @@ package netaddr
 import (
 	"net"
 	"net/netip"
+	"slices"
 )
 
 // cgnat is 100.64.0.0/10 (RFC 6598): carrier-grade NAT, also Tailscale.
@@ -25,23 +26,16 @@ func IsPublic(ip netip.Addr) bool {
 	return ip.IsGlobalUnicast() && !IsPrivate(ip)
 }
 
-// OnLink reports whether ip is in one of the networks the host is on itself
-// (local, from LocalNetworks). Such an address is a neighbour even when it is
+// OnLink reports whether ip is in one of the host's own IPv6 /64 networks
+// (local, from LocalNetworks). Such an address is a neighbour although it is
 // public: with IPv6, each device at home has a global address in the home
-// network's /64. Networks wider than a /64 (IPv6) or /16 (IPv4) don't count,
-// as they would take in more than a home network.
+// network's /64. IPv4 never counts: a home network has no public IPv4
+// addresses, but a rented server may share its subnet with strangers.
 func OnLink(ip netip.Addr, local []netip.Prefix) bool {
 	ip = ip.Unmap()
-	for _, p := range local {
-		narrowest := 64
-		if p.Addr().Is4() {
-			narrowest = 16
-		}
-		if p.Bits() >= narrowest && p.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return ip.Is6() && slices.ContainsFunc(local, func(p netip.Prefix) bool {
+		return p.Addr().Is6() && p.Bits() == 64 && p.Contains(ip)
+	})
 }
 
 // LocalNetworks lists the networks of the host's interfaces.

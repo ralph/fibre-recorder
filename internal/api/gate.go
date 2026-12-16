@@ -77,7 +77,7 @@ func (s *server) localNetworks() []netip.Prefix {
 	if s.LocalNetworks != nil {
 		return s.LocalNetworks()
 	}
-	now := time.Now()
+	now := s.Clock.Now()
 	if l := s.local.Load(); l != nil && now.Sub(l.at) < localEvery {
 		return l.prefixes
 	}
