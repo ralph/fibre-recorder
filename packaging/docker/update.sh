@@ -52,7 +52,11 @@ docker tag "$old" "$previous" 2>/dev/null || previous= # it has no name any more
 docker compose pull --quiet "$service"
 if [ "$old" = "$(docker image inspect --format '{{.Id}}' "$image")" ]; then
 	[ -z "$previous" ] || docker image rm "$previous" >/dev/null
-	log "up to date"
+	log "up to date: $(docker exec "$container" fibre-recorder version 2>/dev/null || echo "$image")"
+	case ${image##*:} in
+	latest) ;;
+	*[!0-9]*) log "compose.yaml names this version, so it stays: for another, change it in image: there" ;;
+	esac # a major version alone (:1) moves on too
 	exit 0
 fi
 if ! busy=$(docker exec "$container" fibre-recorder busy); then
