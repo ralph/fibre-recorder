@@ -15,11 +15,7 @@ docker compose version >/dev/null 2>&1 || { log "needs Docker Compose 2.20 or la
 service=fibre-recorder
 lock=/tmp/fibre-recorder-update.lock # gone after a restart, if a run was cut short
 mkdir "$lock" 2>/dev/null || { log "another update is running"; exit 0; }
-# After a stop through Container Manager, it takes the recorder for one
-# stopped on purpose and would keep quiet about a crash: a start through it
-# tells it otherwise (decision 39). It answers with an error then, as it asks
-# for the replaced container, but takes note.
-trap 'rmdir "$lock"; [ -z "${dsm:-}" ] || synowebapi_call start >/dev/null || true' EXIT
+trap 'rmdir "$lock"' EXIT
 
 # On a Synology, Container Manager sends an email for every stop it didn't make
 # itself: "stopped unexpectedly". So it stops the recorder, through its own API,
@@ -33,6 +29,16 @@ dsm_stop() {
 	dsm=${dsm#/}
 	synowebapi_call stop | grep -q '"success" *: *true' ||
 		log "Container Manager didn't stop it; Compose does (an email may follow)"
+}
+# After a stop through Container Manager, it takes the recorder for one stopped
+# on purpose, and would keep quiet about a crash: a start through it, once the
+# recorder is healthy, tells it otherwise. It answers with an error then, as it
+# asks for the replaced container, but takes note in its profile.
+dsm_running() {
+	[ -n "${dsm:-}" ] || return 0
+	synowebapi_call start >/dev/null || true
+	grep -q '"enabled" *: *true' "/var/packages/ContainerManager/etc/$dsm.config" 2>/dev/null ||
+		log "Container Manager takes it for stopped on purpose and won't report a crash: stop and start it there once"
 }
 synowebapi_call() {
 	timeout 120 /usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method="$1" version=1 name="\"$dsm\"" 2>&1
@@ -99,6 +105,7 @@ dsm_stop
 if docker compose up --detach "$service" && healthy; then
 	[ -z "$previous" ] || docker image rm "$previous" >/dev/null 2>&1 || true # and the old image, unless it has other names
 	log "updated: $(docker compose exec -T "$service" fibre-recorder version || echo "$image")"
+	dsm_running
 	exit 0
 fi
 log "the new version doesn't start properly. Its log:"
@@ -106,6 +113,7 @@ docker compose logs --tail 50 "$service" || true
 # Stopped, but not replaced: Compose didn't get that far.
 if docker start "$container" >/dev/null 2>&1 && healthy; then
 	log "the old version runs again"
+	dsm_running
 	exit 1
 fi
 if [ -n "$previous" ]; then
@@ -113,6 +121,7 @@ if [ -n "$previous" ]; then
 	dsm_stop
 	if docker compose up --detach "$service" && healthy; then
 		log "the old version runs again"
+		dsm_running
 		exit 1
 	fi
 fi
