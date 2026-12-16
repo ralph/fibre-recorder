@@ -174,6 +174,7 @@ In a few lines:
 - the scheduled tasks, and where the backups are,
 - that `config` and the backups contain the admin token and the playlists' addresses, so they stay private,
 - that changes go into `compose.yaml` (Container Manager may show the project, but don't change it there),
+- on a Synology: after a change by hand (`docker compose up -d` with a running recorder), Container Manager sends an email that the container "stopped unexpectedly". That's harmless; `update.sh` stops it through Container Manager, so updates send none,
 - how to get a new pairing code: the command from [Pair](#8-pair).
 
 ## If something fails
@@ -186,6 +187,7 @@ In a few lines:
 | `no matching manifest` | A 32-bit system (e.g. Raspberry Pi OS 32-bit) | It doesn't run there. |
 | `healthy` and `ok`, but the app doesn't find it | Firewall, or another network (guest Wi-Fi, VLAN) | The person checks the firewall; or enter the address in the app. |
 | `update.sh` says `busy, next time` every night | Something records at 4:30 every night | Move the update task to another time. |
+| An email from the Synology: "Container fibre-recorder … stopped unexpectedly" | Container Manager reports every stop it didn't make itself, also a clean one by Compose | After a change by hand, nothing. After `update.sh`, its log says whether Container Manager stopped it; if not, the email is the only harm. If the recorder isn't running, look at the log. |
 | `update.sh` says `it's stopped` | The container doesn't run, or restarts again and again | Look at the log; the script doesn't update a recorder that isn't running. |
 
 The log: `docker logs --tail 100 fibre-recorder`. It never contains tokens or the playlists' addresses, so you can read it.
