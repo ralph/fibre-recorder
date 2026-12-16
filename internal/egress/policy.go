@@ -1,7 +1,9 @@
-// Package egress is the recorder's only outbound HTTP client (spec §8.2,
-// decisions 3, 11 and 24). Its dialer checks every address it connects to,
-// after DNS and for every redirect, so a playlist can't point the recorder at
-// itself, the host's loopback services or a cloud metadata endpoint.
+// Package egress is the recorder's only way out (spec §8.2, decisions 3, 11,
+// 24 and 42): an HTTP client, and a proxy through which ffmpeg reaches the
+// sources. Both dial with one policy that checks every address they connect
+// to, after DNS and for every redirect, so a playlist can't point the
+// recorder at itself, the host's loopback services or a cloud metadata
+// endpoint.
 package egress
 
 import (
