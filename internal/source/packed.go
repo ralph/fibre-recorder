@@ -30,7 +30,7 @@ type packer struct {
 // packedAAC reports whether b is a packed audio segment with AAC.
 func packedAAC(b []byte) bool {
 	_, _, rest := id3(b)
-	return adts(rest) > 0
+	return len(rest) >= 7 && rest[0] == 0xff && rest[1]&0xf6 == 0xf0 && sampleRate(rest) != 0 // a cut frame too
 }
 
 // pack turns a packed audio segment into MPEG-TS. A segment without a
@@ -59,6 +59,10 @@ func (k *packer) pack(b []byte, s hls.Segment) ([]byte, error) {
 		if n == 0 {
 			break // cut short, or not AAC from here on
 		}
+		if rest[1]&1 == 0 && rest[6]&3 != 0 {
+			// ffmpeg can't copy these into MP4 (aac_adtstoasc).
+			return nil, fmt.Errorf("%w: ADTS frames with a checksum and several blocks", ErrUnsupported)
+		}
 		if r := sampleRate(rest); r != rate {
 			if rate != 0 {
 				from = at()
@@ -70,9 +74,10 @@ func (k *packer) pack(b []byte, s hls.Segment) ([]byte, error) {
 		rest = rest[n:]
 	}
 	if rate == 0 {
-		return nil, errors.New("a packed audio segment has no AAC")
+		return nil, errors.New("a packed audio segment is cut short")
 	}
-	k.ended, k.endSeq, k.end = true, s.Sequence, at()
+	// Only a whole segment tells where the next one starts.
+	k.ended, k.endSeq, k.end = len(rest) == 0, s.Sequence, at()
 	return out, nil
 }
 
@@ -86,6 +91,9 @@ func id3(b []byte) (pts int64, found bool, rest []byte) {
 			break
 		}
 		body := b[10 : 10+size]
+		if version == 3 && flags&0x80 != 0 {
+			body = resync(body) // the whole tag is unsynchronised
+		}
 		if flags&0x10 != 0 { // a footer
 			size += 10
 		}
@@ -105,15 +113,62 @@ func id3(b []byte) (pts int64, found bool, rest []byte) {
 			if !ok || n > len(body)-10 {
 				break
 			}
-			frame := body[10 : 10+n]
-			if owner, data, ok := bytes.Cut(frame, []byte{0}); id == "PRIV" && ok && string(owner) == apple && len(data) == 8 {
-				pts, found = int64(data[3]&1)<<32|int64(data[4])<<24|int64(data[5])<<16|int64(data[6])<<8|int64(data[7]), true
+			if frame, ok := frameData(body[10:10+n], body[9], version, flags); id == "PRIV" && ok {
+				owner, data, ok := bytes.Cut(frame, []byte{0})
+				// 33 bits in 8 bytes; the others are 0.
+				if ok && string(owner) == apple && len(data) == 8 && data[0]|data[1]|data[2]|data[3]&0xfe == 0 {
+					pts, found = int64(data[3])<<32|int64(data[4])<<24|int64(data[5])<<16|int64(data[6])<<8|int64(data[7]), true
+				}
 			}
 			body = body[10+n:]
 		}
 		b = b[min(len(b), 10+size):]
 	}
 	return pts, found, b
+}
+
+// frameData is the content of an ID3 frame, after what its format flags put
+// before it. Compressed or encrypted frames can't be read.
+func frameData(b []byte, format, version, tagFlags byte) ([]byte, bool) {
+	skip := 0
+	if version == 3 {
+		if format&0xc0 != 0 {
+			return nil, false
+		}
+		if format&0x20 != 0 { // a group
+			skip = 1
+		}
+		return b[min(skip, len(b)):], true
+	}
+	if format&0x0c != 0 {
+		return nil, false
+	}
+	if format&0x40 != 0 { // a group
+		skip++
+	}
+	if format&0x01 != 0 { // its length
+		skip += 4
+	}
+	b = b[min(skip, len(b)):]
+	if format&0x02 != 0 || tagFlags&0x80 != 0 {
+		b = resync(b)
+	}
+	return b, true
+}
+
+// resync undoes unsynchronisation: a 0 after each 0xff was put in.
+func resync(b []byte) []byte {
+	if !bytes.Contains(b, []byte{0xff, 0}) {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		out = append(out, b[i])
+		if b[i] == 0xff && i+1 < len(b) && b[i+1] == 0 {
+			i++
+		}
+	}
+	return out
 }
 
 // size32 reads a size in an ID3 tag: plain in v2.3, syncsafe in v2.4.

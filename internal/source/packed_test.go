@@ -175,3 +175,69 @@ func TestPackedAACFromFFmpeg(t *testing.T) {
 		}
 	}
 }
+
+// priv is an ID3 v2.4 tag with one PRIV frame of raw content, with the tag's
+// and the frame's format flags.
+func priv(tagFlags, format byte, content []byte) []byte {
+	n := len(content)
+	frame := append([]byte{'P', 'R', 'I', 'V', byte(n >> 21 & 0x7f), byte(n >> 14 & 0x7f), byte(n >> 7 & 0x7f), byte(n & 0x7f), 0, format}, content...)
+	n = len(frame)
+	return append([]byte{'I', 'D', '3', 4, 0, tagFlags, byte(n >> 21 & 0x7f), byte(n >> 14 & 0x7f), byte(n >> 7 & 0x7f), byte(n & 0x7f)}, frame...)
+}
+
+func TestPackedAACTagFlags(t *testing.T) {
+	t.Parallel()
+	owner := []byte("com.apple.streaming.transportStreamTimestamp\x00")
+	// 0x1_ffe1_0000: its bytes ff e1 get a 0 between them when unsynchronised.
+	const pts = 0x1_ffe1_0000
+	stamp := []byte{0, 0, 0, 1, 0xff, 0xe1, 0, 0}
+	stuffed := []byte{0, 0, 0, 1, 0xff, 0, 0xe1, 0, 0}
+	frame := streams.ADTS(100, 'a')
+	for name, c := range map[string]struct {
+		tag  []byte
+		want int64 // 0: no timestamp
+	}{
+		"unsynchronised frame": {priv(0, 0x02, slices.Concat(owner, stuffed)), pts},
+		"unsynchronised tag":   {priv(0x80, 0, slices.Concat(owner, stuffed)), pts},
+		"group and length":     {priv(0, 0x41, slices.Concat([]byte{7, 0, 0, 0, 53}, owner, stamp)), pts},
+		"compressed":           {priv(0, 0x08, slices.Concat(owner, stamp)), 0},
+		"reserved bits set":    {priv(0, 0, slices.Concat(owner, []byte{0, 0, 0, 3, 0, 0, 0, 0})), 0},
+	} {
+		got, found, rest := id3(slices.Concat(c.tag, frame))
+		if found != (c.want != 0) || found && got != c.want || len(rest) != len(frame) {
+			t.Errorf("%s: %#x, %v, %d bytes left", name, got, found, len(rest))
+		}
+	}
+}
+
+// A segment that was cut short is tried again; one that ends early tells
+// nothing about where the next one starts.
+func TestPackedAACCutShort(t *testing.T) {
+	t.Parallel()
+	frame := streams.ADTS(100, 'a')
+	cut := slices.Concat(streams.ID3(time.Second), frame[:50])
+	if !packedAAC(cut) {
+		t.Fatal("not taken for packed AAC")
+	}
+	var k packer
+	if _, err := k.pack(cut, hls.Segment{Sequence: 1}); err == nil || errors.Is(err, ErrUnsupported) {
+		t.Errorf("cut in the first frame: %v", err)
+	}
+	if _, err := k.pack(slices.Concat(streams.ID3(time.Second), frame, frame[:50]), hls.Segment{Sequence: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.pack(frame, hls.Segment{Sequence: 2}); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("after a cut segment: %v", err)
+	}
+}
+
+// ffmpeg can't copy ADTS frames with a checksum and several blocks.
+func TestPackedAACSeveralBlocksWithChecksum(t *testing.T) {
+	t.Parallel()
+	frame := checksummed(streams.ADTS(100, 'a'))
+	frame[6] |= 1 // two blocks
+	var k packer
+	if _, err := k.pack(slices.Concat(streams.ID3(time.Second), frame), hls.Segment{}); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("%v", err)
+	}
+}
