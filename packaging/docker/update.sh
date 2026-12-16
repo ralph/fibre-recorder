@@ -17,6 +17,15 @@ lock=/tmp/fibre-recorder-update.lock # gone after a restart, if a run was cut sh
 mkdir "$lock" 2>/dev/null || { log "another update is running"; exit 0; }
 trap 'rmdir "$lock"' EXIT
 
+# On a Synology, Container Manager sends an email for every stop it didn't make
+# itself: "stopped unexpectedly". So it stops the recorder, through its own API,
+# before Compose replaces it (decision 39).
+dsm_stop() {
+	[ -x /usr/syno/bin/synowebapi ] || return 0
+	/usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method=stop version=1 name="\"${name#/}\"" 2>&1 | grep -q '"success" *: *true' ||
+		log "Container Manager didn't stop it; Compose does (an email may follow)"
+}
+
 # healthy waits up to three minutes for the container to be healthy, and
 # gives up at once when it isn't.
 healthy() {
@@ -37,8 +46,8 @@ if [ -z "$container" ]; then
 	log "there's no Fibre Recorder in $(pwd): start it once with \"docker compose up -d\""
 	exit 1
 fi
-read -r running old <<EOF2
-$(docker inspect --format '{{.State.Running}} {{.Image}}' "$container")
+read -r running old name <<EOF2
+$(docker inspect --format '{{.State.Running}} {{.Image}} {{.Name}}' "$container")
 EOF2
 if [ "$running" != true ]; then
 	log "it's stopped, so it stays as it is"
@@ -74,15 +83,7 @@ if ! snapshot=$(docker exec "$container" fibre-recorder backup); then
 fi
 [ -n "$previous" ] || log "the running version has no image any more, so there's no way back but the snapshot"
 
-# On a Synology, Container Manager sends an email for every stop it didn't make
-# itself: "stopped unexpectedly". So it stops the recorder, through its own API,
-# and Compose replaces a container that has stopped already (decision 39).
-dsm=/usr/syno/bin/synowebapi
-if [ -x "$dsm" ]; then
-	name=$(docker inspect --format '{{.Name}}' "$container")
-	"$dsm" --exec api=SYNO.Docker.Container method=stop version=1 name="\"${name#/}\"" 2>&1 | grep -q '"success" *: *true' ||
-		log "Container Manager didn't stop it, so Compose does, and Container Manager may send an email that it stopped unexpectedly"
-fi
+dsm_stop
 if docker compose up --detach "$service" && healthy; then
 	[ -z "$previous" ] || docker image rm "$previous" >/dev/null 2>&1 || true # and the old image, unless it has other names
 	log "updated: $(docker compose exec -T "$service" fibre-recorder version || echo "$image")"
@@ -92,6 +93,7 @@ log "the new version doesn't start properly. Its log:"
 docker compose logs --tail 50 "$service"
 if [ -n "$previous" ]; then
 	docker tag "$previous" "$image"
+	dsm_stop
 	if docker compose up --detach "$service" && healthy; then
 		log "the old version runs again"
 		exit 1

@@ -119,6 +119,8 @@ curl -s "http://127.0.0.1:$PORT/healthz"
 
 Repeat the second command until it says `healthy` (`starting` means wait). Docker 25 and later checks every two seconds at first; older versions, as on DSM 7.4, check after a minute for the first time, so allow three minutes. Don't use `docker compose up --wait`: some versions wait for ever. The third one says `{"status":"ok"}`. If not, see [If something fails](#if-something-fails).
 
+Later, to apply a change to `compose.yaml` on a Synology while the recorder runs: stop it through Container Manager first, as in [docker.md](docker.md#synology-the-email-stopped-unexpectedly), then `docker compose up -d`. Otherwise Container Manager emails the person that it "stopped unexpectedly".
+
 On a Synology with the firewall on (*Control Panel*, *Security*, *Firewall*), the person allows TCP on the port and UDP 5353 (Bonjour) for the local network. Without that, the app doesn't find the recorder.
 
 ## 7. Scheduled tasks
@@ -174,7 +176,6 @@ In a few lines:
 - the scheduled tasks, and where the backups are,
 - that `config` and the backups contain the admin token and the playlists' addresses, so they stay private,
 - that changes go into `compose.yaml` (Container Manager may show the project, but don't change it there),
-- on a Synology: after a change by hand (`docker compose up -d` with a running recorder), Container Manager sends an email that the container "stopped unexpectedly". That's harmless; `update.sh` stops it through Container Manager, so updates send none,
 - how to get a new pairing code: the command from [Pair](#8-pair).
 
 ## If something fails
@@ -187,7 +188,7 @@ In a few lines:
 | `no matching manifest` | A 32-bit system (e.g. Raspberry Pi OS 32-bit) | It doesn't run there. |
 | `healthy` and `ok`, but the app doesn't find it | Firewall, or another network (guest Wi-Fi, VLAN) | The person checks the firewall; or enter the address in the app. |
 | `update.sh` says `busy, next time` every night | Something records at 4:30 every night | Move the update task to another time. |
-| An email from the Synology: "Container fibre-recorder … stopped unexpectedly" | Container Manager reports every stop it didn't make itself, also a clean one by Compose | After a change by hand, nothing. After `update.sh`, its log says whether Container Manager stopped it; if not, the email is the only harm. If the recorder isn't running, look at the log. |
+| An email from the Synology: "Container fibre-recorder … stopped unexpectedly" | Container Manager reports every stop it didn't make itself, also a clean one by Compose ([more](docker.md#synology-the-email-stopped-unexpectedly)) | Harmless if the recorder runs; next time stop it through Container Manager first. If it doesn't run, look at the log. |
 | `update.sh` says `it's stopped` | The container doesn't run, or restarts again and again | Look at the log; the script doesn't update a recorder that isn't running. |
 
 The log: `docker logs --tail 100 fibre-recorder`. It never contains tokens or the playlists' addresses, so you can read it.
