@@ -20,43 +20,27 @@ jobs:
     environment: release # has the secrets
     permissions:
       contents: read
-    outputs:
-      image: ${{ steps.check.outputs.image }}
-      stable: ${{ steps.check.outputs.stable }}
-      version: ${{ steps.check.outputs.version }}
-      newest: ${{ steps.check.outputs.newest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
+      - run: .github/release-env.sh
       - name: Check the tag and the secrets
-        id: check
         run: |
           grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$' <<<"$GITHUB_REF_NAME" ||
             { echo "::error::$GITHUB_REF_NAME isn't a version like v1.2.3 or v1.2.3-rc.1"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
             { echo "::error::the tag isn't on main"; exit 1; }
-          case $GITHUB_REF_NAME in *-*) stable=false ;; *) stable=true ;; esac
-          # "latest" and the formula never go back to an older version, neither
-          # for a fix of one nor when its run is repeated.
-          newest=false
-          [ "$(git tag --list 'v*' | grep -v -e - | sort -V | tail -1)" != "$GITHUB_REF_NAME" ] || newest=true
           missing=
           for name in DOCKERHUB_USERNAME DOCKERHUB_TOKEN MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_ISSUER_ID MACOS_NOTARY_KEY_ID MACOS_NOTARY_KEY HOMEBREW_TAP_KEY; do
             [ -n "$(printenv "$name")" ] || missing="$missing $name"
           done
           if [ -n "$missing" ]; then
-            $stable && { echo "::error::a release needs the secrets$missing"; exit 1; }
+            $STABLE && { echo "::error::a release needs the secrets$missing"; exit 1; }
             echo "::notice::a prerelease without$missing"
           fi
-          {
-            echo "image=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr "[:upper:]" "[:lower:]")"
-            echo "stable=$stable"
-            echo "version=${GITHUB_REF_NAME#v}"
-            echo "newest=$newest"
-          } >> "$GITHUB_OUTPUT"
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -110,13 +94,13 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ${{ needs.prepare.outputs.image }}
-      STABLE: ${{ needs.prepare.outputs.stable }}
       DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/fibre-recorder
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - run: .github/release-env.sh
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -140,7 +124,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,"name=${{ env.IMAGE }}${{ env.STABLE == 'true' && format(',{0}', env.DOCKERHUB_IMAGE) || '' }}",push-by-digest=true,name-canonical=true,push=true
           build-args: |
-            VERSION=${{ needs.prepare.outputs.version }}
+            VERSION=${{ env.VERSION }}
             COMMIT=${{ github.sha }}
           provenance: mode=max
           sbom: true
@@ -154,29 +138,26 @@ jobs:
         with:
           name: digest-${{ strategy.job-index }}
           path: digests/*
-          retention-days: 1
+          retention-days: 30 # for "Re-run failed jobs"
           overwrite: true # the job runs again
 
   release:
-    needs: [prepare, tested, ci, image]
-    # ci is skipped when main tested this commit.
-    if: ${{ !cancelled() && needs.image.result == 'success' && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
+    needs: [tested, ci, image]
+    # Tested: on main (ci is skipped then), or by ci here.
+    if: ${{ !cancelled() && needs.image.result == 'success' && needs.tested.result == 'success' && (needs.tested.outputs.tested == 'true' || needs.ci.result == 'success') }}
     runs-on: ubuntu-latest
     environment: release # has the secrets
     permissions:
       contents: write # the GitHub release
       packages: write # ghcr.io
     env:
-      IMAGE: ${{ needs.prepare.outputs.image }}
-      STABLE: ${{ needs.prepare.outputs.stable }}
       DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/fibre-recorder
-      VERSION: ${{ needs.prepare.outputs.version }}
-      NEWEST: ${{ needs.prepare.outputs.newest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: .github/release-env.sh # anew: a newer version may have come meanwhile
 
       - name: compose.yaml, update.sh and backup.sh for this version
         run: |
@@ -216,6 +197,8 @@ jobs:
         id: image
         # Each registry from its own copies of the two images.
         run: |
+          set -- digests/*
+          [ $# -eq 2 ] || { echo "::error::$# images instead of one per processor"; exit 1; }
           images=$IMAGE
           [ "$STABLE" != true ] || images="$images $DOCKERHUB_IMAGE"
           for image in $images; do
@@ -223,7 +206,8 @@ jobs:
             # shellcheck disable=SC2046,SC2086 # one word each
             docker buildx imagetools create $tags $(for d in digests/*; do echo "$image@sha256:${d##*/}"; done)
           done
-          echo "digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -re .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
         env:
           META: ${{ steps.meta.outputs.json }}
 
