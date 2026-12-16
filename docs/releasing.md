@@ -20,6 +20,22 @@ The release builds only what it needs (decision 40). It doesn't run the tests ag
 
 A run that failed can be repeated ("Re-run failed jobs"). It replaces what it has already uploaded.
 
+## Once: pulling from Docker Hub as a user
+
+CI and the release pull BuildKit, Go and Debian from Docker Hub. Anonymously, that counts against the GitHub runner's address, which many share: Docker Hub limits it, and now and then blocks it for a while ("too many failed login attempts"). So both log in first, if these two **repository** secrets are there (Settings, *Secrets and variables*, *Actions*), and pull anonymously if not:
+
+| Secret | |
+|---|---|
+| `DOCKERHUB_USERNAME` | The Docker Hub account. |
+| `DOCKERHUB_READ_TOKEN` | A personal access token of that account with "Public Repo Read-only". |
+
+```bash
+gh secret set DOCKERHUB_USERNAME
+gh secret set DOCKERHUB_READ_TOKEN   # asks for the token; it isn't echoed
+```
+
+Pull requests from forks get no secrets, and pull anonymously. A stable release logs in with `DOCKERHUB_TOKEN` instead, a prerelease with the read-only token. If the `release` environment has a `DOCKERHUB_USERNAME` of its own, it is the name there too, so it must be the same account as the read-only token.
+
 ## Once, before the first release
 
 In this order, so that nobody else can start a release once the secrets are there. Rules and environments need GitHub Pro while the repository is private.
