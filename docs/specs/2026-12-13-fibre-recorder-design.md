@@ -322,7 +322,7 @@ Backups: back up `/config` with any file-level tool (Hyper Backup, rsync). The l
 
 ### 10.2 Mac
 
-Universal binary, Developer ID signed and notarised. Homebrew tap: `brew install OWNER/tap/fibre-recorder` (depends on `ffmpeg`), `brew services start fibre-recorder` runs it under launchd. Data: `~/Library/Application Support/Fibre Recorder`; recordings default to `~/Movies/Fibre Recorder`.
+Universal binary, Developer ID signed and notarised. Homebrew tap: `brew install ralph/tap/fibre-recorder` (depends on `ffmpeg`), `brew services start fibre-recorder` runs it under launchd. Data: `~/Library/Application Support/Fibre Recorder`; recordings default to `~/Movies/Fibre Recorder`.
 
 ### 10.3 Linux binary
 
@@ -332,7 +332,7 @@ Tarballs for `amd64` and `arm64`. Needs `ffmpeg` and `ffprobe` on `PATH` (checke
 
 GitHub Actions on a protected SemVer tag `vX.Y.Z` on `main`: buildx for the images, GoReleaser for the archives (decision 32). CI gates run first. A prerelease works without the secrets, with its image on GHCR only and an unsigned Mac binary; a stable one needs all of them. Outputs:
 
-- Docker images for both architectures, pushed to **Docker Hub** (`OWNER/fibre-recorder`) and **GHCR** (`ghcr.io/OWNER/fibre-recorder`): tag `X.Y.Z`, and `X.Y`, `X` and `latest` for the highest stable version only. Prereleases get their exact tag, on GHCR only. SBOM and provenance attestations.
+- Docker images for both architectures, pushed to **Docker Hub** (`OWNER/fibre-recorder`) and **GHCR** (`ghcr.io/ralph/fibre-recorder`): tag `X.Y.Z`, and `X.Y`, `X` and `latest` for the highest stable version only. Prereleases get their exact tag, on GHCR only. SBOM and provenance attestations.
 - GitHub Release with Linux `amd64`/`arm64` and macOS universal archives, `checksums.txt`, `compose.yaml`, `openapi.yaml`, and generated release notes with the image's digest.
 - Homebrew tap formula update (highest stable version only).
 
@@ -386,5 +386,5 @@ Not part of this repository; listed so the API serves it. Pair (Bonjour or addre
 ## 16. Open questions
 
 - License: MIT proposed (handover); confirm before the public release.
-- Docker Hub namespace and GitHub owner for the public repository (`OWNER` placeholders until then).
+- Docker Hub namespace for the public images (`OWNER` placeholder until then). The GitHub owner is `ralph`.
 - Default HLS variant choice (§6.2): built as highest bandwidth ≤ 1080p with the `sources.max_height` setting (decision 26c); confirm the default before the first release.
