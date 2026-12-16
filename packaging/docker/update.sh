@@ -20,9 +20,11 @@ trap 'rmdir "$lock"' EXIT
 # On a Synology, Container Manager sends an email for every stop it didn't make
 # itself: "stopped unexpectedly". So it stops the recorder, through its own API,
 # before Compose replaces it (decision 39).
+# Only a running one: one that has exited needs no stop.
 dsm_stop() {
 	[ -x /usr/syno/bin/synowebapi ] || return 0
-	/usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method=stop version=1 name="\"${name#/}\"" 2>&1 | grep -q '"success" *: *true' ||
+	[ "$(docker inspect --format '{{.State.Running}}' "${name#/}" 2>/dev/null)" = true ] || return 0
+	timeout 120 /usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method=stop version=1 name="\"${name#/}\"" 2>&1 | grep -q '"success" *: *true' ||
 		log "Container Manager didn't stop it; Compose does (an email may follow)"
 }
 
