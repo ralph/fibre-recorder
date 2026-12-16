@@ -77,6 +77,15 @@ func wantScript(t *testing.T, l *Live, want string, wantErr error) {
 // A "|" puts a discontinuity before the next one and restarts its
 // timestamps at 1000 s.
 func segments(tags string, at, length time.Duration, audio bool) []streams.Segment {
+	return makeSegments(tags, at, length, func(at time.Duration, tag byte) []byte { return streams.Packets(at, audio, tag) })
+}
+
+// packedSegments is segments of packed audio.
+func packedSegments(tags string, at, length time.Duration) []streams.Segment {
+	return makeSegments(tags, at, length, streams.PackedAAC)
+}
+
+func makeSegments(tags string, at, length time.Duration, data func(time.Duration, byte) []byte) []streams.Segment {
 	var out []streams.Segment
 	jump := false
 	for _, tag := range []byte(tags) {
@@ -84,7 +93,7 @@ func segments(tags string, at, length time.Duration, audio bool) []streams.Segme
 			jump, at = true, 1000*time.Second
 			continue
 		}
-		out = append(out, streams.Segment{Data: streams.Packets(at, audio, tag), Duration: length, Discontinuity: jump})
+		out = append(out, streams.Segment{Data: data(at, tag), Duration: length, Discontinuity: jump})
 		at += length
 		jump = false
 	}
@@ -848,20 +857,25 @@ func TestSeparateAudio(t *testing.T) {
 		video, audio             string
 		audioAt, audioLen        time.Duration
 		publishVideo, publishAud int
-		dated                    bool
+		dated, packed            bool
 		want                     string
 	}{
 		// Video starts at C (4 s). Audio segments are 3 s long and numbered
 		// on their own: b covers 3 to 6 s.
-		"by timestamp": {"ABCDEF", "abcd", 0, 3000 * ms, 5, 3, false, "|CbDcEdF"},
-		"by date":      {"ABCDEF", "abcd", 0, 3000 * ms, 5, 3, true, "|CbDcEdF"},
+		"by timestamp": {"ABCDEF", "abcd", 0, 3000 * ms, 5, 3, false, false, "|CbDcEdF"},
+		"by date":      {"ABCDEF", "abcd", 0, 3000 * ms, 5, 3, true, false, "|CbDcEdF"},
+		// Packed audio (bare AAC) is lined up the same way.
+		"packed, by timestamp": {"ABCDEF", "abcd", 0, 3000 * ms, 5, 3, false, true, "|CbDcEdF"},
+		"packed, by date":      {"ABCDEF", "abcd", 0, 3000 * ms, 5, 3, true, true, "|CbDcEdF"},
 		// The audio playlist goes back much further, or only starts later.
-		"long audio window": {"ABCDEF", "abcdefghijkl", 0, 1000 * ms, 5, 12, false, "|CefDghEijFkl"},
-		"late audio":        {"ABCDEF", "bcd", 3000 * ms, 3000 * ms, 3, 1, false, "|ABbCDcEdF"},
+		"long audio window": {"ABCDEF", "abcdefghijkl", 0, 1000 * ms, 5, 12, false, false, "|CefDghEijFkl"},
+		"late audio":        {"ABCDEF", "bcd", 3000 * ms, 3000 * ms, 3, 1, false, false, "|ABbCDcEdF"},
+		"packed, late":      {"ABCDEF", "bcd", 3000 * ms, 3000 * ms, 3, 1, false, true, "|ABbCDcEdF"},
 		// Both change over at once; the audio segment before belongs to the
 		// old run.
-		"discontinuity":       {"ABC|DEF", "abc|def", 0, 2000 * ms, 3, 3, false, "|AaBbCc|DdEeFf"},
-		"discontinuity, date": {"ABC|DEF", "abc|def", 0, 2000 * ms, 3, 3, true, "|AaBbCc|DdEeFf"},
+		"discontinuity":         {"ABC|DEF", "abc|def", 0, 2000 * ms, 3, 3, false, false, "|AaBbCc|DdEeFf"},
+		"discontinuity, date":   {"ABC|DEF", "abc|def", 0, 2000 * ms, 3, 3, true, false, "|AaBbCc|DdEeFf"},
+		"packed, discontinuity": {"ABC|DEF", "abc|def", 0, 2000 * ms, 3, 3, false, true, "|AaBbCc|DdEeFf"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -869,6 +883,9 @@ func TestSeparateAudio(t *testing.T) {
 				s := streams.NewServer(t)
 				v := &streams.Playlist{Segments: segments(c.video, 0, 2*time.Second, false), First: 100, PerLoad: 1}
 				a := &streams.Playlist{Segments: segments(c.audio, c.audioAt, c.audioLen, true), First: 7, PerLoad: 1}
+				if c.packed {
+					a.Segments = packedSegments(c.audio, c.audioAt, c.audioLen)
+				}
 				if c.dated {
 					date(v.Segments, streams.Start)
 					date(a.Segments, streams.Start.Add(c.audioAt))
@@ -884,6 +901,37 @@ func TestSeparateAudio(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The timestamps of video and packed audio restart at the same moment, every
+// 26.5 hours: the audio stays lined up.
+func TestSeparatePackedAudioAcrossTheWrap(t *testing.T) {
+	t.Parallel()
+	wrap := (1 << 33) * time.Second / 90_000
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		v := &streams.Playlist{Segments: segments("ABCDEF", wrap-5*time.Second, 2*time.Second, false), First: 100, PerLoad: 1}
+		a := &streams.Playlist{Segments: packedSegments("abcd", wrap-5*time.Second, 3*time.Second), First: 7, PerLoad: 1}
+		v.Publish(5)
+		a.Publish(3)
+		master(s, v, a)
+		wantScript(t, start(t, options(s, "/ch1.m3u8")), "|CbDcEdF", io.EOF)
+	})
+}
+
+// A packed audio segment without its timestamp goes on after the one before.
+func TestSeparatePackedAudioWithoutATimestamp(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := streams.NewServer(t)
+		v := &streams.Playlist{Segments: date(segments("ABCDEF", 0, 2*time.Second, false), streams.Start), First: 100, PerLoad: 1}
+		a := &streams.Playlist{Segments: date(packedSegments("abcd", 0, 3*time.Second), streams.Start), First: 7, PerLoad: 1}
+		a.Segments[2].Data = streams.ADTS(100, 'c')
+		v.Publish(5)
+		a.Publish(3)
+		master(s, v, a)
+		wantScript(t, start(t, options(s, "/ch1.m3u8")), "|CbDcEdF", io.EOF)
+	})
 }
 
 func TestSeparateAudioAfterAHole(t *testing.T) {
