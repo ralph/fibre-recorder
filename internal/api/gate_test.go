@@ -36,6 +36,8 @@ func TestGate(t *testing.T) {
 		{"lan: tailscale client", lan, "/healthz", "100.101.102.103:1", nil, 200, ""},
 		{"lan: ULA client", lan, "/healthz", "[fd12::5]:1", nil, 200, ""},
 		{"lan: public client", lan, "/healthz", "203.0.113.9:1", nil, 403, "public_address_refused"},
+		{"lan: public IPv6 client at home", lan, "/healthz", "[2001:db8:1:2::9]:1", nil, 200, ""},
+		{"lan: public IPv6 client next door", lan, "/healthz", "[2001:db8:1:3::9]:1", nil, 403, "public_address_refused"},
 		{"lan: mapped public client", lan, "/healthz", "[::ffff:203.0.113.9]:1", nil, 403, "public_address_refused"},
 		{"lan: forwarded public client", lanBehindProxy, "/healthz", "192.168.1.2:1", map[string]string{"X-Forwarded-For": "203.0.113.9"}, 403, "public_address_refused"},
 		{"lan: spoofed header from a non-proxy", lan, "/healthz", "192.168.1.10:1", map[string]string{"X-Forwarded-For": "203.0.113.9"}, 200, ""},

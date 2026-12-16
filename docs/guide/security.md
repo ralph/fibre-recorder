@@ -19,7 +19,7 @@ What the recorder protects, against whom, and what it can't do.
 
 ## At home (the default)
 
-With `exposure = "lan"`, requests from addresses on the internet are refused, even if a port of your router is forwarded by accident. This relies on seeing the real address. A program in between hides it: Docker with `ports:` and IPv6, or rootless Docker (see [Docker](docker.md#without-the-hosts-network)), or a proxy on your network.
+With `exposure = "lan"`, requests from addresses on the internet are refused, even if a port of your router is forwarded by accident. Your own network's IPv6 addresses count as home, although they are public. This relies on seeing the real address. A program in between hides it: Docker with `ports:` and IPv6, or rootless Docker (see [Docker](docker.md#without-the-hosts-network)), or a proxy on your network.
 
 Requests aren't encrypted at home. Somebody who can read your network's traffic can read the tokens. If you don't trust your network, use https or a VPN.
 

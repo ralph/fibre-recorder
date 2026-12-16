@@ -2,6 +2,7 @@ package netaddr
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -26,5 +27,32 @@ func TestIsPublic(t *testing.T) {
 		if got := IsPublic(netip.MustParseAddr(in)); got != want {
 			t.Errorf("IsPublic(%s) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+func TestOnLink(t *testing.T) {
+	local := []netip.Prefix{
+		netip.MustParsePrefix("2001:db8:1:2::/64"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("2001:db8::/32"), // too wide: not a home network
+		netip.MustParsePrefix("198.51.0.0/15"), // the same
+	}
+	for in, want := range map[string]bool{
+		"2001:db8:1:2::9": true, "203.0.113.77": true, "::ffff:203.0.113.77": true,
+		"2001:db8:1:3::9": false, "203.0.114.1": false, "2001:db8:7::1": false, "198.51.100.1": false,
+	} {
+		if got := OnLink(netip.MustParseAddr(in), local); got != want {
+			t.Errorf("OnLink(%s) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestLocalNetworks(t *testing.T) {
+	local, err := LocalNetworks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(local, netip.MustParsePrefix("127.0.0.0/8")) {
+		t.Errorf("loopback's network isn't among %v", local)
 	}
 }

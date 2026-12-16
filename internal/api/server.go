@@ -3,6 +3,7 @@ package api
 import (
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sync/atomic"
 
 	"fibre-recorder/internal/auth"
@@ -27,11 +28,14 @@ type Deps struct {
 	ServerID   string
 	Log        *slog.Logger
 	Clock      clock.Clock
+	// LocalNetworks are the networks the host is on; nil: its interfaces'.
+	LocalNetworks func() []netip.Prefix
 }
 
 type server struct {
 	Deps
 	proxies atomic.Pointer[proxySet] // trusted_proxies parsed for the current settings
+	local   atomic.Pointer[localSet] // LocalNetworks, looked at now and then
 }
 
 // access is who may call a route. NewHandler applies it, so a route can't

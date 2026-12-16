@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/netaddr"
@@ -22,7 +23,8 @@ func clientIP(r *http.Request) netip.Addr {
 // gate applies the exposure mode (spec §8.1, decision 18) before any route:
 //   - the client address is the TCP peer, or behind a trusted proxy the
 //     right-most X-Forwarded-For entry that isn't a trusted proxy;
-//   - exposure "lan" refuses public client addresses;
+//   - exposure "lan" refuses public client addresses, unless they're in a
+//     network the host is on (IPv6 at home);
 //   - exposure "internet" with trusted_proxies is proxy-only: other peers are
 //     refused (except /healthz from loopback, for the container health
 //     check) and proxied requests must say X-Forwarded-Proto: https.
@@ -51,12 +53,40 @@ func (s *server) gate(next http.Handler) http.Handler {
 		case cfg.Exposure == "internet" && fromProxy && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"):
 			problem(w, http.StatusForbidden, codeHTTPSRequired, "use https")
 			return
-		case cfg.Exposure == "lan" && netaddr.IsPublic(client):
+		case cfg.Exposure == "lan" && netaddr.IsPublic(client) && !netaddr.OnLink(client, s.localNetworks()):
 			problem(w, http.StatusForbidden, codePublicAddressRefused, `exposure is "lan": requests from public addresses are refused`)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientKey{}, client)))
 	})
+}
+
+// localSet is the host's networks as seen at one time.
+type localSet struct {
+	at       time.Time
+	prefixes []netip.Prefix
+}
+
+// localEvery is how long the host's networks are taken as they were: a new
+// IPv6 prefix from the provider counts after that long.
+const localEvery = 30 * time.Second
+
+// localNetworks are the networks the host is on (Deps.LocalNetworks, or the
+// interfaces', looked at every localEvery). Without them, none.
+func (s *server) localNetworks() []netip.Prefix {
+	if s.LocalNetworks != nil {
+		return s.LocalNetworks()
+	}
+	now := time.Now()
+	if l := s.local.Load(); l != nil && now.Sub(l.at) < localEvery {
+		return l.prefixes
+	}
+	prefixes, err := netaddr.LocalNetworks()
+	if err != nil {
+		s.Log.Warn("can't list the network interfaces", "err", err)
+	}
+	s.local.Store(&localSet{at: now, prefixes: prefixes})
+	return prefixes
 }
 
 func peerAddr(r *http.Request) netip.Addr {
