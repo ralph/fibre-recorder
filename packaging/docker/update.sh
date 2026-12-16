@@ -20,14 +20,28 @@ trap 'rmdir "$lock"' EXIT
 # On a Synology, Container Manager sends an email for every stop it didn't make
 # itself: "stopped unexpectedly". So it stops the recorder, through its own API,
 # before Compose replaces it (decision 39): the service's container as it runs
-# now, as a name may change; one that has exited needs no stop.
+# now, as a name may change; one that has exited needs no stop. dsm is the name
+# of the one it stopped.
+synowebapi=/usr/syno/bin/synowebapi
 dsm_stop() {
-	[ -x /usr/syno/bin/synowebapi ] || return 0
+	[ -x "$synowebapi" ] || return 0
 	current=$(docker compose ps --quiet "$service")
 	[ -n "$current" ] || return 0
 	name=$(docker inspect --format '{{.Name}}' "$current")
-	timeout 120 /usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method=stop version=1 name="\"${name#/}\"" 2>&1 | grep -q '"success" *: *true' ||
+	dsm=${name#/}
+	dsm_call stop "$dsm" | grep -q '"success" *: *true' ||
 		log "Container Manager didn't stop it; Compose does (an email may follow)"
+}
+# Once it's healthy again: Container Manager would take it for stopped on
+# purpose and keep quiet about a crash (decision 39).
+dsm_running() {
+	[ -n "${dsm:-}" ] || return 0
+	dsm_call start "$dsm" >/dev/null || true # an error, but it takes note
+	! grep -q '"enabled" *: *false' "/var/packages/ContainerManager/etc/$dsm.config" 2>/dev/null ||
+		log "Container Manager takes it for stopped on purpose and won't report a crash: stop and start it there once"
+}
+dsm_call() {
+	timeout 120 "$synowebapi" --exec api=SYNO.Docker.Container method="$1" version=1 name="\"$2\"" 2>&1
 }
 
 # healthy waits up to three minutes for the container to be healthy, and
@@ -91,6 +105,7 @@ dsm_stop
 if docker compose up --detach "$service" && healthy; then
 	[ -z "$previous" ] || docker image rm "$previous" >/dev/null 2>&1 || true # and the old image, unless it has other names
 	log "updated: $(docker compose exec -T "$service" fibre-recorder version || echo "$image")"
+	dsm_running
 	exit 0
 fi
 log "the new version doesn't start properly. Its log:"
@@ -98,6 +113,7 @@ docker compose logs --tail 50 "$service" || true
 # Stopped, but not replaced: Compose didn't get that far.
 if docker start "$container" >/dev/null 2>&1 && healthy; then
 	log "the old version runs again"
+	dsm_running
 	exit 1
 fi
 if [ -n "$previous" ]; then
@@ -105,6 +121,7 @@ if [ -n "$previous" ]; then
 	dsm_stop
 	if docker compose up --detach "$service" && healthy; then
 		log "the old version runs again"
+		dsm_running
 		exit 1
 	fi
 fi
