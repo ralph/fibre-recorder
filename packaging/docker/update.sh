@@ -20,28 +20,28 @@ trap 'rmdir "$lock"' EXIT
 # On a Synology, Container Manager sends an email for every stop it didn't make
 # itself: "stopped unexpectedly". So it stops the recorder, through its own API,
 # before Compose replaces it (decision 39): the service's container as it runs
-# now, as a name may change; one that has exited needs no stop.
+# now, as a name may change; one that has exited needs no stop. dsm is the name
+# of the one it stopped.
+synowebapi=/usr/syno/bin/synowebapi
 dsm_stop() {
-	[ -x /usr/syno/bin/synowebapi ] || return 0
+	[ -x "$synowebapi" ] || return 0
 	current=$(docker compose ps --quiet "$service")
 	[ -n "$current" ] || return 0
-	dsm=$(docker inspect --format '{{.Name}}' "$current")
-	dsm=${dsm#/}
-	synowebapi_call stop | grep -q '"success" *: *true' ||
+	name=$(docker inspect --format '{{.Name}}' "$current")
+	dsm=${name#/}
+	dsm_call stop "$dsm" | grep -q '"success" *: *true' ||
 		log "Container Manager didn't stop it; Compose does (an email may follow)"
 }
-# After a stop through Container Manager, it takes the recorder for one stopped
-# on purpose, and would keep quiet about a crash: a start through it, once the
-# recorder is healthy, tells it otherwise. It answers with an error then, as it
-# asks for the replaced container, but takes note in its profile.
+# Once it's healthy again: Container Manager would take it for stopped on
+# purpose and keep quiet about a crash (decision 39).
 dsm_running() {
 	[ -n "${dsm:-}" ] || return 0
-	synowebapi_call start >/dev/null || true
+	dsm_call start "$dsm" >/dev/null || true # an error, but it takes note
 	grep -q '"enabled" *: *true' "/var/packages/ContainerManager/etc/$dsm.config" 2>/dev/null ||
 		log "Container Manager takes it for stopped on purpose and won't report a crash: stop and start it there once"
 }
-synowebapi_call() {
-	timeout 120 /usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method="$1" version=1 name="\"$dsm\"" 2>&1
+dsm_call() {
+	timeout 120 "$synowebapi" --exec api=SYNO.Docker.Container method="$1" version=1 name="\"$2\"" 2>&1
 }
 
 # healthy waits up to three minutes for the container to be healthy, and
