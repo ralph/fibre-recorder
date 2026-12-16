@@ -37,7 +37,7 @@ dsm_stop() {
 dsm_running() {
 	[ -n "${dsm:-}" ] || return 0
 	dsm_call start "$dsm" >/dev/null || true # an error, but it takes note
-	grep -q '"enabled" *: *true' "/var/packages/ContainerManager/etc/$dsm.config" 2>/dev/null ||
+	! grep -q '"enabled" *: *false' "/var/packages/ContainerManager/etc/$dsm.config" 2>/dev/null ||
 		log "Container Manager takes it for stopped on purpose and won't report a crash: stop and start it there once"
 }
 dsm_call() {
