@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://recorder.saltybytes.de/sitemap.xml

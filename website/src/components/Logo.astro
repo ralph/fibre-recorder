@@ -1,0 +1,12 @@
+---
+// Fibre Tuner's icon with a recording light: the TV with a red dot where the prism was.
+interface Props { class?: string }
+const { class: className } = Astro.props;
+---
+<svg class={className} viewBox="0 0 64 64" aria-hidden="true">
+  <rect width="64" height="64" rx="15" fill="#C9B6FA" />
+  <rect x="9" y="17" width="46" height="32" rx="8" fill="#fff" />
+  <rect x="13" y="21" width="32" height="24" rx="5" class="fill-screen" />
+  <circle cx="29" cy="33" r="6.5" class="fill-r1" />
+  <circle cx="50" cy="27" r="2.5" class="fill-knob" />
+</svg>

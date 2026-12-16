@@ -1,0 +1,25 @@
+---
+// The links every page ends with, and the trademark line. The legal notice and the privacy policy are the Fibre
+// Tuner site's (plan decision 3).
+import Logo from './Logo.astro';
+import { labels, legalURL, other, privacyURL, repoURL, routes, tunerURL, type Lang, type Ref } from '../data/site';
+
+interface Props { lang: Lang; ref: Ref }
+const { lang, ref } = Astro.props;
+const t = labels[lang];
+const o = other(lang);
+---
+<div class="mx-auto max-w-[1180px] border-t border-night-line pt-7 text-center text-[15px] text-on-night">
+  <a class="inline-flex items-center gap-2 font-display font-bold text-white no-underline hover:text-white" href={routes.home[lang]}>
+    <Logo class="size-7" />Fibre Recorder
+  </a>
+  <nav class="mt-4 flex flex-wrap justify-center gap-x-6 gap-y-2 [&_a]:text-on-night [&_a:hover]:text-white" aria-label={t.footerNav}>
+    <a href={routes.docs[lang]}>{t.docs}</a>
+    <a href={repoURL}>{t.github}</a>
+    <a href={tunerURL[lang]}>{t.tuner}</a>
+    <a href={privacyURL[lang]}>{t.privacy}</a>
+    <a href={legalURL[lang]}>{t.legal}</a>
+    <a href={routes[ref][o]} lang={o} hreflang={o} data-lang={o}>{labels[o].name}</a>
+  </nav>
+  <p class="mx-auto mt-5 max-w-[720px] text-[13px] text-on-night-muted">{t.trademark}</p>
+</div>

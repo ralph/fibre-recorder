@@ -1,0 +1,63 @@
+---
+// The guide page in one language (plan decision 6): sections with a list of contents, links to the full guides.
+import Base from '../layouts/Base.astro';
+import Nav from './Nav.astro';
+import Footer from './Footer.astro';
+import Runs from './Runs.astro';
+import { docs } from '../data/docs';
+import { guideURL, repoURL, type Lang } from '../data/site';
+
+interface Props { lang: Lang }
+const { lang } = Astro.props;
+const t = docs[lang];
+---
+<Base lang={lang} ref="docs" title={t.title} description={t.description}>
+  <header>
+    <Nav lang={lang} ref="docs" />
+    <div class="rainbow h-1.5" aria-hidden="true"></div>
+  </header>
+
+  <main id="main" class="mx-auto max-w-[760px] px-6 pt-16 pb-22">
+    <h1 class="text-[clamp(36px,5vw,56px)] font-extrabold tracking-[-0.02em]">{t.title}</h1>
+    <p class="mt-3 text-[18.5px] text-muted">{t.lead}</p>
+    <p class="mt-5 rounded-2xl border border-line bg-card px-5 py-4 text-[15px]"><strong class="text-r1">●</strong> {t.status}</p>
+
+    <nav class="mt-9 rounded-3xl border border-line bg-card px-[26px] py-[22px]" aria-labelledby="h-contents">
+      <h2 id="h-contents" class="font-sans text-[13px] font-bold tracking-[0.08em] text-muted uppercase">{t.contents}</h2>
+      <ol class="mt-3 grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
+        {t.sections.map((s) => <li><a href={`#${s.id}`}>{s.title}</a></li>)}
+      </ol>
+    </nav>
+
+    {t.sections.map((s) => (
+      <section aria-labelledby={s.id}>
+        <h2 id={s.id} class="mt-12 mb-3 scroll-mt-6 text-[26px] font-bold">{s.title}</h2>
+        {s.body.map((runs) => (
+          <p class="mt-3"><Runs runs={runs} /></p>
+        ))}
+        {s.code && (
+          <pre class="mt-4 overflow-x-auto rounded-2xl bg-night px-5 py-4 text-[15px] text-on-night"><code>{s.code}</code></pre>
+        )}
+        {s.list && (
+          <ul class="mt-4 grid list-disc gap-2 pl-6 marker:text-r5">
+            {s.list.map((runs) => <li><Runs runs={runs} /></li>)}
+          </ul>
+        )}
+      </section>
+    ))}
+
+    <section class="mt-14 rounded-3xl bg-night px-[26px] py-6 text-on-night" aria-labelledby="h-help">
+      <h2 id="h-help" class="text-[22px] font-bold text-white">{t.help.title}</h2>
+      <p class="mt-2">{t.help.text}</p>
+      <p class="mt-3 flex flex-wrap gap-x-6 gap-y-2 [&_a]:text-on-night [&_a:hover]:text-white">
+        <a href={guideURL(t.help.guide)}>{t.help.troubleshooting}</a>
+        <a href={`${repoURL}/issues`}>{t.help.link}</a>
+      </p>
+    </section>
+  </main>
+
+  <div class="rainbow h-1.5" aria-hidden="true"></div>
+  <footer class="bg-night px-[max(5vw,18px)] pt-10 pb-12">
+    <Footer lang={lang} ref="docs" />
+  </footer>
+</Base>

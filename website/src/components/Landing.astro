@@ -1,0 +1,123 @@
+---
+// The landing page in one language (plan decision 5). Static: the only motion is the hero's recording light.
+import Base from '../layouts/Base.astro';
+import Nav from './Nav.astro';
+import Footer from './Footer.astro';
+import Badge from './Badge.astro';
+import HeroRecorder from './HeroRecorder.astro';
+import Icon from './Icon.astro';
+import { home } from '../data/home';
+import { guideURL, repoURL, routes, tunerURL, type Lang } from '../data/site';
+
+interface Props { lang: Lang; root?: boolean }
+const { lang, root = false } = Astro.props;
+const t = home[lang];
+// Sections sit one under the other: each pads only its bottom; the first one and the footer pad their top too.
+const band = 'px-[max(5vw,18px)] pb-[clamp(48px,7vw,104px)]';
+const bandTop = 'pt-[clamp(48px,7vw,104px)]';
+const wrap = 'mx-auto max-w-[1180px]';
+const h2 = 'text-[clamp(30px,4vw,46px)] font-extrabold';
+const button = 'inline-flex min-h-12 items-center rounded-full px-6 font-semibold no-underline';
+---
+<Base lang={lang} ref="home" title={t.title} description={t.description} root={root}>
+  <header>
+    <Nav lang={lang} ref="home" />
+  </header>
+  <main id="main">
+  <div class="overflow-hidden bg-night px-[max(5vw,18px)] pt-[clamp(24px,4vw,56px)] pb-[clamp(32px,5vw,72px)] text-on-night">
+    <div class:list={[wrap, 'grid items-center gap-[clamp(16px,3vw,48px)] md:grid-cols-[6fr_6fr]']}>
+      <div>
+        <p class="mb-4 inline-block rounded-full border border-night-chip px-3.5 py-1 text-sm font-semibold text-r3">{t.status}</p>
+        <h1 class="text-[clamp(40px,5.6vw,72px)] font-extrabold text-white">{t.headline}</h1>
+        <p class="mt-5 mb-8 max-w-[34em] text-[18.5px]">{t.lead}</p>
+        <div class="flex flex-wrap items-center gap-3.5">
+          <a class:list={[button, 'bg-white text-night hover:bg-on-night hover:text-night']} href={routes.docs[lang]}>{t.start}</a>
+          <a class:list={[button, 'border border-night-chip text-on-night hover:bg-night-chip hover:text-white']} href={repoURL}>{t.source}</a>
+        </div>
+      </div>
+      <div class="mx-auto w-full max-w-[560px]">
+        <HeroRecorder label={t.heroAlt} />
+      </div>
+    </div>
+  </div>
+  <div class="rainbow h-1.5" aria-hidden="true"></div>
+
+    <section class:list={[band, bandTop]} aria-labelledby="h-companion">
+      <div class={wrap}>
+        <div class="max-w-[700px]">
+          <h2 id="h-companion" class={h2}>{t.companion.title}</h2>
+          <p class="mt-3.5 text-muted">{t.companion.text}</p>
+        </div>
+        <ol class="mt-10 grid gap-[18px] md:grid-cols-3">
+          {t.companion.steps.map((step, k) => (
+            <li class="rounded-3xl border border-line bg-card p-[26px]">
+              <span class="grid size-11 place-items-center rounded-full bg-night font-display text-xl font-extrabold text-white" aria-hidden="true">{k + 1}</span>
+              <h3 class="mt-[18px] mb-2 text-[21px] font-semibold">{step.title}</h3>
+              <p class="text-muted">{step.text}</p>
+            </li>
+          ))}
+        </ol>
+        <div class="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
+          <Badge lang={lang} />
+          <a href={tunerURL[lang]}>{t.companion.link}</a>
+        </div>
+        <p class="mt-4 max-w-[700px] text-[15px] text-muted">{t.companion.later}</p>
+      </div>
+    </section>
+
+    <section class={band} aria-labelledby="h-feat">
+      <div class={wrap}>
+        <h2 id="h-feat" class={h2}>{t.features.title}</h2>
+        <div class="mt-10 grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-[18px]">
+          {t.features.items.map((item) => (
+            <article class="group rounded-3xl border border-line bg-card p-[26px]">
+              <div class="grid size-14 place-items-center rounded-2xl bg-bg transition-transform duration-[350ms] ease-[cubic-bezier(.3,1.6,.5,1)] group-hover:-rotate-[8deg] group-hover:scale-[1.08] motion-reduce:transition-none">
+                <Icon name={item.icon} class="size-[30px] stroke-ink" />
+              </div>
+              <h3 class="mt-[18px] mb-2 text-[21px] font-semibold">{item.title}</h3>
+              <p class="text-muted">{item.text}</p>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    <section class={band} aria-labelledby="h-where">
+      <div class={wrap}>
+        <div class="max-w-[700px]">
+          <h2 id="h-where" class={h2}>{t.where.title}</h2>
+          <p class="mt-3.5 text-muted">{t.where.text}</p>
+        </div>
+        <ul class="mt-10 grid gap-[18px] md:grid-cols-3">
+          {t.where.items.map((item) => (
+            <li>
+              <a class="block h-full rounded-3xl border border-line bg-card p-[26px] no-underline hover:border-link" href={guideURL(item.page)}>
+                <strong class="block font-display text-[24px] text-ink">{item.name} →</strong>
+                <span class="mt-1 block text-muted">{item.text}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+        <p class="mt-6 text-muted"><a href={guideURL('agents.md')}>{t.where.agent}</a></p>
+      </div>
+    </section>
+
+    <section class={band} aria-labelledby="h-channels">
+      <div class="mx-auto max-w-[760px]">
+        <h2 id="h-channels" class={h2}>{t.channels.title}</h2>
+        <p class="mt-4 font-display text-[clamp(24px,3vw,32px)] leading-tight font-extrabold">{t.channels.answer}</p>
+        <p class="mt-3.5 text-muted">{t.channels.text}</p>
+      </div>
+    </section>
+  </main>
+
+  <div class="rainbow h-1.5" aria-hidden="true"></div>
+  <footer class:list={[band, bandTop, 'bg-night text-center text-on-night']} aria-labelledby="h-open">
+    <div class={wrap}>
+      <h2 id="h-open" class:list={[h2, 'text-white']}>{t.open.title}</h2>
+      <p class="mx-auto mt-4 max-w-[560px]">{t.open.text}</p>
+      <p class="mt-7 mb-14"><a class:list={[button, 'bg-white text-night hover:bg-on-night hover:text-night']} href={repoURL}>{t.open.link}</a></p>
+      <Footer lang={lang} ref="home" />
+    </div>
+  </footer>
+</Base>
