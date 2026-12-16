@@ -1,5 +1,8 @@
 # A tag vX.Y.Z makes a release: images, archives, the Homebrew formula
-# (decision 16). What has to be set up once: docs/releasing.md.
+# (decision 16). What has to be set up once: docs/releasing.md. It builds only
+# what a release needs (decision 40): the tests ran on main for this commit,
+# and each image is built on a machine of its own processor, while the
+# release waits for those tests.
 name: release
 
 on:
@@ -12,47 +15,32 @@ permissions:
 concurrency: release
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-
-  release:
-    needs: ci
+  prepare:
     runs-on: ubuntu-latest
     environment: release # has the secrets
     permissions:
-      contents: write # the GitHub release
-      packages: write # ghcr.io
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
+      - run: .github/release-env.sh
       - name: Check the tag and the secrets
         run: |
-          echo "$GITHUB_REF_NAME" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$' ||
+          grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$' <<<"$GITHUB_REF_NAME" ||
             { echo "::error::$GITHUB_REF_NAME isn't a version like v1.2.3 or v1.2.3-rc.1"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
             { echo "::error::the tag isn't on main"; exit 1; }
-          case $GITHUB_REF_NAME in *-*) stable=false ;; *) stable=true ;; esac
-          # "latest" and the formula never go back to an older version, neither
-          # for a fix of one nor when its run is repeated.
-          newest=false
-          [ "$(git tag --list 'v*' | grep -v -e - | sort -V | tail -1)" != "$GITHUB_REF_NAME" ] || newest=true
           missing=
           for name in DOCKERHUB_USERNAME DOCKERHUB_TOKEN MACOS_SIGN_P12 MACOS_SIGN_PASSWORD MACOS_NOTARY_ISSUER_ID MACOS_NOTARY_KEY_ID MACOS_NOTARY_KEY HOMEBREW_TAP_KEY; do
             [ -n "$(printenv "$name")" ] || missing="$missing $name"
           done
           if [ -n "$missing" ]; then
-            $stable && { echo "::error::a release needs the secrets$missing"; exit 1; }
+            $STABLE && { echo "::error::a release needs the secrets$missing"; exit 1; }
             echo "::notice::a prerelease without$missing"
           fi
-          {
-            echo "IMAGE=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr "[:upper:]" "[:lower:]")"
-            echo "STABLE=$stable"
-            echo "VERSION=${GITHUB_REF_NAME#v}"
-            echo "NEWEST=$newest"
-          } >> "$GITHUB_ENV"
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -63,6 +51,114 @@ jobs:
           MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
           HOMEBREW_TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
 
+  # The tests, while the images are built: main's run of ci.yml for this
+  # commit, which may still be going; without one that passed, ci here.
+  tested:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      tested: ${{ steps.tested.outputs.tested }}
+    steps:
+      - name: Tested on main
+        id: tested
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&per_page=1" --jq '.workflow_runs[0].id // empty')
+          tested=false
+          if [ -n "$run" ] && gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status --interval 10 >/dev/null; then
+            tested=true
+          fi
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          $tested || echo "::notice::no run of ci.yml on main passed for this commit, so the release runs it"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  ci:
+    needs: tested
+    if: needs.tested.outputs.tested != 'true'
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    needs: prepare
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    env:
+      DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/fibre-recorder
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: .github/release-env.sh
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.STABLE == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta # its labels; release gives the tags
+        with:
+          images: ${{ env.IMAGE }}
+      # This processor's image, by its digest only; release names both.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,"name=${{ env.IMAGE }}${{ env.STABLE == 'true' && format(',{0}', env.DOCKERHUB_IMAGE) || '' }}",push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+      - name: The digest, for release
+        run: |
+          mkdir digests
+          touch "digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ strategy.job-index }}
+          path: digests/*
+          retention-days: 30 # for "Re-run failed jobs"
+          overwrite: true # the job runs again
+
+  release:
+    needs: [tested, ci, image]
+    # Tested: on main (ci is skipped then), or by ci here.
+    if: ${{ !cancelled() && needs.image.result == 'success' && needs.tested.result == 'success' && (needs.tested.outputs.tested == 'true' || needs.ci.result == 'success') }}
+    runs-on: ubuntu-latest
+    environment: release # has the secrets
+    permissions:
+      contents: write # the GitHub release
+      packages: write # ghcr.io
+    env:
+      DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/fibre-recorder
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: .github/release-env.sh # anew: a newer version may have come meanwhile
+
       - name: compose.yaml, update.sh and backup.sh for this version
         run: |
           mkdir release
@@ -70,7 +166,11 @@ jobs:
             packaging/docker/release.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$f" > "release/$f"
           done
 
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -87,24 +187,29 @@ jobs:
         with:
           images: |
             ${{ env.IMAGE }}
-            name=${{ secrets.DOCKERHUB_USERNAME }}/fibre-recorder,enable=${{ env.STABLE }}
+            name=${{ env.DOCKERHUB_IMAGE }},enable=${{ env.STABLE }}
           flavor: latest=${{ env.NEWEST }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ env.NEWEST }}
             type=semver,pattern={{major}},enable=${{ env.NEWEST == 'true' && !startsWith(github.ref_name, 'v0.') }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - name: One image for both processors, with the release's tags
         id: image
-        with:
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ env.VERSION }}
-            COMMIT=${{ github.sha }}
-          provenance: mode=max
-          sbom: true
+        # Each registry from its own copies of the two images.
+        run: |
+          set -- digests/*
+          [ $# -eq 2 ] || { echo "::error::$# images instead of one per processor"; exit 1; }
+          images=$IMAGE
+          [ "$STABLE" != true ] || images="$images $DOCKERHUB_IMAGE"
+          for image in $images; do
+            tags=$(jq -r --arg image "$image" '.tags[] | select(startswith($image + ":")) | "--tag=" + .' <<<"$META")
+            # shellcheck disable=SC2046,SC2086 # one word each
+            docker buildx imagetools create $tags $(for d in digests/*; do echo "$image@sha256:${d##*/}"; done)
+          done
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -re .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        env:
+          META: ${{ steps.meta.outputs.json }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
