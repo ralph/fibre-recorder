@@ -3,7 +3,7 @@
 # then it tries again next time. Keep it next to compose.yaml and run it once
 # a day as a scheduled task, as root. Without a new image it changes nothing.
 # Usage: update.sh [FOLDER WITH compose.yaml]
-# Guide: https://github.com/OWNER/fibre-recorder/blob/main/docs/guide/docker.md#updates
+# Guide: https://github.com/ralph/fibre-recorder/blob/main/docs/guide/docker.md#updates
 set -eu
 PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH # scheduled tasks have hardly one
 unset CDPATH

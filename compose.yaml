@@ -1,9 +1,9 @@
 # Fibre Recorder. Make the two folders before the first start:
 #   mkdir -p config recordings
-# Guide: https://github.com/OWNER/fibre-recorder/blob/main/docs/guide/docker.md
+# Guide: https://github.com/ralph/fibre-recorder/blob/main/docs/guide/docker.md
 services:
   fibre-recorder:
-    image: ghcr.io/OWNER/fibre-recorder:latest   # a version, or :latest for automatic updates
+    image: ghcr.io/ralph/fibre-recorder:latest   # a version, or :latest for automatic updates
     container_name: fibre-recorder
     restart: unless-stopped
     init: true

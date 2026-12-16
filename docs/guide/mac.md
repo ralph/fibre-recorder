@@ -3,7 +3,7 @@
 Needs [Homebrew](https://brew.sh), which also installs ffmpeg.
 
 ```bash
-brew install OWNER/tap/fibre-recorder
+brew install ralph/tap/fibre-recorder
 brew services start fibre-recorder
 ```
 
@@ -31,4 +31,4 @@ Change the settings in `fibre-recorder.toml` (see [Configuration](configuration.
 
 ## Without Homebrew
 
-Download the macOS archive from the [releases](https://github.com/OWNER/fibre-recorder/releases). It runs on Apple silicon and Intel. `ffmpeg` and `ffprobe` have to be in the `PATH`. Start it with `./fibre-recorder serve`.
+Download the macOS archive from the [releases](https://github.com/ralph/fibre-recorder/releases). It runs on Apple silicon and Intel. `ffmpeg` and `ffprobe` have to be in the `PATH`. Start it with `./fibre-recorder serve`.

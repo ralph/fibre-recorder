@@ -15,8 +15,6 @@ What you'll set up: the recorder as a Docker Compose project, a scheduled task t
 - **Keep the admin token and backups private.** Don't print `config/admin-token`, and don't paste it into the chat.
 - If a step fails and [If something fails](#if-something-fails) doesn't help, stop and tell the person what you saw. Don't try things at random.
 
-`OWNER` in the addresses on this page is the owner of the repository you're reading this in.
-
 ## 1. Where
 
 Fibre Recorder runs in Docker on 64-bit Intel or ARM: Synology and other NAS, Linux, a Raspberry Pi with a 64-bit system. On a Mac, use the [Mac version](mac.md) instead; on Linux without Docker, see [Linux](linux.md).
@@ -41,7 +39,7 @@ In that root shell, `id "$SUDO_USER"` prints the person's own user, e.g. `uid=10
 | Docker | `docker version --format '{{.Server.Version}} {{.Server.Arch}}'` | Version 20.10 or later; `amd64` or `arm64` | No Docker: on a Synology, the person installs *Container Manager* in the Package Center (DSM 7.4 or later; it isn't there for every model). Elsewhere, Docker Engine from docs.docker.com, as the person agrees. Another processor: it doesn't run there. Stop. |
 | Compose | `docker compose version` | 2.20 or later, as DSM 7.4 has it. The older `docker-compose` doesn't count. | On a Synology, update DSM and Container Manager. Elsewhere, Docker's own packages have it (`docker-compose-plugin`); a distribution's own Docker may lack it. Stop. |
 | The port | `{ ss -ltn 2>/dev/null \|\| netstat -ltn; } \| grep -c ':8080 '` | `0` | Another program has it: choose another port (8081, 8090, …) and check that one. |
-| Released? | `curl -fsSL -o /dev/null -w '%{http_code}\n' https://github.com/OWNER/fibre-recorder/releases/latest/download/compose.yaml` | `200` | There is no release yet. Stop and tell the person. |
+| Released? | `curl -fsSL -o /dev/null -w '%{http_code}\n' https://github.com/ralph/fibre-recorder/releases/latest/download/compose.yaml` | `200` | There is no release yet. Stop and tell the person. |
 | Already there? | `docker ps -a --filter name=^fibre-recorder$ --format '{{.Status}}'` | Nothing | It's installed: see [Updates](docker.md#updates). Don't install it a second time. |
 
 ## 4. Ask
@@ -81,7 +79,7 @@ mkdir -p "$PROJECT/config" && chown "$IDS" "$PROJECT/config"
 
 ```bash
 cd "$PROJECT"
-for f in compose.yaml update.sh backup.sh; do curl -fsSLO "https://github.com/OWNER/fibre-recorder/releases/latest/download/$f"; done
+for f in compose.yaml update.sh backup.sh; do curl -fsSLO "https://github.com/ralph/fibre-recorder/releases/latest/download/$f"; done
 esc() { printf '%s' "$1" | sed 's/[&|\\]/\\&/g'; }   # for names like "TV & Films"
 sed -i -e "s|user: \"1000:1000\"|user: \"$IDS\"|" \
   -e "s|- ./recordings:/recordings|- \"$(esc "$RECORDINGS"):/recordings\"|" \
