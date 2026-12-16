@@ -16,6 +16,8 @@ docker login ghcr.io                                     # your GitHub name, and
 
 Only the highest version becomes `latest` and the Homebrew formula. A fix for an older one gets an image with its exact version, and its archives.
 
+The release builds only what it needs (decision 40). It doesn't run the tests again when `ci` passed on `main` for the tagged commit; if that run is still going, it waits for it, so a tag right after a merge is fine. Without a run that passed, it runs `ci` itself. Each processor's image is built on a machine with that processor, at the same time, and then joined into one image.
+
 A run that failed can be repeated ("Re-run failed jobs"). It replaces what it has already uploaded.
 
 ## Once, before the first release
