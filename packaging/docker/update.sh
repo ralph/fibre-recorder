@@ -74,6 +74,15 @@ if ! snapshot=$(docker exec "$container" fibre-recorder backup); then
 fi
 [ -n "$previous" ] || log "the running version has no image any more, so there's no way back but the snapshot"
 
+# On a Synology, Container Manager sends an email for every stop it didn't make
+# itself: "stopped unexpectedly". So it stops the recorder, through its own API,
+# and Compose replaces a container that has stopped already (decision 39).
+dsm=/usr/syno/bin/synowebapi
+if [ -x "$dsm" ]; then
+	name=$(docker inspect --format '{{.Name}}' "$container")
+	"$dsm" --exec api=SYNO.Docker.Container method=stop version=1 name="\"${name#/}\"" 2>&1 | grep -q '"success" *: *true' ||
+		log "Container Manager didn't stop it, so Compose does, and Container Manager may send an email that it stopped unexpectedly"
+fi
 if docker compose up --detach "$service" && healthy; then
 	[ -z "$previous" ] || docker image rm "$previous" >/dev/null 2>&1 || true # and the old image, unless it has other names
 	log "updated: $(docker compose exec -T "$service" fibre-recorder version || echo "$image")"
