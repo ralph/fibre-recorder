@@ -121,7 +121,9 @@ func TestPackedAACOddities(t *testing.T) {
 		"timestamp in the second tag": {slices.Concat(streams.OtherID3(), streams.ID3(time.Second), frame), []int64{90_000}, 100},
 		"a tag between frames":        {slices.Concat(streams.ID3(time.Second), frame, streams.OtherID3(), frame), []int64{90_000, 90_000 + frameTicks}, 200},
 		"cut short":                   {slices.Concat(streams.ID3(time.Second), frame, frame[:50]), []int64{90_000}, 100},
-		"with a checksum":             {slices.Concat(streams.ID3(time.Second), checksummed(frame)), []int64{90_000}, 102},
+		// 48 kHz, then 24 kHz: the second frame lasts twice as long.
+		"the rate changes": {slices.Concat(streams.ID3(time.Second), frame, frame24k(frame), frame24k(frame), frame), []int64{90_000, 90_000 + frameTicks, 90_000 + 3*frameTicks, 90_000 + 5*frameTicks}, 400},
+		"with a checksum":  {slices.Concat(streams.ID3(time.Second), checksummed(frame)), []int64{90_000}, 102},
 	} {
 		var k packer
 		out, err := k.pack(c.in, hls.Segment{})
@@ -137,6 +139,13 @@ func TestPackedAACOddities(t *testing.T) {
 	if _, err := k.pack(slices.Concat(streams.ID3(time.Second), []byte("<html>")), hls.Segment{}); err == nil || errors.Is(err, ErrUnsupported) {
 		t.Errorf("no frames: %v", err)
 	}
+}
+
+// frame24k is an ADTS frame at 24 kHz.
+func frame24k(frame []byte) []byte {
+	b := slices.Clone(frame)
+	b[2] = b[2]&^0x3c | 6<<2
+	return b
 }
 
 // checksummed is an ADTS frame with a CRC after its header.

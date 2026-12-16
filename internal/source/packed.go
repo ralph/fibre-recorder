@@ -46,8 +46,10 @@ func (k *packer) pack(b []byte, s hls.Segment) ([]byte, error) {
 	}
 	// About a tenth more than the frames: packet headers and PES headers.
 	out := slices.Grow(k.w.Segment(), len(rest)*11/10+mpegts.PacketSize)
-	rate, samples := 0, int64(0)
-	at := func() int64 { return pts + samples*90_000/int64(rate) } // of the next frame
+	// The next frame is due samples after from, at rate. A change of rate
+	// starts the count anew.
+	rate, samples, from := 0, int64(0), pts
+	at := func() int64 { return from + samples*90_000/int64(rate) }
 	for len(rest) > 0 {
 		if _, _, after := id3(rest); len(after) < len(rest) {
 			rest = after // a tag between frames
@@ -57,8 +59,11 @@ func (k *packer) pack(b []byte, s hls.Segment) ([]byte, error) {
 		if n == 0 {
 			break // cut short, or not AAC from here on
 		}
-		if rate == 0 {
-			rate = sampleRate(rest)
+		if r := sampleRate(rest); r != rate {
+			if rate != 0 {
+				from = at()
+			}
+			rate, samples = r, 0
 		}
 		out = k.w.Frame(out, rest[:n], at())
 		samples += 1024 * int64(rest[6]&3+1)
