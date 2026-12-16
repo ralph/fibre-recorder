@@ -34,7 +34,7 @@ gh secret set DOCKERHUB_USERNAME
 gh secret set DOCKERHUB_READ_TOKEN   # asks for the token; it isn't echoed
 ```
 
-Pull requests from forks get no secrets, and pull anonymously. A release that publishes to Docker Hub logs in with `DOCKERHUB_TOKEN` from the environment instead.
+Pull requests from forks get no secrets, and pull anonymously. A stable release logs in with `DOCKERHUB_TOKEN` instead, a prerelease with the read-only token. If the `release` environment has a `DOCKERHUB_USERNAME` of its own, it is the name there too, so it must be the same account as the read-only token.
 
 ## Once, before the first release
 
