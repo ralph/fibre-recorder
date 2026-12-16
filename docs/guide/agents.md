@@ -119,7 +119,7 @@ curl -s "http://127.0.0.1:$PORT/healthz"
 
 Repeat the second command until it says `healthy` (`starting` means wait). Docker 25 and later checks every two seconds at first; older versions, as on DSM 7.4, check after a minute for the first time, so allow three minutes. Don't use `docker compose up --wait`: some versions wait for ever. The third one says `{"status":"ok"}`. If not, see [If something fails](#if-something-fails).
 
-Later, to apply a change to `compose.yaml` on a Synology while the recorder runs: check that `docker exec fibre-recorder fibre-recorder busy` says `idle` (otherwise wait, or ask the person), then stop it through Container Manager, as in [docker.md](docker.md#synology-the-email-stopped-unexpectedly), then `docker compose up -d`. Otherwise Container Manager emails the person that it "stopped unexpectedly".
+Later, to apply a change to `compose.yaml` on a Synology while the recorder runs: check that `docker exec fibre-recorder fibre-recorder busy` says `idle` (otherwise wait, or ask the person), then run the four lines from [docker.md](docker.md#synology-the-email-stopped-unexpectedly) instead of `docker compose up -d`. If they stop early, report that, with their output.
 
 On a Synology with the firewall on (*Control Panel*, *Security*, *Firewall*), the person allows TCP on the port and UDP 5353 (Bonjour) for the local network. Without that, the app doesn't find the recorder.
 

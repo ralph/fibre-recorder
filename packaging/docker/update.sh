@@ -29,6 +29,7 @@ dsm_stop() {
 	[ -n "$current" ] || return 0
 	name=$(docker inspect --format '{{.Name}}' "$current")
 	dsm=${name#/}
+	dsm_follow
 	dsm_call stop "$dsm" | grep -q '"success" *: *true' ||
 		log "Container Manager didn't stop it; Compose does (an email may follow)"
 }
@@ -36,9 +37,20 @@ dsm_stop() {
 # purpose and keep quiet about a crash (decision 39).
 dsm_running() {
 	[ -n "${dsm:-}" ] || return 0
-	dsm_call start "$dsm" >/dev/null || true # an error, but it takes note
-	! grep -q '"enabled" *: *false' "/var/packages/ContainerManager/etc/$dsm.config" 2>/dev/null ||
-		log "Container Manager takes it for stopped on purpose and won't report a crash: stop and start it there once"
+	dsm_follow
+	dsm_call start "$dsm" | grep -q '"success" *: *true' ||
+		log "Container Manager may not report a crash: stop and start it there once"
+}
+# Container Manager keeps the container's id, and doesn't follow when Compose
+# replaces it: it can't stop or start it then, nor see it crash. So its profile
+# gets the id of the one that runs now. Without one, it makes one itself.
+dsm_follow() {
+	profile=/var/packages/ContainerManager/etc/$dsm.config
+	[ -f "$profile" ] || return 0
+	id=$(docker inspect --format '{{.Id}}' "$dsm" 2>/dev/null) && [ -n "$id" ] || return 0
+	sed -i "s/\"id\" *: *\"[0-9a-f]*\"/\"id\":\"$id\"/" "$profile" 2>/dev/null || true
+	grep -q "\"id\":\"$id\"" "$profile" ||
+		log "can't tell Container Manager the new container: it can't stop or start it, nor see it crash"
 }
 dsm_call() {
 	timeout 120 "$synowebapi" --exec api=SYNO.Docker.Container method="$1" version=1 name="\"$2\"" 2>&1

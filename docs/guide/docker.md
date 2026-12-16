@@ -80,13 +80,20 @@ A running recording is interrupted for a few seconds and then goes on. See also 
 
 ### Synology: the email "stopped unexpectedly"
 
-Container Manager sends it for every stop it didn't make itself, also for a clean one when Compose replaces the container. `update.sh` stops the recorder through Container Manager first, so updates send none. By hand, do the same before `docker compose up -d`, as root:
+Container Manager sends it for every stop it didn't make itself, also for a clean one when Compose replaces the container. `update.sh` stops the recorder through Container Manager first, so updates send none.
+
+Container Manager also keeps the container's id, and doesn't follow when Compose replaces the container: then it can't stop or start it, and doesn't see it crash either. `update.sh` tells it the new id. To apply a change of your own to `compose.yaml`, run this instead of `docker compose up -d`, as root, in the folder with `compose.yaml`:
 
 ```bash
-/usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method=stop version=1 name='"fibre-recorder"'
+p=/var/packages/ContainerManager/etc/fibre-recorder.config
+follow() { id=$(docker inspect -f '{{.Id}}' fibre-recorder) && sed -i "s/\"id\" *: *\"[0-9a-f]*\"/\"id\":\"$id\"/" "$p" && grep -q "\"id\":\"$id\"" "$p"; }
+dsm() { /usr/syno/bin/synowebapi --exec api=SYNO.Docker.Container method="$1" version=1 name='"fibre-recorder"'; }
+follow; dsm stop && docker compose up -d && follow && dsm start
 ```
 
-Without it, the email is the only harm.
+It stops at the first step that fails.
+
+The profile is Container Manager's own, and not documented: if it isn't there, Container Manager makes it at the next stop.
 
 **Which version runs:** `update.sh` says it, or:
 
