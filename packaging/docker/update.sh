@@ -47,9 +47,10 @@ dsm_running() {
 dsm_follow() {
 	profile=/var/packages/ContainerManager/etc/$dsm.config
 	[ -f "$profile" ] || return 0
-	id=$(docker inspect --format '{{.Id}}' "$dsm" 2>/dev/null) || return 0
-	sed -i "s/\"id\":\"[0-9a-f]*\"/\"id\":\"$id\"/" "$profile" ||
-		log "can't tell Container Manager the new container"
+	id=$(docker inspect --format '{{.Id}}' "$dsm" 2>/dev/null) && [ -n "$id" ] || return 0
+	sed -i "s/\"id\" *: *\"[0-9a-f]*\"/\"id\":\"$id\"/" "$profile" 2>/dev/null || true
+	grep -q "\"id\":\"$id\"" "$profile" ||
+		log "can't tell Container Manager the new container: it can't stop or start it, nor see it crash"
 }
 dsm_call() {
 	timeout 120 "$synowebapi" --exec api=SYNO.Docker.Container method="$1" version=1 name="\"$2\"" 2>&1
