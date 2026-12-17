@@ -23,7 +23,9 @@ type Media struct {
 	Size  string // default 320x180
 	// Channels of the audio, default 2.
 	Channels int
-	Length   time.Duration
+	// Dolby adds a second audio track in AC-3, a higher tone.
+	Dolby  bool
+	Length time.Duration
 	// Segment is the HLS segment length, default 2 s. Pictures have a
 	// keyframe every second.
 	Segment time.Duration
@@ -98,6 +100,13 @@ func (m Media) args() []string {
 	if audio != "none" {
 		in = append(in, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
 		out = append(out, "-c:a", audio, "-ac", strconv.Itoa(cmp.Or(m.Channels, 2)), "-b:a", "128k", "-metadata:s:a:0", "language=deu")
+	}
+	if m.Dolby {
+		in = append(in, "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000")
+		for i := range strings.Count(strings.Join(in, " "), "-i ") {
+			out = append(out, "-map", strconv.Itoa(i))
+		}
+		out = append(out, "-c:a:1", "ac3", "-ac:a:1", "2", "-metadata:s:a:1", "language=eng")
 	}
 	return append(append(in, out...), "-t", seconds(m.Length))
 }

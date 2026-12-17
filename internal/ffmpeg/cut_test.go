@@ -2,6 +2,7 @@ package ffmpeg
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -10,12 +11,15 @@ import (
 	"fibre-recorder/internal/testutil/streams"
 )
 
+// av are the PIDs ffmpeg gives the video and audio of what it writes.
+var av = []int{256, 257}
+
 // cut runs data through a Cutter, in parts as from a source, and returns
 // its folder and pieces once it has ended.
-func cut(t *testing.T, tools *Tools, programme int, video bool, data []byte) (string, []Piece) {
+func cut(t *testing.T, tools *Tools, ids []int, video bool, data []byte) (string, []Piece) {
 	t.Helper()
 	dir := t.TempDir()
-	c, err := tools.Cut(dir, programme, video)
+	c, err := tools.Cut(dir, ids, video, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +46,7 @@ func TestCutAtEveryKeyframe(t *testing.T) {
 	// switches to another feed.
 	a := streams.Media{Length: 3 * time.Second}.TS(t)
 	b := streams.Media{Length: 3 * time.Second, Size: "640x360", Channels: 6}.TS(t)
-	dir, pieces := cut(t, tools, 0, true, slices.Concat(a, b))
+	dir, pieces := cut(t, tools, av, true, slices.Concat(a, b))
 
 	// A keyframe every second.
 	if len(pieces) < 5 || len(pieces) > 7 {
@@ -82,7 +86,7 @@ func TestCutAtEveryKeyframe(t *testing.T) {
 
 func TestCutRadio(t *testing.T) {
 	tools := tools(t)
-	_, pieces := cut(t, tools, 0, false, streams.Media{Length: 5 * time.Second, Video: "none"}.TS(t))
+	_, pieces := cut(t, tools, []int{256}, false, streams.Media{Length: 5 * time.Second, Video: "none"}.TS(t))
 	// About a second each, not one per audio frame.
 	if len(pieces) < 4 || len(pieces) > 6 {
 		t.Errorf("%d pieces", len(pieces))
@@ -92,7 +96,7 @@ func TestCutRadio(t *testing.T) {
 func TestPiecesAsTheyCome(t *testing.T) {
 	tools := tools(t)
 	dir := t.TempDir()
-	c, err := tools.Cut(dir, 0, true)
+	c, err := tools.Cut(dir, av, true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +124,18 @@ func TestPiecesAsTheyCome(t *testing.T) {
 	}
 }
 
+func TestNewStreams(t *testing.T) {
+	var n newStreams
+	n.Write([]byte("[in#0/mpegts @ 0x1] New subtitle stream with index 3 at pos:1 and DTS:1s\n[in#0/mpegts @ 0x1] New audio str"))
+	if n.seen.Load() {
+		t.Fatal("a subtitle counted, or half a line")
+	}
+	n.Write([]byte("eam with index 2 at pos:609872 and DTS:13.394667s\n"))
+	if !n.seen.Load() {
+		t.Error("the new audio stream wasn't seen")
+	}
+}
+
 func TestParsePiece(t *testing.T) {
 	p, err := parsePiece("piece-000001.ts,1.080000,2.080000")
 	if err != nil || p != (Piece{"piece-000001.ts", 1080 * time.Millisecond, 2080 * time.Millisecond}) {
@@ -132,14 +148,22 @@ func TestParsePiece(t *testing.T) {
 	}
 }
 
-func TestCutProgramme(t *testing.T) {
+func TestCutSomeStreams(t *testing.T) {
 	tools := tools(t)
-	ts := streams.Media{Length: 3 * time.Second}.TS(t) // ffmpeg calls its programme 1
-	if _, pieces := cut(t, tools, 1, true, ts); len(pieces) == 0 {
-		t.Error("no pieces of programme 1")
+	ts := streams.Media{Length: 3 * time.Second}.TS(t)
+	dir, pieces := cut(t, tools, []int{256}, true, ts)
+	if len(pieces) == 0 {
+		t.Fatal("no pieces")
 	}
-	dir := t.TempDir()
-	c, err := tools.Cut(dir, 2, true)
+	media, err := os.ReadFile(filepath.Join(dir, pieces[0].Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := streams.Tracks(t, media); got != "h264 320" {
+		t.Errorf("pieces with %q", got)
+	}
+	dir = t.TempDir()
+	c, err := tools.Cut(dir, []int{999}, true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +171,38 @@ func TestCutProgramme(t *testing.T) {
 	c.Finish()
 	<-c.Done()
 	if c.Err() == nil {
-		t.Error("cut a programme that isn't there")
+		t.Error("cut a stream that isn't there")
+	}
+}
+
+func TestCutNoticesANewStream(t *testing.T) {
+	tools := tools(t)
+	gen := func(seconds, offset string, ac3 bool) []byte {
+		args := []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
+			"-f", "lavfi", "-i", "sine=sample_rate=48000", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
+			"-t", seconds, "-map", "0", "-map", "1"}
+		if ac3 {
+			args = append(args, "-map", "2", "-c:a:1", "ac3")
+		}
+		args = append(args, "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p", "-c:a:0", "aac",
+			"-output_ts_offset", offset, "-f", "mpegts", "pipe:1")
+		out, err := exec.Command("ffmpeg", args...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// The Dolby track comes after the 5 s ffmpeg looks at when it starts.
+	ts := slices.Concat(gen("8", "0", false), gen("3", "8", true))
+	dir := t.TempDir()
+	c, err := tools.Cut(dir, av, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Write(0, ts)
+	c.Finish()
+	<-c.Done()
+	if !c.Grew() {
+		t.Error("the new stream wasn't noticed")
 	}
 }

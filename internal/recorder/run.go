@@ -49,6 +49,10 @@ type run struct {
 	info      source.Info // of the stream it comes from
 	programme []int       // the PIDs that belong to it; nil: all
 	inputs    [2]input    // by source.Track
+	// cut: its media comes in pieces from stage A. shown: the last one
+	// showed the format of every audio and video stream, video: of the
+	// video.
+	cut, shown, videoShown bool
 
 	proc     ffmpeg.Process // nil: still collecting, or from before a restart
 	tracks   []ffmpeg.Track
@@ -86,6 +90,8 @@ func (r *run) ready(now time.Time, split *mpegts.Splitter) bool {
 		return true
 	case r.info.SeparateAudio && r.inputs[source.Audio].format == "":
 		return false
+	case r.cut: // pieces come whole
+		return r.shown || r.videoShown && waited >= silentAfter
 	case split == nil:
 		return true
 	}

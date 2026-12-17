@@ -92,14 +92,18 @@ type process struct {
 
 // Start records tracks from inputs to segments in dir, which must exist.
 func (t *Tools) Start(dir string, inputs []Format, tracks []Track) (Process, error) {
-	return t.start(dir, len(inputs), args(inputs, tracks))
+	return t.start(dir, len(inputs), args(inputs, tracks), nil)
 }
 
 // start runs ffmpeg in dir with inputs pipes: pipe:0, then pipe:3 and on.
-func (t *Tools) start(dir string, inputs int, args []string) (*process, error) {
+// What it logs goes to log too, if that isn't nil.
+func (t *Tools) start(dir string, inputs int, args []string, log io.Writer) (*process, error) {
 	p := &process{clock: t.clock, dir: dir, finished: make(chan struct{}), done: make(chan struct{})}
 	p.cmd = exec.Command(t.ffmpeg, args...)
 	p.cmd.Dir, p.cmd.Env, p.cmd.Stderr = dir, t.env, &p.stderr
+	if log != nil {
+		p.cmd.Stderr = io.MultiWriter(&p.stderr, log)
+	}
 	// Its own process group: a Ctrl-C in our terminal mustn't reach it, and
 	// what it starts goes with it.
 	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

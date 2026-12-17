@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -99,8 +100,10 @@ func TestLiveTS(t *testing.T) {
 	a := streams.Media{Length: 10 * time.Second}.TS(t)
 	b := streams.Media{Length: 10 * time.Second, Size: "640x360", Audio: "mp2"}.TS(t)
 	s := streams.NewServer(t)
-	// Ten times as fast as live, and cut in the middle of the first half.
-	s.Handle("/ch1", &streams.Relay{Data: slices.Concat(a, b), Chunk: len(a) / 50, Interval: 20 * time.Millisecond, DropAfter: len(a) / 2, Join: 1000})
+	// Ten times as fast as live, and cut in the first half: far enough
+	// from the change that the start of the next connection, which tells
+	// the formats, doesn't reach it (decision 42h).
+	s.Handle("/ch1", &streams.Relay{Data: slices.Concat(a, b), Chunk: len(a) / 50, Interval: 20 * time.Millisecond, DropAfter: len(a) / 4, Join: 1000})
 	dir, res, events := captureLive(t, s, "/ch1", 6*time.Second)
 	if res.Outcome != Completed || res.Duration < 16*time.Second {
 		t.Errorf("result %+v", res)
@@ -167,5 +170,100 @@ func TestLiveHLSWithSeparateAudio(t *testing.T) {
 				t.Errorf("video starts at %v s, audio at %v s, want 2 s apart", video, audio)
 			}
 		})
+	}
+}
+
+// decodeErrors decodes a run's audio and counts what ffmpeg complains about.
+func decodeErrors(t *testing.T, r Run) int {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "run.mp4")
+	media, err := os.ReadFile(filepath.Join(r.Dir, ffmpeg.InitFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range r.Segments {
+		b, err := os.ReadFile(filepath.Join(r.Dir, s.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		media = append(media, b...)
+	}
+	if err := os.WriteFile(file, media, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := exec.Command("ffmpeg", "-hide_banner", "-v", "error", "-i", file, "-map", "0:a", "-f", "null", "-").CombinedOutput()
+	return strings.Count(string(out), "\n")
+}
+
+// TestLiveFormatChanges records streams whose format changes on the way, in
+// one connection (decision 42h): each format gets a run of its own, and
+// its sound decodes.
+func TestLiveFormatChanges(t *testing.T) {
+	t.Parallel()
+	a := streams.Media{Length: 10 * time.Second}
+	for name, c := range map[string]struct {
+		b    streams.Media
+		want []string
+	}{
+		"5.1 sound":   {streams.Media{Length: 10 * time.Second, Channels: 6}, []string{"h264 320 aac 2", "h264 320 aac 6"}},
+		"Dolby added": {streams.Media{Length: 10 * time.Second, Dolby: true}, []string{"h264 320 aac 2", "h264 320 aac 2 ac3 2"}},
+		"bigger":      {streams.Media{Length: 10 * time.Second, Size: "640x360"}, []string{"h264 320 aac 2", "h264 640 aac 2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := streams.NewServer(t)
+			data := slices.Concat(a.TS(t), c.b.TS(t))
+			// Ten times as fast as live.
+			s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 100, Interval: 20 * time.Millisecond})
+			dir, res, events := captureLive(t, s, "/ch1", 4*time.Second)
+			if res.Outcome == Failed {
+				t.Fatalf("result %+v", res)
+			}
+			if !slices.Contains(events, PartStarted) {
+				t.Errorf("no part_started in %v", events)
+			}
+			runs, err := LoadRuns(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			total := 0
+			for _, r := range runs {
+				frames, tracks := probeRun(t, r)
+				total += frames
+				got = append(got, tracks)
+				// A picture group's worth of sound may be cut in the
+				// wrong place at a change: about 50 AAC frames.
+				if n := decodeErrors(t, r); n > 60 {
+					t.Errorf("run %d: %d decoding errors", r.Number, n)
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("runs %q, want %q", got, c.want)
+			}
+			// What comes before the first keyframe, and a picture group
+			// where stage A starts again.
+			if total < 440 || total > 500 {
+				t.Errorf("%d frames", total)
+			}
+		})
+	}
+}
+
+func TestLiveRadio(t *testing.T) {
+	t.Parallel()
+	s := streams.NewServer(t)
+	data := streams.Media{Length: 10 * time.Second, Video: "none"}.TS(t)
+	s.Handle("/radio", &streams.Relay{Data: data, Chunk: len(data) / 50, Interval: 20 * time.Millisecond})
+	dir, res, _ := captureLive(t, s, "/radio", 3*time.Second)
+	runs, err := LoadRuns(dir)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("%d runs, %v, result %+v", len(runs), err, res)
+	}
+	if d := runs[0].Duration(); d < 9*time.Second {
+		t.Errorf("%v recorded", d)
+	}
+	if n := decodeErrors(t, runs[0]); n > 0 {
+		t.Errorf("%d decoding errors", n)
 	}
 }
