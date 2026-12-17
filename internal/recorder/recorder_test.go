@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/ffmpeg"
 	"fibre-recorder/internal/source"
 	"fibre-recorder/internal/testutil/streams"
@@ -651,5 +652,24 @@ func TestPhase(t *testing.T) {
 		}
 		c.Stop()
 		<-c.Done()
+	})
+}
+
+// An HLS stream goes to stage A through the proxy; when it ends, that's
+// the source's doing, and each grant ends with its stage A.
+func TestHandedOver(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		list := step{wait: sec, Chunk: source.Chunk{Playlist: []byte("#EXTM3U\n"), Boundary: true, HTTPS: true}}
+		b := newBench(t, dir, 10*sec, []step{list})
+		b.src.repeat = true
+		proxy := &fakeProxy{}
+		b.rec.Proxy = proxy
+		b.expect(b.run(), Failed, "source_unavailable")
+		if len(b.runner.urls) < 2 || proxy.granted != len(b.runner.urls) || proxy.revoked != proxy.granted {
+			t.Errorf("%d stage As, %d grants, %d revoked", len(b.runner.urls), proxy.granted, proxy.revoked)
+		}
+		if s := b.runner.urls[0]; s.URL != egress.PlaylistURL || !s.HTTPS || s.Header.Get("User-Agent") != "fibre-recorder-test" {
+			t.Errorf("%+v", s)
+		}
 	})
 }

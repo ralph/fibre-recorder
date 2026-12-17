@@ -303,20 +303,19 @@ func TestPickAudio(t *testing.T) {
 	}
 	v := hls.Variant{URI: "v", AudioGroup: "g"}
 	for name, c := range map[string]struct {
-		rs      []hls.Rendition
-		want    string
-		skipped int
+		rs   []hls.Rendition
+		want string
 	}{
-		"default":         {[]hls.Rendition{r("g", "a", false, true), r("g", "b", true, true), r("x", "c", true, true)}, "b", 1},
-		"autoselect":      {[]hls.Rendition{r("g", "a", false, false), r("g", "b", false, true)}, "b", 1},
-		"first":           {[]hls.Rendition{r("g", "a", false, false), r("g", "b", false, false)}, "a", 1},
-		"inside":          {[]hls.Rendition{r("g", "", true, true), r("g", "b", false, true)}, "", 1},
-		"the variant":     {[]hls.Rendition{r("g", "v", true, true)}, "", 0},
-		"no such group":   {[]hls.Rendition{r("x", "c", true, true)}, "", 0},
-		"none in variant": {nil, "", 0},
+		"default":         {[]hls.Rendition{r("g", "a", false, true), r("g", "b", true, true), r("x", "c", true, true)}, "b"},
+		"autoselect":      {[]hls.Rendition{r("g", "a", false, false), r("g", "b", false, true)}, "b"},
+		"first":           {[]hls.Rendition{r("g", "a", false, false), r("g", "b", false, false)}, "a"},
+		"inside":          {[]hls.Rendition{r("g", "", true, true), r("g", "b", false, true)}, ""},
+		"the variant":     {[]hls.Rendition{r("g", "v", true, true)}, ""},
+		"no such group":   {[]hls.Rendition{r("x", "c", true, true)}, ""},
+		"none in variant": {nil, ""},
 	} {
-		if got, skipped := pickAudio(c.rs, v); got.URI != c.want || skipped != c.skipped {
-			t.Errorf("%s: %q, %d skipped", name, got.URI, skipped)
+		if got := pickAudio(c.rs, v); got.URI != c.want {
+			t.Errorf("%s: %q", name, got.URI)
 		}
 	}
 }
@@ -397,9 +396,6 @@ http://iptv.example.invalid/video.m3u8?token=hunter2
 		}
 		if !c.Boundary || c.GapUnknown || c.Behind != 6*time.Second || c.Header.Get("User-Agent") != "channel-ua" {
 			t.Errorf("%+v", c)
-		}
-		if i := l.Info(); i != (Info{HLS: true, Height: 720, Bandwidth: 2000, SkippedAudio: 1}) {
-			t.Errorf("%+v", i)
 		}
 		if n := s.Count("/video/0.seg") + s.Count("/audio/0.seg"); n != 0 {
 			t.Errorf("%d segments loaded: that's ffmpeg's", n)
@@ -532,11 +528,8 @@ func TestChannelChangesKind(t *testing.T) {
 		handOver(t, l)
 		path = "/ts"
 		wantScript(t, l, "|(?)T", io.EOF)
-		if l.Info().HLS {
-			t.Error("still HLS")
-		}
 		path = "/video.m3u8"
-		if c := handOver(t, l); !c.GapUnknown || !l.Info().HLS {
+		if c := handOver(t, l); !c.GapUnknown {
 			t.Errorf("%+v", c)
 		}
 	})

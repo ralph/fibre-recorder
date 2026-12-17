@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -68,10 +67,10 @@ type Process interface {
 	Segments() ([]Segment, error)
 }
 
-// Pipe is an ffmpeg process that reads its input from pipes.
+// Pipe is an ffmpeg process that reads its input from a pipe, or a URL.
 type Pipe interface {
 	// Write hands over input. It copies nothing: don't change data later.
-	Write(input int, data []byte) error
+	Write(data []byte) error
 	// Finish ends the input. ffmpeg writes what it still has, within 15 s.
 	// More than one call is fine, and needed even if Done is closed.
 	Finish()
@@ -81,20 +80,19 @@ type Pipe interface {
 	Err() error
 }
 
-// ErrExited is ffmpeg ending before it was asked to. Reading a URL, it has
-// come to the end of the stream if it exits without another error.
+// ErrExited is ffmpeg ending before it was asked to. Reading a URL, it
+// says io.EOF instead if it got to the end of the stream without an error.
 var ErrExited = errors.New("exited on its own")
 
 type process struct {
 	clock  clock.Clock
 	cmd    *exec.Cmd
 	dir    string
-	inputs []*queue
+	in     *queue // nil: it reads a URL
 	stderr tail
 
 	finish   sync.Once
 	finished chan struct{}
-	stopped  atomic.Bool // Finish stopped it at once: it has no pipe to end
 	done     chan struct{}
 	err      error // set before done is closed
 
@@ -102,20 +100,20 @@ type process struct {
 	segments []Segment
 }
 
-// Start records tracks from MPEG-TS, written to input 0, to segments in
-// dir, which must exist.
+// Start records tracks from MPEG-TS, written to it, to segments in dir,
+// which must exist.
 func (t *Tools) Start(dir string, tracks []Track) (Process, error) {
-	p, err := t.start(dir, 1, args(tracks), nil, nil)
+	p, err := t.start(dir, true, args(tracks), nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
-// start runs ffmpeg in dir with inputs pipes: pipe:0, then pipe:3 and on.
-// What it logs goes through log, if that isn't nil, which passes on what
-// is worth keeping for an error. env is added to its environment.
-func (t *Tools) start(dir string, inputs int, args []string, log func(keep io.Writer) io.Writer, env []string) (*process, error) {
+// start runs ffmpeg in dir, with a pipe on its stdin or else none. What it
+// logs goes through log, if that isn't nil, which passes on what is worth
+// keeping for an error. env is added to its environment.
+func (t *Tools) start(dir string, pipe bool, args []string, log func(keep io.Writer) io.Writer, env []string) (*process, error) {
 	p := &process{clock: t.clock, dir: dir, finished: make(chan struct{}), done: make(chan struct{})}
 	p.cmd = exec.Command(t.ffmpeg, args...)
 	p.cmd.Dir, p.cmd.Env, p.cmd.Stderr = dir, slices.Concat(t.env, env), &p.stderr
@@ -125,47 +123,45 @@ func (t *Tools) start(dir string, inputs int, args []string, log func(keep io.Wr
 	// Its own process group: a Ctrl-C in our terminal mustn't reach it, and
 	// what it starts goes with it.
 	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var ours, theirs []*os.File
-	closeAll := func(files []*os.File) {
-		for _, f := range files {
-			f.Close()
-		}
-	}
-	for i := range inputs {
-		r, w, err := os.Pipe()
-		if err != nil {
-			closeAll(append(ours, theirs...))
+	var r, w *os.File
+	if pipe {
+		var err error
+		if r, w, err = os.Pipe(); err != nil {
 			return nil, err
 		}
-		ours, theirs = append(ours, w), append(theirs, r)
-		if i == 0 {
-			p.cmd.Stdin = r
-		} else {
-			p.cmd.ExtraFiles = append(p.cmd.ExtraFiles, r)
-		}
+		p.cmd.Stdin = r
 	}
 	err := p.cmd.Start()
-	closeAll(theirs)
+	if pipe {
+		r.Close()
+		if err != nil {
+			w.Close()
+		}
+	}
 	if err != nil {
-		closeAll(ours)
 		return nil, fmt.Errorf("ffmpeg: %w", err)
 	}
-	for _, w := range ours {
-		q := &queue{wake: make(chan struct{}, 1), room: make(chan struct{}, 1)}
-		p.inputs = append(p.inputs, q)
-		go q.copyTo(w, p.done)
+	if pipe {
+		p.in = &queue{wake: make(chan struct{}, 1), room: make(chan struct{}, 1)}
+		go p.in.copyTo(w, p.done)
 	}
 	go func() {
 		err := p.cmd.Wait()
 		select {
 		case <-p.finished:
-			// After SIGTERM ffmpeg finishes its output and exits with 255,
-			// or dies of it if it came while ffmpeg was starting.
-			if exit := (*exec.ExitError)(nil); p.stopped.Load() && errors.As(err, &exit) {
+			// Reading a URL, it's stopped with SIGTERM: it finishes its
+			// output and exits with 255, or dies of it while starting.
+			if exit := (*exec.ExitError)(nil); p.in == nil && errors.As(err, &exit) {
 				err = nil
 			}
 		default:
-			err = cmp.Or(err, ErrExited)
+			switch {
+			case err != nil:
+			case p.in == nil:
+				err = io.EOF
+			default:
+				err = ErrExited
+			}
 		}
 		if err != nil {
 			p.err = fmt.Errorf("ffmpeg: %w: %s", err, &p.stderr)
@@ -186,14 +182,17 @@ func (p *process) Err() error {
 	}
 }
 
-func (p *process) Write(input int, data []byte) error {
+func (p *process) Write(data []byte) error {
+	if p.in == nil {
+		return errors.New("ffmpeg reads a URL, not what is written")
+	}
 	var slow <-chan time.Time
-	for !p.inputs[input].add(data) {
+	for !p.in.add(data) {
 		if slow == nil {
 			slow = p.clock.After(slowAfter)
 		}
 		select {
-		case <-p.inputs[input].room:
+		case <-p.in.room:
 		case <-p.done:
 			return p.err
 		case <-slow:
@@ -206,18 +205,17 @@ func (p *process) Write(input int, data []byte) error {
 func (p *process) Finish() {
 	p.finish.Do(func() {
 		close(p.finished)
-		for _, q := range p.inputs {
-			q.end()
-		}
-		if len(p.inputs) == 0 { // it reads a URL: nothing ends unless we say so
-			p.stopped.Store(true)
-			syscall.Kill(-p.cmd.Process.Pid, syscall.SIGTERM)
+		term := finishTime
+		if p.in != nil {
+			p.in.end()
+		} else {
+			term = 0 // it reads a URL: nothing ends unless we say so
 		}
 		go func() {
 			for _, step := range []struct {
 				after  time.Duration
 				signal syscall.Signal
-			}{{finishTime, syscall.SIGTERM}, {killTime, syscall.SIGKILL}} {
+			}{{term, syscall.SIGTERM}, {killTime, syscall.SIGKILL}} {
 				select {
 				case <-p.done:
 					return

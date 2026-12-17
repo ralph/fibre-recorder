@@ -25,7 +25,7 @@ func cut(t *testing.T, tools *Tools, ids []int, video bool, data []byte) (string
 		t.Fatal(err)
 	}
 	for part := range slices.Chunk(data, 188*50) {
-		if err := c.Write(0, part); err != nil {
+		if err := c.Write(part); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,7 +103,7 @@ func TestPiecesAsTheyCome(t *testing.T) {
 	}
 	defer func() { c.Finish(); <-c.Done() }()
 	// More than ffmpeg looks at before it starts (5 s).
-	if err := c.Write(0, streams.Media{Length: 10 * time.Second}.TS(t)); err != nil {
+	if err := c.Write(streams.Media{Length: 10 * time.Second}.TS(t)); err != nil {
 		t.Fatal(err)
 	}
 	// While the stream goes on, every piece but the last is listed.
@@ -181,7 +181,7 @@ func TestCutSomeStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Write(0, ts)
+	c.Write(ts)
 	c.Finish()
 	<-c.Done()
 	if c.Err() == nil {
@@ -197,7 +197,7 @@ func TestCutNoticesAStreamAtTheStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Write(0, ts)
+	c.Write(ts)
 	c.Finish()
 	<-c.Done()
 	if !c.Grew() {
@@ -232,7 +232,7 @@ func TestCutNoticesANewStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Write(0, ts)
+	c.Write(ts)
 	c.Finish()
 	<-c.Done()
 	if !c.Grew() {

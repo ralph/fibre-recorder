@@ -30,7 +30,6 @@ type step struct {
 type fakeSource struct {
 	steps  []step
 	repeat bool
-	info   source.Info
 
 	mu     sync.Mutex
 	calls  []time.Time
@@ -58,8 +57,7 @@ func (s *fakeSource) Next(ctx context.Context) (source.Chunk, error) {
 	}
 }
 
-func (s *fakeSource) Info() source.Info { return s.info }
-func (s *fakeSource) Close() error      { s.closed++; return nil }
+func (s *fakeSource) Close() error { s.closed++; return nil }
 
 // fakeRunner stands in for ffmpeg. Media is "codec width;2s 2s": before the
 // semicolon its format, then the lengths of its segments, and "+4s" for a
@@ -74,6 +72,7 @@ type fakeRunner struct {
 	atEnd    bool // segments are only listed once it has ended
 	jam      int  // the write that gets stuck, from 1, in the first process
 	cutters  []*fakeCutter
+	urls     []ffmpeg.CutStreams // what stage A was to read itself
 }
 
 func (f *fakeRunner) Probe(_ ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error) {
@@ -99,13 +98,34 @@ func (f *fakeRunner) Start(dir string, _ []ffmpeg.Track) (ffmpeg.Process, error)
 	return p, nil
 }
 
-func (f *fakeRunner) Cut(dir string, _ ffmpeg.CutStreams) (ffmpeg.Cutter, error) {
+// Cut of a URL comes to the end of the stream at once.
+func (f *fakeRunner) Cut(dir string, s ffmpeg.CutStreams) (ffmpeg.Cutter, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := &fakeCutter{dir: dir, done: make(chan struct{})}
+	if s.URL != "" {
+		f.urls = append(f.urls, s)
+		c.err = io.EOF
+		c.Finish()
+	}
 	f.cutters = append(f.cutters, c)
 	return c, nil
 }
+
+// fakeProxy counts grants.
+type fakeProxy struct {
+	mu               sync.Mutex
+	granted, revoked int
+}
+
+func (p *fakeProxy) Grant([]byte) (string, func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.granted++
+	return "http://ada:secret@127.0.0.1:1", func() { p.mu.Lock(); p.revoked++; p.mu.Unlock() }
+}
+
+func (p *fakeProxy) UserAgent() string { return "fibre-recorder-test" }
 
 // fakeCutter is stage A: each chunk is a piece of its own.
 type fakeCutter struct {
@@ -117,9 +137,10 @@ type fakeCutter struct {
 	pieces []ffmpeg.Piece
 	taken  int
 	at     time.Duration
+	err    error
 }
 
-func (c *fakeCutter) Write(_ int, data []byte) error {
+func (c *fakeCutter) Write(data []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	_, rest, _ := strings.Cut(string(data), ";")
@@ -155,7 +176,7 @@ func (c *fakeCutter) Pieces() ([]ffmpeg.Piece, error) {
 func (c *fakeCutter) Grew() bool            { return false }
 func (c *fakeCutter) Finish()               { c.once.Do(func() { close(c.done) }) }
 func (c *fakeCutter) Done() <-chan struct{} { return c.done }
-func (c *fakeCutter) Err() error            { return nil }
+func (c *fakeCutter) Err() error            { return c.err }
 
 type fakeProcess struct {
 	dir  string
@@ -172,7 +193,7 @@ type fakeProcess struct {
 	listErrs int // how often the list can't be read once it's done
 }
 
-func (p *fakeProcess) Write(_ int, data []byte) error {
+func (p *fakeProcess) Write(data []byte) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	select {

@@ -98,7 +98,7 @@ func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 		"-hide_banner", "-loglevel", "info", "-nostdin", "-nostats", "-y",
 	}
 	var every string
-	inputs, env := 1, []string(nil)
+	pipe, env := true, []string(nil)
 	if s.URL != "" {
 		whitelist := "http,tcp"
 		if s.HTTPS {
@@ -115,7 +115,7 @@ func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 		// Segment addresses end in anything: .ts, .php, nothing.
 		args = append(args, "-allowed_segment_extensions", "ALL", "-extension_picky", "0",
 			"-f", "hls", "-i", s.URL, "-map", "0:u", "-sn", "-dn")
-		every, inputs, env = "0.5", 0, []string{"http_proxy=" + s.Proxy}
+		every, pipe, env = "0.5", false, []string{"http_proxy=" + s.Proxy}
 	} else {
 		args = append(args, "-protocol_whitelist", "pipe,file")
 		if s.Probed > 0 {
@@ -141,7 +141,7 @@ func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 			c.grew.known[id] = true
 		}
 	}
-	p, err := t.start(dir, inputs, args, func(keep io.Writer) io.Writer {
+	p, err := t.start(dir, pipe, args, func(keep io.Writer) io.Writer {
 		c.grew.keep = keep
 		return &c.grew
 	}, env)

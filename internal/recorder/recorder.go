@@ -41,6 +41,7 @@ type Recorder struct {
 // playlist it serves it at egress.PlaylistURL, and revoke.
 type Granter interface {
 	Grant(playlist []byte) (proxyURL string, revoke func())
+	UserAgent() string // for a channel without its own
 }
 
 // Job is a recording to capture.

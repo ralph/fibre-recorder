@@ -44,8 +44,7 @@ func (p *pieces) Next(ctx context.Context) (source.Chunk, error) {
 	p.media = p.media[1:]
 	return c, nil
 }
-func (p *pieces) Info() source.Info { return source.Info{HLS: true} }
-func (p *pieces) Close() error      { return nil }
+func (p *pieces) Close() error { return nil }
 
 func tools(t *testing.T) *ffmpeg.Tools {
 	t.Helper()

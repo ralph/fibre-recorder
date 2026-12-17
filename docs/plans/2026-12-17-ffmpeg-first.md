@@ -179,11 +179,12 @@ one.
      missing shows at the end of the window. The "skipping" lines aren't counted.
    - When stage A ends by itself (the playlist ended, or ffmpeg gave up), that's the source's fault: Go reconnects
      with backoff, and the next connection reloads the channel list first. A restart of stage A for a new stream
-     or a codec change reconnects too, since the source has handed the stream over.
+     or a codec change reconnects too, after the same wait, since the source has handed the stream over.
    - Separate audio: ffmpeg starts each rendition three segments back on its own and keeps the source's
      timestamps, so a run may begin with a few seconds of sound before the first picture (4 s in the test). Sound
      and picture stay together.
-   - Stage B has one input, MPEG-TS from stage A. `internal/mpegts`, `internal/mediatime`, the HLS client,
+   - Stage B has one input, MPEG-TS from stage A; an ffmpeg process has one pipe or none. Where a channel has no
+     User-Agent of its own, ffmpeg sends the recorder's, not its own name. `internal/mpegts`, `internal/mediatime`, the HLS client,
      `source/track.go` and `source/packed.go` are gone; `internal/hls` keeps reading playlists (for the source's
      choice, and ffmpeg's own segment lists) without dates, sequence numbers or gaps. About 2,900 lines fewer.
 5. **Finalize without our MP4 reader, part 1:** validation (tracks, counts, durations) with ffprobe, counts taken

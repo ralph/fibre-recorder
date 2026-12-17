@@ -68,7 +68,7 @@ func recordTo(t *testing.T, tools *Tools, dir string, data []byte) ([]Segment, [
 	}
 	defer p.Finish()
 	for part := range slices.Chunk(data, 100_000) {
-		if err := p.Write(0, part); err != nil {
+		if err := p.Write(part); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -293,7 +293,7 @@ func TestExitsOnItsOwn(t *testing.T) {
 		if p.Err() == nil {
 			t.Errorf("%q: no error", body)
 		}
-		p.Write(0, []byte("x")) // must not block or panic
+		p.Write([]byte("x")) // must not block or panic
 		p.Finish()
 	}
 }
@@ -308,7 +308,7 @@ func TestSlow(t *testing.T) {
 	errs := make(chan error, 1)
 	go func() {
 		for {
-			if err := p.Write(0, big); err != nil {
+			if err := p.Write(big); err != nil {
 				errs <- err
 				return
 			}

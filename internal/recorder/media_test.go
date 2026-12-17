@@ -210,7 +210,7 @@ func TestLiveHLS(t *testing.T) {
 				t.Errorf("video starts at %v s, audio at %v s", video, audio)
 			}
 			for _, r := range s.Requests() {
-				if r.UserAgent != "fibre-recorder-test" && !strings.HasPrefix(r.UserAgent, "Lavf") {
+				if r.UserAgent != "fibre-recorder-test" {
 					t.Errorf("user agent %q", r.UserAgent)
 				}
 			}

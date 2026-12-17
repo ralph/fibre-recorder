@@ -22,8 +22,8 @@ const (
 	maxTries = 5
 )
 
-// input is media held back until an ffmpeg process runs.
-type input struct {
+// buffer is media held back until an ffmpeg process runs.
+type buffer struct {
 	sample [][]byte
 	size   int // of sample
 }
@@ -41,7 +41,7 @@ type run struct {
 	Run
 	lead  lead
 	since time.Time        // when its first media came
-	held  input            // stage A's pieces, until ffmpeg runs
+	held  buffer           // stage A's pieces, until ffmpeg runs
 	left  []ffmpeg.Skipped // what stage A left out of its pieces
 
 	proc     ffmpeg.Process // nil: still collecting, or from before a restart
@@ -53,27 +53,21 @@ type run struct {
 }
 
 // hold keeps data back.
-func (in *input) hold(data []byte) {
+func (in *buffer) hold(data []byte) {
 	in.sample, in.size = append(in.sample, data), in.size+len(data)
 }
 
 // take returns what was held back, and lets go of it.
-func (in *input) take() [][]byte {
+func (in *buffer) take() [][]byte {
 	sample := in.sample
 	in.sample, in.size = nil, 0
 	return sample
 }
 
-// formats is where a run learns whether its tracks have shown their format.
-type formats interface {
-	Ready() bool      // all of them
-	VideoReady() bool // the video
-}
-
 // add hands a piece to the run.
 func (r *run) add(data []byte) error {
 	if r.proc != nil {
-		return r.proc.Write(0, data)
+		return r.proc.Write(data)
 	}
 	r.held.hold(data)
 	return nil
@@ -82,13 +76,13 @@ func (r *run) add(data []byte) error {
 // ready reports whether the run can start: its pieces have shown every
 // track's format, or the video's for silentAfter, or it has waited for
 // giveUp or as much as it keeps. Without stage A, it's always ready.
-func (r *run) ready(now time.Time, pieces formats) bool {
+func (r *run) ready(now time.Time, pieces *cutting) bool {
 	waited := now.Sub(r.since)
 	switch {
 	case waited >= giveUp, r.held.size >= maxSample, pieces == nil:
 		return true
 	}
-	return pieces.Ready() || pieces.VideoReady() && waited >= silentAfter
+	return pieces.ready || pieces.videoReady && waited >= silentAfter
 }
 
 // start looks at the collected media and starts ffmpeg.
@@ -109,7 +103,7 @@ func (r *run) start(runner Runner) error {
 	}
 	r.proc = proc
 	for _, b := range r.held.take() {
-		if err := r.proc.Write(0, b); err != nil {
+		if err := r.proc.Write(b); err != nil {
 			return err
 		}
 	}

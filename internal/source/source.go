@@ -66,19 +66,7 @@ type Source interface {
 	// error, the next call reconnects; don't call again after
 	// ErrUnsupported. Cancelling ctx closes the connection.
 	Next(ctx context.Context) (Chunk, error)
-	// Info describes the stream the last chunk came from.
-	Info() Info
 	Close() error
-}
-
-// Info describes a stream.
-type Info struct {
-	HLS bool
-	// The HLS variant in use, zero where the playlist doesn't say.
-	Height    int
-	Bandwidth int64
-	// SkippedAudio counts the separate audio renditions not recorded.
-	SkippedAudio int
 }
 
 // Target is where a stream is. The URL is secret.
@@ -115,7 +103,6 @@ type reader interface {
 type Live struct {
 	o    Options
 	conn reader // nil: the next call connects
-	info Info
 	// failed means that there has been nothing since the last connect.
 	failed bool
 	// connected means a connection has delivered before: what follows may
@@ -130,7 +117,6 @@ var _ Source = (*Live)(nil)
 func New(o Options) *Live { return &Live{o: o} }
 
 // Info implements Source.
-func (l *Live) Info() Info { return l.info }
 
 // Next implements Source.
 func (l *Live) Next(ctx context.Context) (Chunk, error) {

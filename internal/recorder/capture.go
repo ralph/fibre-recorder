@@ -167,7 +167,7 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 			timer = l.Clock.After(tick)
 			if err := l.stageA(); err != nil {
 				reason := Internal
-				if errors.Is(err, errSource) {
+				if errors.Is(err, errSource) || errors.Is(err, errRestart) {
 					reason = SourceUnavailable
 				}
 				l.broken(reason, err)
@@ -213,9 +213,8 @@ type feed struct {
 
 type read struct {
 	source.Chunk
-	info source.Info
-	at   time.Time // when it came
-	err  error     // the last one
+	at  time.Time // when it came
+	err error     // the last one
 }
 
 func (l *loop) connect() {
@@ -227,7 +226,7 @@ func (l *loop) connect() {
 		defer close(f.exited)
 		for {
 			c, err := src.Next(ctx)
-			got := read{c, src.Info(), clk.Now(), err}
+			got := read{c, clk.Now(), err}
 			select {
 			case f.chunks <- got:
 			case <-ctx.Done():
@@ -324,21 +323,12 @@ func (l *loop) begin(c read, offset time.Duration) {
 
 // startRun starts ffmpeg once it's clear what there is to record.
 func (l *loop) startRun() {
-	if l.cur == nil || l.cur.proc != nil || !l.cur.ready(l.Clock.Now(), l.formats()) {
+	if l.cur == nil || l.cur.proc != nil || !l.cur.ready(l.Clock.Now(), l.cut) {
 		return
 	}
 	if err := l.launch(); err != nil {
 		l.broken(Internal, err)
 	}
-}
-
-// formats is what tells the current run whether its tracks have shown their
-// format: nil once stage A has ended.
-func (l *loop) formats() formats {
-	if l.cut == nil {
-		return nil
-	}
-	return l.cut
 }
 
 // launch starts ffmpeg for the current run, which is gone if that fails.

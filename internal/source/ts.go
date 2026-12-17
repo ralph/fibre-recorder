@@ -58,7 +58,6 @@ func (t *tsReader) next(ctx context.Context) (Chunk, error) {
 	c := Chunk{Data: data}
 	if !t.going {
 		c.Boundary = true
-		t.l.info = Info{}
 		t.going = true
 	}
 	return c, nil

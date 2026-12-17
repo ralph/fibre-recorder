@@ -49,9 +49,9 @@ type grant struct {
 // stays out of ffmpeg's arguments, which other users of the host can read,
 // and ffmpeg sends its User-Agent and Referer with every request that
 // follows from it.
-const PlaylistURL = "http://" + playlistHost + "/master.m3u8"
+const PlaylistURL = "http://" + playlistHost + playlistPath
 
-const playlistHost = "playlist.fibre-recorder.invalid"
+const playlistHost, playlistPath = "playlist.fibre-recorder.invalid", "/master.m3u8"
 
 // proxyHeaderTimeout bounds how long ffmpeg may take to send a request's
 // headers to the proxy.
@@ -97,6 +97,10 @@ func (c *Client) Proxy() (*Proxy, error) {
 	go p.srv.Serve(ln)
 	return p, nil
 }
+
+// UserAgent is what the client sends where a channel has none of its own:
+// ffmpeg should too, rather than its own name.
+func (p *Proxy) UserAgent() string { return p.c.opts.UserAgent }
 
 // Grant gives one ffmpeg process credentials of its own: the URL to pass
 // as -http_proxy, and revoke, which ends them and every connection made
@@ -153,7 +157,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	case r.URL.Hostname() == playlistHost:
 		// ffmpeg names the port.
-		if g.playlist == nil || r.URL.Scheme != "http" || r.URL.Port() != "" && r.URL.Port() != "80" || r.URL.Path != "/master.m3u8" {
+		if g.playlist == nil || r.URL.Scheme != "http" || r.URL.Port() != "80" && r.URL.Port() != "" || r.URL.Path != playlistPath {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}

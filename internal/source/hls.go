@@ -26,7 +26,6 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 	if err != nil {
 		return err
 	}
-	info := Info{HLS: true}
 	media, mediaURL, secure := p.Media, base.String(), usesHTTPS(p)
 	var variant hls.Variant
 	var audio hls.Rendition
@@ -36,8 +35,7 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 		if variant, ok = sameVariant(p.Master.Variants, l.variant); !ok {
 			variant = pickVariant(p.Master.Variants, l.o.MaxHeight)
 		}
-		audio, info.SkippedAudio = pickAudio(p.Master.Audio, variant)
-		info.Height, info.Bandwidth = variant.Height, variant.Bandwidth
+		audio = pickAudio(p.Master.Audio, variant)
 		var mp, ap *hls.Playlist
 		if mp, mediaURL, err = l.mediaPlaylist(ctx, header, p.URL(variant.URI)); err != nil {
 			return err
@@ -56,7 +54,7 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 	if err != nil {
 		return err
 	}
-	l.variant, l.info = variant, info
+	l.variant = variant
 	l.conn = &handedOver{chunk: &Chunk{Playlist: list, Header: header, Boundary: true, Behind: behind(media), HTTPS: secure}}
 	return nil
 }
@@ -218,9 +216,8 @@ func sameVariant(vs []hls.Variant, pin hls.Variant) (hls.Variant, bool) {
 }
 
 // pickAudio picks the variant's audio rendition, the default one if there
-// is one, and counts the separate ones left out. Without a URI the audio is
-// inside the variant.
-func pickAudio(rs []hls.Rendition, v hls.Variant) (best hls.Rendition, skipped int) {
+// is one. Without a URI the audio is inside the variant.
+func pickAudio(rs []hls.Rendition, v hls.Variant) (best hls.Rendition) {
 	score := func(r hls.Rendition) int {
 		switch {
 		case r.Default:
@@ -238,15 +235,9 @@ func pickAudio(rs []hls.Rendition, v hls.Variant) (best hls.Rendition, skipped i
 		if r.URI == v.URI {
 			r.URI = "" // an audio-only variant is its own rendition
 		}
-		if r.URI != "" {
-			skipped++
-		}
 		if !found || score(r) > score(best) {
 			best, found = r, true
 		}
 	}
-	if best.URI != "" {
-		skipped--
-	}
-	return best, skipped
+	return best
 }

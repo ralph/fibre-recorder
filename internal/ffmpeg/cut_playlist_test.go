@@ -1,7 +1,9 @@
 package ffmpeg
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -74,7 +76,7 @@ func TestCutPlaylist(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("ffmpeg didn't come to the end of the stream")
 	}
-	if err := c.Err(); err != ErrExited && !strings.Contains(fmt.Sprint(err), ErrExited.Error()) {
+	if err := c.Err(); !errors.Is(err, io.EOF) { // the end of the stream
 		t.Fatalf("ended with %v", err)
 	}
 	if strings.Contains(c.Err().Error(), "secret") {
