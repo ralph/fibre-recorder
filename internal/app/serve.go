@@ -140,6 +140,12 @@ func Serve(ctx context.Context, o Options) error {
 		AllowPrivate: func() bool { return current.Load().Sources.AllowPrivate },
 		UserAgent:    "fibre-recorder/" + buildinfo.Version,
 	})
+	// ffmpeg reaches the sources through it, under the same policy.
+	proxy, err := fetcher.Proxy()
+	if err != nil {
+		return fmt.Errorf("egress proxy: %w", err)
+	}
+	defer proxy.Close()
 	lib := library.New(st.DB(), clock.Real{}, fetcher, current.Load, log)
 	libDone := make(chan struct{})
 	go func() { defer close(libDone); lib.Run(ctx) }()
@@ -153,6 +159,7 @@ func Serve(ctx context.Context, o Options) error {
 		Config:  current.Load,
 		Library: lib,
 		Fetch:   fetcher,
+		Proxy:   proxy,
 		Runner:  tools,
 		Free:    fsutil.Free,
 		Finalize: finalize.New(finalize.Options{

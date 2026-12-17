@@ -9,7 +9,6 @@ import (
 
 // Track is a stream that a run records.
 type Track struct {
-	Input int // which of the run's inputs it's in
 	Stream
 	Convert bool // to AAC; otherwise it's copied
 }
@@ -27,7 +26,6 @@ func (t Track) Output() Stream {
 
 // Skipped is a stream that a run leaves out.
 type Skipped struct {
-	Input int
 	Stream
 	Why string
 }
@@ -38,7 +36,6 @@ const (
 	WhySecond = "another video"   // of lower resolution, or a still picture
 	WhySilent = "nothing in it"   // announced, but without any media so far
 	WhyOther  = "other programme" // of a stream that carries several
-	WhyTwice  = "audio comes separately"
 )
 
 // Tracks picks what to record (spec §6.2): the video with the highest
@@ -46,45 +43,40 @@ const (
 // Apple's players handle AAC, AC-3 and E-AC-3, so these are copied and any
 // other audio becomes AAC. Video is always copied.
 //
-// inputs are the streams of the run's inputs: one, or the video and the
-// separate audio. programme are the PIDs that belong together in the first
-// one, nil for all. The error wraps ErrNoMedia.
-func Tracks(inputs [][]Stream, programme []int) (tracks []Track, skipped []Skipped, err error) {
+// programme are the PIDs of the streams that belong together, nil for all.
+// The error wraps ErrNoMedia.
+func Tracks(streams []Stream, programme []int) (tracks []Track, skipped []Skipped, err error) {
 	unclear := false // video without a size
 	var video *Stream
-	for i, s := range inputs[0] {
+	for i, s := range streams {
 		if usableVideo(s) && belongs(s, programme) && (video == nil || s.Width*s.Height > video.Width*video.Height) {
-			video = &inputs[0][i]
+			video = &streams[i]
 		}
 	}
 	if video != nil {
 		tracks = append(tracks, Track{Stream: *video})
 	}
-	for input, streams := range inputs {
-		for _, s := range streams {
-			why := ""
-			switch {
-			case input == 0 && video != nil && s.Index == video.Index:
-				continue
-			case input == 0 && !belongs(s, programme):
-				why = WhyOther
-			case s.Type == "video" && input == 0:
-				if why = WhySecond; !s.Cover && !usableVideo(s) {
-					why, unclear = WhySilent, true
-				}
-			case s.Type != "audio":
-				why = WhyKind
-			case input == 0 && len(inputs) > 1:
-				why = WhyTwice
-			case !s.HasFormat():
-				why = WhySilent
+	for _, s := range streams {
+		why := ""
+		switch {
+		case video != nil && s.Index == video.Index:
+			continue
+		case !belongs(s, programme):
+			why = WhyOther
+		case s.Type == "video":
+			if why = WhySecond; !s.Cover && !usableVideo(s) {
+				why, unclear = WhySilent, true
 			}
-			if why != "" {
-				skipped = append(skipped, Skipped{input, s, why})
-				continue
-			}
-			tracks = append(tracks, Track{input, s, !slices.Contains([]string{"aac", "ac3", "eac3"}, s.Codec)})
+		case s.Type != "audio":
+			why = WhyKind
+		case !s.HasFormat():
+			why = WhySilent
 		}
+		if why != "" {
+			skipped = append(skipped, Skipped{s, why})
+			continue
+		}
+		tracks = append(tracks, Track{s, !slices.Contains([]string{"aac", "ac3", "eac3"}, s.Codec)})
 	}
 	if video == nil && unclear { // rather than a recording of the sound alone
 		return nil, nil, fmt.Errorf("%w: the video's format isn't clear", ErrNoMedia)
@@ -132,30 +124,15 @@ var isSegment = regexp.MustCompile(`^seg-[0-9]{5,}\.m4s$`)
 // segment, by its name.
 func IsMedia(name string) bool { return name == InitFile || isSegment.MatchString(name) }
 
-// args is the command that records tracks from inputs, the first one on
-// stdin and the second one on descriptor 3, to the current folder.
-func args(inputs []Format, tracks []Track) []string {
-	a := []string{"-hide_banner", "-loglevel", "warning", "-nostdin", "-nostats", "-y"}
-	if len(inputs) > 1 {
-		// Keep the timestamps: they say how audio and video belong together.
-		// ffmpeg would otherwise start both at zero.
-		a = append(a, "-copyts")
-	}
-	for i, format := range inputs {
-		fd := 0
-		if i > 0 {
-			fd = 2 + i
-		}
-		a = append(a, "-protocol_whitelist", "pipe,file", "-f", string(format), "-i", "pipe:"+strconv.Itoa(fd))
-	}
+// args is the command that records tracks from MPEG-TS on stdin to the
+// current folder.
+func args(tracks []Track) []string {
+	a := []string{"-hide_banner", "-loglevel", "warning", "-nostdin", "-nostats", "-y",
+		"-protocol_whitelist", "pipe,file", "-f", string(TS), "-i", "pipe:0"}
 	for _, t := range tracks {
 		// The index may differ between our probe and this process, the PID
 		// doesn't.
-		spec := strconv.Itoa(t.Input) + ":" + strconv.Itoa(t.Index)
-		if inputs[t.Input] == TS {
-			spec = strconv.Itoa(t.Input) + ":i:" + strconv.Itoa(t.ID)
-		}
-		a = append(a, "-map", spec)
+		a = append(a, "-map", "0:i:"+strconv.Itoa(t.ID))
 	}
 	a = append(a, "-c", "copy")
 	audio := 0
@@ -172,12 +149,9 @@ func args(inputs []Format, tracks []Track) []string {
 		case t.Convert:
 			pairs := (t.Channels + 1) / 2
 			a = append(a, "-c"+n, "aac", "-b"+n, strconv.Itoa(128*pairs)+"k")
-		case t.Codec == "aac" && inputs[t.Input] == TS:
+		case t.Codec == "aac":
 			a = append(a, "-bsf"+n, "aac_adtstoasc") // M0
 		}
-	}
-	if len(inputs) > 1 {
-		a = append(a, "-avoid_negative_ts", "make_zero")
 	}
 	return append(a, "-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
 		// AVPlayer ignores edit lists in HLS, and audio usually starts before

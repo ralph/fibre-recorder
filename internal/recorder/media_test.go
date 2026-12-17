@@ -31,7 +31,12 @@ func captureLive(t *testing.T, s *streams.Server, path string, window time.Durat
 		t.Fatal(err)
 	}
 	dir = t.TempDir()
-	r := &Recorder{Runner: tools, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(t.Output(), nil)), Free: fsutil.Free, Tolerance: 10 * time.Second}
+	proxy, err := s.Client().Proxy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { proxy.Close() })
+	r := &Recorder{Runner: tools, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(t.Output(), nil)), Free: fsutil.Free, Tolerance: 10 * time.Second, Proxy: proxy}
 	now := time.Now()
 	c := r.Start(t.Context(), Job{
 		Dir: dir, Start: now, End: now.Add(window),
@@ -142,22 +147,48 @@ func TestLiveTS(t *testing.T) {
 	}
 }
 
-func TestLiveHLSWithSeparateAudio(t *testing.T) {
+// TestLiveHLS has ffmpeg read HLS through the egress proxy: muxed or with
+// separate audio, in MPEG-TS, fMP4, byte ranges or packed audio.
+func TestLiveHLS(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]struct{ fmp4, packed bool }{"TS": {}, "fMP4": {fmp4: true}, "packed AAC": {packed: true}} {
+	for name, c := range map[string]struct {
+		media     streams.Media
+		separate  bool // audio of its own, in 3 s segments
+		byteRange bool
+		tracks    string
+	}{
+		"TS":                    {media: streams.Media{}, tracks: "h264 320 aac 2"},
+		"fMP4":                  {media: streams.Media{FMP4: true}, tracks: "h264 320 aac 2"},
+		"byte ranges":           {media: streams.Media{FMP4: true}, byteRange: true, tracks: "h264 320 aac 2"},
+		"HEVC":                  {media: streams.Media{FMP4: true, Video: "libx265"}, tracks: "hevc 320 aac 2"},
+		"separate audio":        {separate: true, tracks: "h264 320 aac 2"},
+		"separate fMP4 audio":   {media: streams.Media{FMP4: true}, separate: true, tracks: "h264 320 aac 2"},
+		"separate packed audio": {media: streams.Media{Packed: true}, separate: true, tracks: "h264 320 aac 2"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			v := &streams.Playlist{Segments: streams.Media{Length: 20 * time.Second, Audio: "none", FMP4: c.fmp4}.HLS(t), First: 4000, PerLoad: 1, Endless: true}
-			a := &streams.Playlist{Segments: streams.Media{Length: 20 * time.Second, Video: "none", FMP4: c.fmp4, Packed: c.packed, Segment: 3 * time.Second}.HLS(t), First: 12, PerLoad: 1, Endless: true}
-			v.Publish(7)
-			a.Publish(4)
 			s := streams.NewServer(t)
-			s.AddHLS("video", v)
-			s.AddHLS("audio", a)
-			s.Handle("/ch1.m3u8", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"one\",DEFAULT=YES,URI=\"/audio.m3u8\"\n" +
-					"#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=320x180,AUDIO=\"a\"\n/video.m3u8\n"))
-			}))
+			m := c.media
+			m.Length = 20 * time.Second
+			if !c.separate {
+				p := &streams.Playlist{Segments: m.HLS(t), First: 4000, PerLoad: 1, Endless: true, ByteRange: c.byteRange}
+				p.Publish(7)
+				s.AddHLS("ch1", p)
+			} else {
+				v, a := m, m
+				v.Audio, v.Packed = "none", false
+				a.Video, a.Segment = "none", 3*time.Second
+				vp := &streams.Playlist{Segments: v.HLS(t), First: 4000, PerLoad: 1, Endless: true}
+				ap := &streams.Playlist{Segments: a.HLS(t), First: 12, PerLoad: 1, Endless: true}
+				vp.Publish(7)
+				ap.Publish(4)
+				s.AddHLS("video", vp)
+				s.AddHLS("audio", ap)
+				s.Handle("/ch1.m3u8", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"one\",DEFAULT=YES,URI=\"/audio.m3u8\"\n" +
+						"#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=320x180,AUDIO=\"a\"\n/video.m3u8\n"))
+				}))
+			}
 			dir, res, _ := captureLive(t, s, "/ch1.m3u8", 6*time.Second)
 			if res.Outcome != Completed || res.Duration < 6*time.Second {
 				t.Errorf("result %+v", res)
@@ -167,15 +198,22 @@ func TestLiveHLSWithSeparateAudio(t *testing.T) {
 				t.Fatalf("%d runs, %v", len(runs), err)
 			}
 			frames, tracks := probeRun(t, runs[0])
-			if want := runs[0].Duration().Seconds() * 25; math.Abs(float64(frames)-want) > 2 || tracks != "h264 320 aac 2" {
+			if want := runs[0].Duration().Seconds() * 25; math.Abs(float64(frames)-want) > 2 || tracks != c.tracks {
 				t.Errorf("%d frames, want %v; %s", frames, want, tracks)
 			}
-			// Sound and picture are together as in the source. The run starts
-			// with the picture at 8 s and with the audio segment that covers
-			// it, from 6 s on.
+			// Sound and picture keep the source's times. Muxed, they start
+			// together. Separate, each starts with a segment three from the
+			// live edge: the source's segments start at whole seconds,
+			// audio up to 16 ms later.
 			video, audio := firstTimes(t, runs[0])
-			if math.Abs(video-audio-2) > 0.1 {
-				t.Errorf("video starts at %v s, audio at %v s, want 2 s apart", video, audio)
+			apart := video - audio
+			if !c.separate && math.Abs(apart) > 0.1 || c.separate && (apart < -0.1 || apart > 6 || math.Abs(apart-math.Round(apart)) > 0.03) {
+				t.Errorf("video starts at %v s, audio at %v s", video, audio)
+			}
+			for _, r := range s.Requests() {
+				if r.UserAgent != "fibre-recorder-test" {
+					t.Errorf("user agent %q", r.UserAgent)
+				}
 			}
 		})
 	}

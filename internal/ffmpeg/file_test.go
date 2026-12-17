@@ -59,9 +59,9 @@ func TestJoin(t *testing.T) {
 				}
 			}
 			m.Length = 13 * time.Second
-			a, tracks := recordTo(t, tools, filepath.Join(dir, "001"), []Format{TS}, m.TS(t))
+			a, tracks := recordTo(t, tools, filepath.Join(dir, "001"), m.TS(t))
 			m.Length = 7 * time.Second
-			b, _ := recordTo(t, tools, filepath.Join(dir, "002"), []Format{TS}, m.TS(t))
+			b, _ := recordTo(t, tools, filepath.Join(dir, "002"), m.TS(t))
 			first, samples := measured(t, dir, "001", a)
 			second, more := measured(t, dir, "002", b)
 			runs := []Run{first, second}
@@ -140,7 +140,7 @@ func TestAudioStartsFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	segments, _ := recordTo(t, tools, filepath.Join(dir, "001"), []Format{TS}, streams.Media{Length: length, Lead: lead, Audio: "ac3"}.TS(t))
+	segments, _ := recordTo(t, tools, filepath.Join(dir, "001"), streams.Media{Length: length, Lead: lead, Audio: "ac3"}.TS(t))
 	run, _ := measured(t, dir, "001", segments)
 	if err := tools.Join(t.Context(), filepath.Join(dir, "work"), []Run{run, run, run}, true, "out.mp4"); err != nil {
 		t.Fatal(err)

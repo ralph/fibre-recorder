@@ -35,7 +35,7 @@ With `exposure = "internet"` the recorder doesn't start without https or a trust
 
 - Only `http` and `https`. Never from the computer it runs on, never from addresses that cloud servers use for their secrets. That's checked for every connection, also after a redirect.
 - Your own network is allowed, because many sources are there. So a malicious playlist could make the recorder send requests to devices at home. It doesn't get to see the answers, but if you have no sources at home, turn it off with `sources.allow_private = false`.
-- ffmpeg reads what comes from a stream. It gets no network access by the recorder, no shell, and no secrets.
+- ffmpeg reads what comes from a stream. For HLS streams it asks for the pieces itself, but only from the recorder, which loads them under the same rules as everything else, https certificates checked. ffmpeg never sees the stream's address. It gets no shell, and no secrets but its own password for the recorder, which works only while it records.
 
 ## The container
 

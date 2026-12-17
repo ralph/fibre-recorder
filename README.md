@@ -25,7 +25,7 @@ Then: [Configuration](docs/guide/configuration.md) · [Backup](docs/guide/backup
 
 ## Development
 
-Needs Go 1.27, and ffmpeg and ffprobe in the PATH (`brew install ffmpeg`, `apt install ffmpeg`).
+Needs Go 1.27, and ffmpeg 9.1 or later with ffprobe in the PATH (`brew install ffmpeg`; on Linux, Debian 14's `apt install ffmpeg`).
 
 ```bash
 go test -race ./...

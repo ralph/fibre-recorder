@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strconv"
 	"sync/atomic"
@@ -14,7 +12,6 @@ import (
 
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/hls"
 )
 
 // body is a response body that outlives the call that opened it and fails
@@ -23,9 +20,7 @@ import (
 type body struct {
 	io.ReadCloser
 	url     *url.URL // where it came from; secret
-	status  int
-	length  int   // Content-Length, 0 when the server doesn't say
-	from    int64 // where a 206 answer starts (Content-Range), -1 when the server doesn't say
+	length  int      // Content-Length, 0 when the server doesn't say
 	clk     clock.Clock
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
@@ -47,11 +42,7 @@ func open(ctx context.Context, f Fetcher, clk clock.Clock, req egress.Request) (
 		return nil, err
 	}
 	length, _ := strconv.Atoi(resp.Header.Get("Content-Length")) // egress checked it against the limit
-	from := int64(-1)
-	if _, err := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-", &from); err != nil {
-		from = -1
-	}
-	b := &body{ReadCloser: resp.Body, url: resp.URL, status: resp.Status, length: max(0, length), from: from, clk: clk, ctx: bctx, cancel: cancel}
+	b := &body{ReadCloser: resp.Body, url: resp.URL, length: max(0, length), clk: clk, ctx: bctx, cancel: cancel}
 	go b.watch()
 	return b, nil
 }
@@ -90,21 +81,6 @@ func (b *body) all() ([]byte, error) {
 	return buf.Bytes(), err
 }
 
-// part reads a range of the body, also from a server that ignored the
-// request for one and sends everything.
-func (b *body) part(r hls.Range) ([]byte, error) {
-	if b.status != http.StatusPartialContent {
-		if _, err := io.CopyN(io.Discard, b, r.Offset); err != nil {
-			return nil, noEOF(err)
-		}
-	} else if b.from >= 0 && b.from != r.Offset {
-		return nil, errors.New("the server sent another range than asked for")
-	}
-	data := make([]byte, r.Length)
-	_, err := io.ReadFull(b, data)
-	return data, noEOF(err)
-}
-
 // noEOF turns the end of an answer that should have had more in it into an
 // error that can't be taken for the end of the stream.
 func noEOF(err error) error {
@@ -129,4 +105,17 @@ func (b *body) during(ctx context.Context, read func() ([]byte, error)) ([]byte,
 func (b *body) Close() error {
 	b.cancel(nil)
 	return b.ReadCloser.Close()
+}
+
+// wait waits for d, unless ctx ends first.
+func wait(ctx context.Context, clk clock.Clock, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	select {
+	case <-clk.After(d):
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }

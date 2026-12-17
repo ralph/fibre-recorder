@@ -73,14 +73,13 @@ c.mp4
 	if m.Target != 6*time.Second || m.Ended || len(m.Segments) != 5 {
 		t.Fatalf("%+v", m)
 	}
-	at := time.Date(2026, 12, 13, 19, 0, 6, 500_000_000, time.UTC)
 	map1, map2 := Map{URI: "init1.mp4", Range: Range{0, 800}}, Map{URI: "init2.mp4"}
 	want := []Segment{
-		{Sequence: 41, URI: "all.mp4", Range: Range{800, 1000}, Map: map1, Duration: 6 * time.Second, Time: at.Add(-6 * time.Second)},
-		{Sequence: 42, URI: "all.mp4", Range: Range{1800, 2000}, Map: map1, Duration: 6 * time.Second, Time: at},
-		{Sequence: 43, URI: "gone.mp4", Map: map1, Duration: 5500 * time.Millisecond, Time: at.Add(6 * time.Second), Gap: true},
-		{Sequence: 44, URI: "b.mp4", Map: map2, Duration: 6 * time.Second, Discontinuity: true, Period: 1, Encrypted: true},
-		{Sequence: 45, Period: 1, URI: "c.mp4", Map: map2, Duration: 6 * time.Second},
+		{URI: "all.mp4", Range: Range{800, 1000}, Map: map1, Duration: 6 * time.Second},
+		{URI: "all.mp4", Range: Range{1800, 2000}, Map: map1, Duration: 6 * time.Second},
+		{URI: "gone.mp4", Map: map1, Duration: 5500 * time.Millisecond},
+		{URI: "b.mp4", Map: map2, Duration: 6 * time.Second, Discontinuity: true, Encrypted: true},
+		{URI: "c.mp4", Map: map2, Duration: 6 * time.Second},
 	}
 	for i, s := range m.Segments {
 		if s != want[i] {
@@ -118,21 +117,6 @@ func TestRefused(t *testing.T) {
 	}
 }
 
-// A late tag must not number segments out of order.
-func TestLateMediaSequence(t *testing.T) {
-	m := parse(t, "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:2,\na.ts\n#EXT-X-MEDIA-SEQUENCE:9\n#EXTINF:2,\nb.ts\n").Media
-	if a, b := m.Segments[0].Sequence, m.Segments[1].Sequence; a != 5 || b != 6 {
-		t.Errorf("numbered %d, %d", a, b)
-	}
-}
-
-func TestDiscontinuitySequence(t *testing.T) {
-	m := parse(t, "#EXTM3U\n#EXT-X-DISCONTINUITY-SEQUENCE:7\n#EXTINF:2,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\nb.ts\n").Media
-	if a, b := m.Segments[0].Period, m.Segments[1].Period; !m.Periods || a != 7 || b != 8 {
-		t.Errorf("%v: %d, %d", m.Periods, a, b)
-	}
-}
-
 // The key applies to init sections after it, whatever comes before the
 // first segment.
 func TestEncryptedInitSection(t *testing.T) {
@@ -154,7 +138,7 @@ a.ts
 #EXTINF:-5,
 b.ts
 `).Media
-	if m.Target != maxDuration || m.Segments[0].Sequence != 0 || m.Segments[0].Duration != 0 || !m.Segments[0].Gap || m.Segments[1].Duration != 0 {
+	if m.Target != maxDuration || m.Segments[0].Duration != 0 || m.Segments[0].Range != (Range{}) || m.Segments[1].Duration != 0 {
 		t.Errorf("%+v", m)
 	}
 }
@@ -173,12 +157,9 @@ func FuzzParse(f *testing.F) {
 		if p.Media == nil {
 			return
 		}
-		for i, s := range p.Media.Segments {
+		for _, s := range p.Media.Segments {
 			if s.Duration < 0 || s.Duration > maxDuration || s.Range.Length < 0 || s.Range.Offset < 0 || s.Range.Offset+s.Range.Length < 0 {
 				t.Fatalf("%+v", s)
-			}
-			if i > 0 && s.Sequence != p.Media.Segments[i-1].Sequence+1 {
-				t.Fatal("sequence numbers aren't consecutive")
 			}
 			if u := p.URL(s.URI); u != "" {
 				if _, err := url.Parse(u); err != nil {
