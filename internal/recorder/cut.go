@@ -27,9 +27,10 @@ const (
 	// maxPiece is the most a piece may hold. keyframeTime ends a stream
 	// without keyframes long before.
 	maxPiece = 256 << 20
-	// maxJump is how far apart two pieces may be without a gap between
-	// them. ffmpeg closes jumps of more than ten seconds, and keeps those
-	// shorter, such as a segment that couldn't be loaded.
+	// maxJump is how far apart two pieces of an HLS stream may be without
+	// a gap between them. ffmpeg closes jumps of more than ten seconds, and
+	// keeps those shorter, such as a segment that couldn't be loaded. In
+	// MPEG-TS that Go pipes in, a jump is the stream's own: nothing is lost.
 	maxJump = 500 * time.Millisecond
 )
 
@@ -327,8 +328,7 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		}
 	}
 	format := fingerprint(streams)
-	jump := p.Start - cut.end
-	if jump > maxJump && l.cur != nil {
+	if jump := p.Start - cut.end; cut.hls && cut.format != nil && jump > maxJump {
 		// ffmpeg kept a hole: something is missing there.
 		l.endRun()
 		l.lead.gap += jump

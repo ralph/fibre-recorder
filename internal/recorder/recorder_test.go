@@ -76,12 +76,24 @@ func TestGap(t *testing.T) {
 
 // Stage A knows how much is missing better than the clock: ffmpeg kept the
 // hole a segment that couldn't be loaded left.
+// A hole that ffmpeg kept in an HLS stream is a gap.
 func TestKnownGap(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
-		hole := format("h264 1280", 6*sec)
-		hole.Data = []byte("h264 1280;+4s 6s")
-		b := newBench(t, dir, 40*sec, steps(times(3, media(6*sec)), hole, times(3, media(6*sec))))
-		b.expect(b.run(), Completed, "", "started", "gap [seconds:4]")
+		list := step{Chunk: source.Chunk{Playlist: []byte("#EXTM3U\n"), Boundary: true}}
+		b := newBench(t, dir, 40*sec, []step{list})
+		b.rec.Proxy = &fakeProxy{}
+		b.runner.hls = []string{"h264 1280;6s", "h264 1280;6s", "h264 1280;+4s 6s", "h264 1280;6s"}
+		b.expect(b.run(), Partial, "gaps", "started", "gap [seconds:4]")
+	})
+}
+
+// A jump in MPEG-TS that Go pipes in is the stream's own: nothing is lost.
+func TestJumpInPipedStream(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		jump := format("h264 1280", 6*sec)
+		jump.Data = []byte("h264 1280;+4s 6s")
+		b := newBench(t, dir, 40*sec, steps(times(3, media(6*sec)), jump, times(3, media(6*sec))))
+		b.expect(b.run(), Completed, "", "started")
 	})
 }
 

@@ -3,7 +3,6 @@ package ffmpeg
 import (
 	"bytes"
 	"errors"
-	"fibre-recorder/internal/logging"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"fibre-recorder/internal/logging"
 )
 
 // pieceList is the list of finished pieces a Cutter keeps, one line each:

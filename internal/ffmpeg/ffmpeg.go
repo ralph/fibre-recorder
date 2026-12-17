@@ -205,17 +205,19 @@ func (p *process) Write(data []byte) error {
 func (p *process) Finish() {
 	p.finish.Do(func() {
 		close(p.finished)
-		term := finishTime
+		term, kill := finishTime, killTime
 		if p.in != nil {
 			p.in.end()
 		} else {
-			term = 0 // it reads a URL: nothing ends unless we say so
+			// It reads a URL: nothing ends unless we say so. It has as
+			// long to finish as with a pipe.
+			term, kill = 0, finishTime+killTime
 		}
 		go func() {
 			for _, step := range []struct {
 				after  time.Duration
 				signal syscall.Signal
-			}{{term, syscall.SIGTERM}, {killTime, syscall.SIGKILL}} {
+			}{{term, syscall.SIGTERM}, {kill, syscall.SIGKILL}} {
 				select {
 				case <-p.done:
 					return

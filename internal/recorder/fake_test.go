@@ -73,6 +73,7 @@ type fakeRunner struct {
 	jam      int  // the write that gets stuck, from 1, in the first process
 	cutters  []*fakeCutter
 	urls     []ffmpeg.CutStreams // what stage A was to read itself
+	hls      []string            // the pieces it reads there, as fake media
 }
 
 func (f *fakeRunner) Probe(_ ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error) {
@@ -98,13 +99,18 @@ func (f *fakeRunner) Start(dir string, _ []ffmpeg.Track) (ffmpeg.Process, error)
 	return p, nil
 }
 
-// Cut of a URL comes to the end of the stream at once.
+// Cut of a URL cuts hls at once, and comes to the end of the stream.
 func (f *fakeRunner) Cut(dir string, s ffmpeg.CutStreams) (ffmpeg.Cutter, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := &fakeCutter{dir: dir, done: make(chan struct{})}
 	if s.URL != "" {
 		f.urls = append(f.urls, s)
+		for _, m := range f.hls {
+			if err := c.Write([]byte(m)); err != nil {
+				return nil, err
+			}
+		}
 		c.err = io.EOF
 		c.Finish()
 	}
