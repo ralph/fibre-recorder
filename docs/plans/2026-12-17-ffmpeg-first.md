@@ -137,13 +137,26 @@ one.
    - With separate HLS audio, the splitter stays until step 4: the audio has the source's timestamps, which pieces
      starting at zero don't match. So the splitter and `mediatime` go in step 4, not here.
    - A run's media is pieces: it is ready once a piece shows every track's format, or the video's and 3 s.
-3. **MPEG-TS over HTTP with ffmpeg reading it.** A capture backend that gives ffmpeg the URL and the proxy;
-   supervision, gaps, the end of the window, `run.json` as now. Delete what only the old path used for TS.
-4. **HLS with ffmpeg reading it**, muxed and with separate audio (TS, fMP4, packed AAC): variant choice by
-   `sources.max_height` from ffmpeg's view of the master playlist, `-live_start_index`, program date-time for the end
-   of the window, and the whitelist gap of decision 1. Then `internal/hls`, `source/hls.go`, `source/track.go`,
-   `source/packed.go`, `mpegts/writer.go` go, and with the format changes of step 2 `internal/mpegts` and
-   `mediatime`.
+3. **MPEG-TS over HTTP stays read by Go** (changed 17 December, after the HLS spike,
+   [`research/2026-12-17-hls-with-ffmpeg.md`](../research/2026-12-17-hls-with-ffmpeg.md)). Go has to look at the first
+   bytes to tell MPEG-TS from HLS, and some providers count connections, so it can't hang up and let ffmpeg connect
+   again. It pipes the bytes into stage A as in step 2; what it does with them is transport only. This step is left
+   with dropping Go's packet sync (ffmpeg resyncs by itself) once step 4 no longer needs `internal/mpegts`, and
+   ffmpeg's options of decision 24 for stage A's input, if any apply to a pipe.
+4. **HLS with ffmpeg reading it**, muxed and with separate audio (TS, fMP4, packed AAC). Stage A gets the master
+   URL through the egress proxy and `-map 0:p:N:u`: ffmpeg makes a programme of each variant, with its audio
+   renditions, and fetches only the chosen one's segments (after one probe segment of each). Go picks N by
+   `sources.max_height` from the master's text, which it reads anyway to know it's HLS. ffmpeg lines separate audio
+   up itself. What changes and goes into the spec:
+   - gaps inside a connection show only as ffmpeg's "skipping" log lines, not in the piece times (stage A closes
+     time jumps); they count as unknown and are measured on our clock, unless counting the lines turns out exact
+     enough;
+   - runs of HLS sources are undated (ffmpeg doesn't hand on program date-time), so the window ends by our clock;
+   - the whitelist gap of decision 1 goes into spec §8.2 and the guide;
+   - then `internal/hls` shrinks to reading a master's variants, and `source/hls.go`, `source/track.go`,
+     `source/packed.go`, `mpegts/writer.go`, with the format changes of step 2 `internal/mpegts`'s splitter and
+     `mediatime` go.
+
 5. **Finalize without our MP4 reader, part 1:** validation (tracks, counts, durations) with ffprobe, counts taken
    at capture time where ffmpeg reports them.
 6. **Finalize without our MP4 reader, part 2:** the byte-range index from a tool (decision 6), checked on AVPlayer and
