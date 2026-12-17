@@ -85,8 +85,10 @@ sequence numbers, a segment cut short, an added Dolby track) stay as tests of th
    offsets of the index alike (steps 5 and 6, as built).
 7. **The old path stays until the new one has passed the same tests,** then it is deleted. Recordings made before
    keep working; nothing has to be made again.
-8. **ffmpeg 6.1 stays the oldest supported**, unless a step needs an option it lacks; then the guides and the image
-   move up, and the step says so.
+8. **ffmpeg 7.1.1 is the oldest supported** (owner, 17 December 2026; it was 6.1). Step 4 needs HLS options that
+   6.1.1 (Ubuntu 24.04's) lacks, and a minimum is simpler than asking ffmpeg what it can do. The recorder checks
+   the version at start. The image keeps Debian's ffmpeg (7.1 with Debian's security updates): FFmpeg 9 would
+   also check HTTPS certificates by default, but the egress proxy does that anyway (step 4).
 
 ## Steps
 
@@ -183,10 +185,9 @@ one.
      `URI` attributes of rendition and I-frame tags are playlists, everything else is media. Byte ranges go through.
      Anything else ffmpeg asks for (another host, `CONNECT`, an unknown number) is refused, so an address the
      rewrite misses fails closed. The whitelist gap is gone with it.
-   - Stage A reads the URL with `-protocol_whitelist http,tcp`, `-rw_timeout 15 s`, `-map 0:u`, and, where ffmpeg
-     has them (6.1.2 and 7.1.1 on; asked with `ffmpeg -h demuxer=hls` once), `-allowed_segment_extensions ALL
-     -extension_picky 0` (providers name segments `.seg` or not at all). Pieces every 0.5 s: every HLS segment
-     starts with a keyframe anyway. ffmpeg's log is redacted to `scheme://host` per address before it's kept; an
+   - Stage A reads the URL with `-protocol_whitelist http,tcp`, `-rw_timeout 15 s`, `-map 0:u` and
+     `-allowed_segment_extensions ALL -extension_picky 0` (providers name segments `.seg` or not at all; hence
+     ffmpeg 7.1.1, decision 8). Pieces every 0.5 s: every HLS segment starts with a keyframe anyway. ffmpeg's log is redacted to `scheme://host` per address before it's kept; an
      address there ends at white space, since a quote may be part of it.
    - ffmpeg starts three segments from the live edge. The source adds up their durations, and a run starts that
      long before the playlist came. Runs are undated: the window ends by our clock.

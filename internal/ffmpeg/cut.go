@@ -100,11 +100,8 @@ func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 		// and the policy: ffmpeg only ever talks to it.
 		args = append(args, "-protocol_whitelist", "http,tcp",
 			"-rw_timeout", strconv.FormatInt(rwTimeout.Microseconds(), 10))
-		if t.pickyHLS() {
-			// Segment addresses end in anything: .ts, .php, nothing. ffmpeg
-			// 6.1.2 and 7.1.1 check, older ones don't know the options.
-			args = append(args, "-allowed_segment_extensions", "ALL", "-extension_picky", "0")
-		}
+		// Segment addresses end in anything: .ts, .php, nothing.
+		args = append(args, "-allowed_segment_extensions", "ALL", "-extension_picky", "0")
 		args = append(args, "-f", "hls", "-i", s.URL, "-map", "0:u", "-sn", "-dn")
 		every, pipe, env = "0.5", false, []string{"http_proxy=" + s.Proxy}
 	} else {

@@ -366,3 +366,19 @@ func TestTail(t *testing.T) {
 		t.Errorf("%d bytes, ends %q", len(s), s[len(s)-20:])
 	}
 }
+
+func TestVersion(t *testing.T) {
+	for out, want := range map[string]string{
+		"ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026": "[7 1 6] true",
+		"ffmpeg version 9.1 Copyright":                           "[9 1 0] true",
+		"ffmpeg version n8.0.1 Copyright":                        "[8 0 1] true",
+		"ffmpeg version N-121000-gabcdef Copyright":              "[0 0 0] false",
+	} {
+		if v, ok := version([]byte(out)); fmt.Sprint(v, ok) != want {
+			t.Errorf("%q: %v %v", out, v, ok)
+		}
+	}
+	if v, _ := version([]byte("ffmpeg version 6.1.1-3ubuntu5")); slices.Compare(v[:], MinVersion[:]) >= 0 {
+		t.Error("6.1.1 is new enough")
+	}
+}
