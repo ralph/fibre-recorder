@@ -92,8 +92,13 @@ type process struct {
 
 // Start records tracks from inputs to segments in dir, which must exist.
 func (t *Tools) Start(dir string, inputs []Format, tracks []Track) (Process, error) {
+	return t.start(dir, len(inputs), args(inputs, tracks))
+}
+
+// start runs ffmpeg in dir with inputs pipes: pipe:0, then pipe:3 and on.
+func (t *Tools) start(dir string, inputs int, args []string) (*process, error) {
 	p := &process{clock: t.clock, dir: dir, finished: make(chan struct{}), done: make(chan struct{})}
-	p.cmd = exec.Command(t.ffmpeg, args(inputs, tracks)...)
+	p.cmd = exec.Command(t.ffmpeg, args...)
 	p.cmd.Dir, p.cmd.Env, p.cmd.Stderr = dir, t.env, &p.stderr
 	// Its own process group: a Ctrl-C in our terminal mustn't reach it, and
 	// what it starts goes with it.
