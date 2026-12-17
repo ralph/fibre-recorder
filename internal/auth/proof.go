@@ -27,11 +27,15 @@ func (s *Store) Proof(serverID, deviceID, host, nonce string) (proof string, rev
 	// Revoked devices included, unlike Authenticate: their hash stays.
 	s.mu.RLock()
 	d := s.devices[deviceID]
+	var key []byte
+	if d != nil {
+		key, revoked = d.tokenHash, d.revoked
+	}
 	s.mu.RUnlock()
 	if d == nil {
 		return "", false, ErrNotFound
 	}
-	return proofFor(d.tokenHash, serverID, deviceID, host, nonce, d.revoked), d.revoked, nil
+	return proofFor(key, serverID, deviceID, host, nonce, revoked), revoked, nil
 }
 
 // ProofFor is the proof as the device works it out from its token.

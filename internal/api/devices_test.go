@@ -244,7 +244,7 @@ func TestProof(t *testing.T) {
 	}
 
 	// Revoked: still a proof, which says so and can't be changed to say otherwise.
-	if err := f.auth.Revoke(t.Context(), d.ID); err != nil {
+	if err := f.auth.Revoke(t.Context(), auth.Admin, d.ID); err != nil {
 		t.Fatal(err)
 	}
 	revoked := auth.ProofFor(token, "test-server-id", d.ID, "192.168.1.20:8080", nonce, true)

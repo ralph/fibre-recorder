@@ -66,7 +66,7 @@ func TestRestart(t *testing.T) {
 	if _, err := s.Authenticate(ctx, adaToken); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Revoke(ctx, ben.ID); err != nil {
+	if err := s.Revoke(ctx, Admin, ben.ID); err != nil {
 		t.Fatal(err)
 	}
 	code, _, err := s.NewPairingCode("")
@@ -124,13 +124,13 @@ func TestPairAndAuthenticate(t *testing.T) {
 	if !s.HasDevices() {
 		t.Error("HasDevices after pairing")
 	}
-	if err := s.Revoke(ctx, d.ID); err != nil {
+	if err := s.Revoke(ctx, Admin, d.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Authenticate(ctx, token); !errors.Is(err, ErrBadToken) {
 		t.Errorf("revoked token: %v", err)
 	}
-	if err := s.Revoke(ctx, d.ID); !errors.Is(err, ErrNotFound) {
+	if err := s.Revoke(ctx, Admin, d.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("revoking twice: %v", err)
 	}
 }
@@ -194,7 +194,7 @@ func TestDevicesPagesInOrder(t *testing.T) {
 		ids = append(ids, d.ID)
 		clk.Advance(time.Millisecond)
 	}
-	s.Revoke(ctx, ids[1])
+	s.Revoke(ctx, Admin, ids[1])
 	first := s.Devices("", 2)
 	if len(first) != 2 || first[0].ID != ids[0] || first[1].ID != ids[2] {
 		t.Fatalf("first page %+v", first)
@@ -216,7 +216,7 @@ func TestNewPairingCodeByRevokedDevice(t *testing.T) {
 	if _, _, err := s.NewPairingCode(d.ID); err != nil {
 		t.Fatalf("active device: %v", err)
 	}
-	if err := s.Revoke(ctx, d.ID); err != nil {
+	if err := s.Revoke(ctx, Admin, d.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.NewPairingCode(d.ID); !errors.Is(err, ErrBadToken) {
@@ -265,7 +265,7 @@ func TestPairPerson(t *testing.T) {
 	if d := must(ada.ID, "ada"); d.Person != ada.Person || d.ID == ada.ID {
 		t.Errorf("one's own code: %+v", d)
 	}
-	if err := s.Revoke(ctx, ben.ID); err != nil {
+	if err := s.Revoke(ctx, Admin, ben.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := pair(ada.ID, "Ben"); !errors.Is(err, ErrPersonTaken) {
@@ -296,7 +296,7 @@ func TestRevokeVoidsCodes(t *testing.T) {
 	}
 	code, _, _ := s.NewPairingCode(d.ID)
 	other, _, _ := s.NewPairingCode("")
-	if err := s.Revoke(ctx, d.ID); err != nil {
+	if err := s.Revoke(ctx, Admin, d.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Pair(ctx, code, "phone", "Ada"); !errors.Is(err, ErrInvalidCode) {
@@ -339,5 +339,40 @@ func TestSeenFails(t *testing.T) {
 	}
 	if got := s.Devices("", 1); len(got) != 1 || !got[0].LastSeenAt.Equal(t0.Add(2*time.Hour)) {
 		t.Errorf("seen wasn't written: %+v", got)
+	}
+}
+
+// A code that a device gets while it's being revoked doesn't bring it back.
+func TestCodeWhileRevoking(t *testing.T) {
+	ctx := context.Background()
+	ev, err := events.Open(t.Context(), events.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+	w := events.NewWriter(ev)
+	s := New(w, clock.NewFake(t0))
+	if err := w.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := s.NewPairingCode("")
+	d, _, err := s.Pair(ctx, first, "phone", "Ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code string
+	w.Append = func(ctx context.Context, last uint64, c events.Commit) (uint64, error) {
+		if c.Events[0].Kind == "revoked" {
+			if code, _, err = s.NewPairingCode(d.ID); err != nil {
+				t.Errorf("before the revocation is written: %v", err)
+			}
+		}
+		return ev.Append(ctx, last, c)
+	}
+	if err := s.Revoke(ctx, d.Person.ID, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Pair(ctx, code, "phone", "Ada"); !errors.Is(err, ErrInvalidCode) {
+		t.Errorf("the code from meanwhile: %v", err)
 	}
 }

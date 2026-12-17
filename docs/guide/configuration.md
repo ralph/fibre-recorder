@@ -54,7 +54,7 @@ Times are written like `90s`, `15m` or `12h`, sizes like `500MB` or `2GB`. Lists
 | `tls.key_file` | `FIBRE_RECORDER_TLS_KEY_FILE` | `""` | Its key. |
 | `transcode.video` | `FIBRE_RECORDER_TRANSCODE_VIDEO` | `"off"` | For a later version. |
 | `backup.keep` | `FIBRE_RECORDER_BACKUP_KEEP` | `7` | Daily snapshots of the database and the event log to keep. `0`: none are made, and those from `fibre-recorder backup` (and so from `backup.sh`) are never deleted. |
-| `storage.sync` | `FIBRE_RECORDER_STORAGE_SYNC` | `"always"` | When what happens to recordings is surely written to disk: after each change (some 50 ms each on hard disks, a few times a day). Or every so often, e.g. `"2m"`: then a power cut may lose what happened last, such as a booking, and the disks are written every 2 minutes even when nothing happens, so they never sleep. Takes effect after a restart. |
+| `storage.sync` | `FIBRE_RECORDER_STORAGE_SYNC` | `"always"` | When what happens to recordings and devices is surely written to disk: after each change (some 50 ms each on hard disks, a few times a day). Or every so often, e.g. `"2m"`: then a power cut may lose what happened last, such as a booking or a device you signed out, which then works again, and the disks are written every 2 minutes even when nothing happens, so they never sleep. Takes effect after a restart. |
 
 `FIBRE_RECORDER_CONFIG` or `--config` is the path of the settings file, if it isn't in the data folder.
 

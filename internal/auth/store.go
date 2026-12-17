@@ -148,6 +148,9 @@ func (s *Store) apply(c events.Commit) error {
 			if d := s.devices[e.ID]; d != nil {
 				d.revoked = true
 				delete(s.tokens, string(d.tokenHash))
+				// Also the codes made until now, while it was being
+				// revoked: none of them may bring it back as the same person.
+				maps.DeleteFunc(s.codes, func(_ string, c *code) bool { return c.person == d.person })
 			}
 		}
 	}
@@ -315,6 +318,9 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) 
 		if d.revoked {
 			return nil, ErrBadToken
 		}
+		if now.Sub(d.lastSeen) < lastSeenEvery { // an earlier write was unsure, but went in
+			return nil, nil
+		}
 		return []events.Commit{commit(d.person, now, topicDevice, id, "seen", nil)}, nil
 	})
 	s.mu.Lock()
@@ -354,17 +360,15 @@ func (s *Store) HasDevices() bool {
 	return len(s.tokens) > 0
 }
 
-// Revoke signs a device out: its token stops working at once, and so do the
-// codes that could bring it back as the same person.
-func (s *Store) Revoke(ctx context.Context, id string) error {
+// Revoke signs a device out, as person by: its token stops working at once,
+// and so do the codes that could bring it back as the same person.
+func (s *Store) Revoke(ctx context.Context, by, id string) error {
 	return s.w.Do(ctx, func() ([]events.Commit, error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		d := s.devices[id]
-		if d == nil || d.revoked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if d := s.devices[id]; d == nil || d.revoked {
 			return nil, ErrNotFound
 		}
-		maps.DeleteFunc(s.codes, func(_ string, c *code) bool { return c.person == d.person })
-		return []events.Commit{commit(Admin, s.clk.Now(), topicDevice, id, "revoked", nil)}, nil
+		return []events.Commit{commit(by, s.clk.Now(), topicDevice, id, "revoked", nil)}, nil
 	})
 }

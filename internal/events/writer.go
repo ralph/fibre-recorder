@@ -101,6 +101,9 @@ func (w *Writer) Do(ctx context.Context, decide func() ([]Commit, error)) error 
 // may be in the stream in part, it first waits until the projections have
 // all there is.
 func (w *Writer) lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil { // select would pick at random between both
+		return err
+	}
 	select {
 	case w.turn <- struct{}{}:
 	case <-ctx.Done():
