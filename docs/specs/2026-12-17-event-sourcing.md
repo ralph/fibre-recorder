@@ -199,10 +199,10 @@ maps onto a command:
 
 What changes:
 
-1. **New: `GET /api/v1/events`,** server-sent events (the spec has them for M2). Each is one event from the stream,
-   filtered by what the caller may see (spec §8.1, `separate`), with the stream sequence as its id; after a broken
-   connection the client sends `Last-Event-ID` and gets what it missed. Fibre Tuner stops polling the recordings
-   list.
+1. **New: `GET /api/v1/events`,** server-sent events (the spec has them for M2). Each carries a recording's state as
+   the caller may see it (spec §8.1, `separate`), not the stream's raw events, with a stream position as its id;
+   after a broken connection the client sends `Last-Event-ID` and gets the state of what changed since, or `reset`
+   (load the list) when the server can't tell. Fibre Tuner stops polling the recordings list (decision 48).
 2. **ETags are stream sequences.** A list or a recording is as new as the last event applied to it.
 3. **Idempotency keys** move to a bucket with a 24 h time to live. JetStream's own duplicate check (`Nats-Msg-Id`)
    has a window of minutes and knows nothing about "the same booking with a different body", so it doesn't replace
@@ -299,7 +299,8 @@ Each step is one pull request, as usual.
 4. People and devices: `joined`, `paired`, `seen`, `revoked`; one writer for the whole stream (`events.Writer`);
    pairing codes in memory, `fibre-recorder pair` over the socket. Playlist memberships and addresses stay with the
    library (decision 47).
-5. `GET /api/v1/events`; then Fibre Tuner uses it.
+5. `GET /api/v1/events`: recording state, `recording_removed`, `reset`, resume from the last 1,024 changes since
+   the start (decision 48). Then Fibre Tuner uses it.
 6. Maybe: the library in buckets, SQLite goes (§10). Not planned.
 
 ## 14. Costs
