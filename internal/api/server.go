@@ -16,9 +16,8 @@ import (
 
 // Deps is what the handlers need.
 type Deps struct {
-	DB Pinger
-	// Events is the event log; nil in tests that don't need it.
-	Events  Readier
+	DB      Pinger
+	Events  Pinger // the event log
 	Auth    *auth.Store
 	Library *library.Library
 	// Recordings books and keeps the recordings.

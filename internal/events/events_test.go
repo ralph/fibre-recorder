@@ -103,8 +103,8 @@ func TestAppendExpectsTheLastSequence(t *testing.T) {
 	if _, err := l.Append(ctx, 0, commit("b", ev("recording", "r2", "booked"))); !errors.Is(err, ErrConflict) {
 		t.Fatalf("a stale writer: %v, want ErrConflict", err)
 	}
-	if last, _ := l.Last(ctx); last != first {
-		t.Fatalf("last %d after a refused append, want %d", last, first)
+	if got := lastSeq(t, l); got != first {
+		t.Fatalf("last %d after a refused append, want %d", got, first)
 	}
 	if _, err := l.Append(ctx, first, commit("b", ev("recording", "r2", "booked"))); err != nil {
 		t.Fatal(err)
@@ -129,8 +129,8 @@ func TestTheSameCommitTwiceIsStoredOnce(t *testing.T) {
 	if err != nil || again != first {
 		t.Fatalf("again on the new state: %d, %v; want %d", again, err, first)
 	}
-	if last, _ := l.Last(ctx); last != first {
-		t.Errorf("stored twice: last %d", last)
+	if got := lastSeq(t, l); got != first {
+		t.Errorf("stored twice: last %d", got)
 	}
 }
 
@@ -202,7 +202,7 @@ func TestForgetPurgesOneRecording(t *testing.T) {
 	}
 	// The last commit is gone, its sequence isn't: the next append still
 	// expects it.
-	if got, _ := l.Last(ctx); got != last {
+	if got := lastSeq(t, l); got != last {
 		t.Fatalf("last %d after the purge, want %d", got, last)
 	}
 	l.Close()
@@ -259,9 +259,6 @@ func TestAFailedProjectionStops(t *testing.T) {
 	}
 	if err := f.Wait(ctx, seq); !errors.Is(err, broken) || !strings.Contains(err.Error(), "commit 1") {
 		t.Fatalf("wait: %v, want the projection's error", err)
-	}
-	if !errors.Is(f.Err(), broken) {
-		t.Errorf("Err: %v", f.Err())
 	}
 }
 
@@ -323,13 +320,23 @@ func TestServerOptions(t *testing.T) {
 	}
 }
 
-func TestReady(t *testing.T) {
+func TestPing(t *testing.T) {
 	l := open(t, t.TempDir())
-	if err := l.Ready(t.Context()); err != nil {
+	if err := l.Ping(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	l.Close()
-	if err := l.Ready(t.Context()); err == nil {
-		t.Fatal("ready after Close")
+	if err := l.Ping(t.Context()); err == nil {
+		t.Fatal("it answers after Close")
 	}
+}
+
+// lastSeq is the stream's last sequence.
+func lastSeq(t *testing.T, l *Log) uint64 {
+	t.Helper()
+	info, err := l.stream.Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.State.LastSeq
 }

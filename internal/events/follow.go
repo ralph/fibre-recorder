@@ -48,16 +48,8 @@ func (l *Log) Follow(ctx context.Context, apply func(Commit) error) (*Follower, 
 	if info.State.Msgs == 0 {
 		f.set(start, nil)
 	}
-	over := make(chan struct{})
 	go func() {
-		select {
-		case <-ctx.Done():
-			msgs.Stop()
-		case <-over:
-		}
-	}()
-	go func() {
-		defer close(over)
+		defer context.AfterFunc(ctx, msgs.Stop)()
 		for {
 			m, err := msgs.Next()
 			if err != nil {
@@ -67,7 +59,7 @@ func (l *Log) Follow(ctx context.Context, apply func(Commit) error) (*Follower, 
 				f.set(0, err)
 				return
 			}
-			commit, err := decode(m)
+			commit, pending, err := decode(m)
 			if err == nil {
 				err = apply(commit)
 			}
@@ -77,7 +69,7 @@ func (l *Log) Follow(ctx context.Context, apply func(Commit) error) (*Follower, 
 				return
 			}
 			pos := commit.Seq
-			if meta, _ := m.Metadata(); meta != nil && meta.NumPending == 0 {
+			if pending == 0 {
 				pos = max(pos, start)
 			}
 			f.set(pos, nil)
@@ -108,13 +100,6 @@ func (f *Follower) Position() uint64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.position
-}
-
-// Err is why the follower stopped, or nil while it follows.
-func (f *Follower) Err() error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.err
 }
 
 // Wait returns once apply has had everything up to seq, or with the reason

@@ -84,6 +84,7 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	sessions := playback.New(func() string { return dir }, f.clk)
 	f.h = NewHandler(Deps{
 		DB:      st,
+		Events:  fakeDB{},
 		Auth:    f.auth,
 		Library: f.lib,
 		// It isn't running: bookings stay what they are.

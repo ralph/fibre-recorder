@@ -165,23 +165,13 @@ func (l *Log) Close() {
 	l.srv.WaitForShutdown()
 }
 
-// Ready reports whether the log takes events.
-func (l *Log) Ready(ctx context.Context) error {
-	if !l.srv.Running() || !l.nc.IsConnected() {
+// Ping reports whether the log takes events. It asks the server nothing, so
+// that a health check every few seconds costs nothing.
+func (l *Log) Ping(context.Context) error {
+	if !l.srv.Running() || !l.srv.JetStreamEnabled() || !l.nc.IsConnected() {
 		return errors.New("events: the server isn't running")
 	}
-	_, err := l.stream.Info(ctx)
-	return err
-}
-
-// Last is the stream's last sequence: what an append expects when its writer
-// has read everything.
-func (l *Log) Last(ctx context.Context) (uint64, error) {
-	info, err := l.stream.Info(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return info.State.LastSeq, nil
+	return nil
 }
 
 // Append writes c if the stream's last sequence is still last, and returns
@@ -264,36 +254,40 @@ func (l *Log) Forget(ctx context.Context, topic, id string) error {
 	return l.stream.Purge(ctx, jetstream.WithPurgeSubject(subject(topic, id, ">")))
 }
 
-// decode reads a message of the stream.
-func decode(m jetstream.Msg) (Commit, error) {
-	var c Commit
+// decode reads a message of the stream, with how many come after it.
+func decode(m jetstream.Msg) (c Commit, pending uint64, err error) {
 	meta, err := m.Metadata()
 	if err != nil {
-		return c, err
+		return c, 0, err
 	}
 	c.Seq = meta.Sequence.Stream
-	if err := json.Unmarshal(m.Data(), &c); err != nil {
-		return c, fmt.Errorf("events: commit %d: %w", c.Seq, err)
-	}
 	h := m.Headers()
-	c.ID = h.Get(nats.MsgIdHdr)
-	c.By = h.Get(headerBy)
+	// The version first: a newer one may not even parse.
 	if c.Version, err = strconv.Atoi(h.Get(headerVersion)); err != nil {
-		return c, fmt.Errorf("events: commit %d has no version", c.Seq)
+		return c, 0, fmt.Errorf("events: commit %d has no version", c.Seq)
 	}
 	if c.Version > Version {
-		return c, fmt.Errorf("events: commit %d was written by a newer version (%d)", c.Seq, c.Version)
+		return c, 0, fmt.Errorf("events: commit %d was written by a newer version (%d)", c.Seq, c.Version)
 	}
-	return c, nil
+	if err := json.Unmarshal(m.Data(), &c); err != nil {
+		return c, 0, fmt.Errorf("events: commit %d: %w", c.Seq, err)
+	}
+	c.ID = h.Get(nats.MsgIdHdr)
+	c.By = h.Get(headerBy)
+	return c, meta.NumPending, nil
 }
 
 // logger hands the server's log to the recorder's: notices are debug, so a
 // normal start says nothing.
 type logger struct{ log *slog.Logger }
 
-func (g logger) Noticef(f string, v ...any) { g.log.Debug("events: " + fmt.Sprintf(f, v...)) }
-func (g logger) Warnf(f string, v ...any)   { g.log.Warn("events: " + fmt.Sprintf(f, v...)) }
-func (g logger) Fatalf(f string, v ...any)  { g.log.Error("events: " + fmt.Sprintf(f, v...)) }
-func (g logger) Errorf(f string, v ...any)  { g.log.Error("events: " + fmt.Sprintf(f, v...)) }
-func (g logger) Debugf(f string, v ...any)  { g.log.Debug("events: " + fmt.Sprintf(f, v...)) }
-func (g logger) Tracef(string, ...any)      {}
+func (g logger) Noticef(f string, v ...any) {
+	if g.log.Enabled(context.Background(), slog.LevelDebug) {
+		g.log.Debug("events: " + fmt.Sprintf(f, v...))
+	}
+}
+func (g logger) Warnf(f string, v ...any)  { g.log.Warn("events: " + fmt.Sprintf(f, v...)) }
+func (g logger) Fatalf(f string, v ...any) { g.log.Error("events: " + fmt.Sprintf(f, v...)) }
+func (g logger) Errorf(f string, v ...any) { g.log.Error("events: " + fmt.Sprintf(f, v...)) }
+func (g logger) Debugf(f string, v ...any) { g.Noticef(f, v...) }
+func (g logger) Tracef(string, ...any)     {}

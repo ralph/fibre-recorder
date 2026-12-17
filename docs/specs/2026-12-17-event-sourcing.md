@@ -66,7 +66,7 @@ Fibre Tuner · curl
 - **The NATS server runs inside the process,** with JetStream and no network listener (`DontListen`, and
   `nats.InProcessServer` for the connection, since server 2.9), and without signal handlers of its own (`NoSigs`):
   the recorder talks to it in-process. Nothing new is reachable from outside, so the exposure rules (spec §8.1) don't change. Its files go to
-  `<data>/jetstream`, next to the database today.
+  `<data>/events`, next to the database.
 - **One stream, `RECORDER`,** holds every event (§4).
 - **decide and evolve are pure functions.** `decide(state, command, now)` returns the events or an error;
   `evolve(state, event)` returns the next state. What comes from outside is part of the command: the programme the

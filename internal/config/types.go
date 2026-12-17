@@ -27,16 +27,16 @@ type Sync struct{ time.Duration }
 
 // UnmarshalText parses "always" or a positive Go duration.
 func (s *Sync) UnmarshalText(b []byte) error {
-	str := strings.TrimSpace(string(b))
-	if str == "always" {
+	if strings.TrimSpace(string(b)) == "always" {
 		s.Duration = 0
 		return nil
 	}
-	v, err := time.ParseDuration(str)
-	if err != nil || v <= 0 {
+	var d Duration
+	// 0 would mean "always" without saying so.
+	if err := d.UnmarshalText(b); err != nil || d.Duration <= 0 {
 		return fmt.Errorf(`invalid sync %q: use "always" or a value like 30s or 2m`, b)
 	}
-	s.Duration = v
+	s.Duration = d.Duration
 	return nil
 }
 
