@@ -28,8 +28,6 @@ import (
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/scheduler"
 	"fibre-recorder/internal/store"
-
-	"github.com/google/uuid"
 )
 
 // lanClient is a private address: the default exposure "lan" lets it in.
@@ -154,7 +152,7 @@ func (f *fixture) refresh(t *testing.T, playlist string) {
 // pair pairs a device of somebody, and returns it with its token.
 func (f *fixture) pair(t *testing.T, person string) (auth.Device, string) {
 	t.Helper()
-	code, _, err := f.auth.NewPairingCode(t.Context(), "")
+	code, _, err := f.auth.NewPairingCode("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,18 +167,11 @@ func (f *fixture) pair(t *testing.T, person string) (auth.Device, string) {
 // scheduler had: it doesn't run here.
 func (f *fixture) happen(t *testing.T, id string, kindsAndData ...string) {
 	t.Helper()
-	c := events.Commit{ID: uuid.Must(uuid.NewV7()).String(), By: "recorder", At: f.clk.Now()}
+	c := events.Commit{By: "recorder", At: f.clk.Now()}
 	for i := 0; i < len(kindsAndData); i += 2 {
 		c.Events = append(c.Events, events.Event{Topic: "recording", ID: id, Kind: kindsAndData[i], Data: json.RawMessage(kindsAndData[i+1])})
 	}
-	last, err := f.events.Last(t.Context())
-	if err == nil {
-		_, err = f.events.Append(t.Context(), last, c)
-	}
-	if err == nil {
-		err = f.stream.Sync(t.Context())
-	}
-	if err != nil {
+	if err := f.stream.Do(t.Context(), func() ([]events.Commit, error) { return []events.Commit{c}, nil }); err != nil {
 		t.Fatal(err)
 	}
 }

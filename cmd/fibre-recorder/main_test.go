@@ -130,7 +130,7 @@ func TestRestoreCommand(t *testing.T) {
 
 	// What happens after the snapshot is what the restore undoes.
 	appendEvent(t, dir, 1, "after")
-	st, err = store.OpenCurrent(ctx, db)
+	st, err = store.Open(ctx, db, filepath.Join(dir, "backups"))
 	if err != nil {
 		t.Fatal(err)
 	}

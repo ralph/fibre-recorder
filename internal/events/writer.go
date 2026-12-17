@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // appendTimeout is how long a command's commits may take to be written and
@@ -25,8 +26,8 @@ type Writer struct {
 	appliers []func(Commit) error
 	follower *Follower
 
-	mu     sync.Mutex
-	unsure bool // the last write may be in the stream in part; mu guards it
+	turn   chan struct{} // the lock: whoever put something in has it
+	unsure bool          // the last write may be in the stream in part; the lock guards it
 
 	// Append writes a commit: Log.Append, unless a test has it fail.
 	Append func(ctx context.Context, last uint64, c Commit) (uint64, error)
@@ -35,7 +36,7 @@ type Writer struct {
 // NewWriter returns the writer of a log. Projections join with Project, and
 // then Start reads the stream.
 func NewWriter(l *Log) *Writer {
-	return &Writer{log: l, Append: l.Append}
+	return &Writer{log: l, turn: make(chan struct{}, 1), Append: l.Append}
 }
 
 // Project has apply get every commit, old and new, in order. Only before
@@ -60,50 +61,32 @@ func (w *Writer) Start(ctx context.Context) error {
 	return err
 }
 
-// Sync returns once the projections have every commit that is in the stream
-// now.
-func (w *Writer) Sync(ctx context.Context) error {
-	last, err := w.log.Last(ctx)
-	if err != nil {
+// Do runs a command: decide looks at the projections, which nothing else
+// changes meanwhile, and returns what happened, and Do appends it in order
+// and returns once the projections have it. If decide fails, nothing is
+// written. Commits without an ID get one. Once decided, they're written,
+// also if the caller has gone. An error wraps ErrUnsure if some may be
+// written.
+func (w *Writer) Do(ctx context.Context, decide func() ([]Commit, error)) error {
+	if err := w.lock(ctx); err != nil {
 		return err
 	}
-	return w.follower.Wait(ctx, last)
-}
-
-// Lock takes the writers' lock: from now on, nothing changes the projections
-// but what the holder writes. After a write that may be in the stream in
-// part, it first waits until they have all there is.
-func (w *Writer) Lock(ctx context.Context) error {
-	w.mu.Lock()
-	if !w.unsure {
-		return nil
-	}
-	if err := w.Sync(ctx); err != nil {
-		w.mu.Unlock()
+	defer func() { <-w.turn }()
+	commits, err := decide()
+	if err != nil || len(commits) == 0 {
 		return err
-	}
-	w.unsure = false
-	return nil
-}
-
-// Unlock lets the next writer go.
-func (w *Writer) Unlock() { w.mu.Unlock() }
-
-// Write appends commits in order, while the lock is held, and returns once
-// the projections have them. Once it's called, they're written, also if the
-// caller has gone. An error wraps ErrUnsure if some may be written.
-func (w *Writer) Write(ctx context.Context, commits ...Commit) error {
-	if len(commits) == 0 {
-		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appendTimeout)
 	defer cancel()
 	last := w.follower.Position()
 	for _, c := range commits {
+		if c.ID == "" {
+			c.ID = uuid.Must(uuid.NewV7()).String()
+		}
 		seq, err := w.Append(ctx, last, c)
 		if err != nil {
 			w.unsure = true
-			return fmt.Errorf("%s %s: %w (%w)", c.topic(), c.id(), err, ErrUnsure)
+			return fmt.Errorf("%s %s: %w (%w)", c.Events[0].Topic, c.Events[0].ID, err, ErrUnsure)
 		}
 		last = seq
 	}
@@ -114,21 +97,37 @@ func (w *Writer) Write(ctx context.Context, commits ...Commit) error {
 	return nil
 }
 
+// lock takes the writers' lock, unless ctx ends first. After a write that
+// may be in the stream in part, it first waits until the projections have
+// all there is.
+func (w *Writer) lock(ctx context.Context) error {
+	select {
+	case w.turn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if !w.unsure {
+		return nil
+	}
+	if err := w.sync(ctx); err != nil {
+		<-w.turn
+		return err
+	}
+	w.unsure = false
+	return nil
+}
+
+// sync returns once the projections have every commit that is in the stream
+// now.
+func (w *Writer) sync(ctx context.Context) error {
+	last, err := w.log.Last(ctx)
+	if err != nil {
+		return err
+	}
+	return w.follower.Wait(ctx, last)
+}
+
 // Forget purges what the stream has of one thing (Log.Forget).
 func (w *Writer) Forget(ctx context.Context, topic, id string) error {
 	return w.log.Forget(ctx, topic, id)
-}
-
-func (c Commit) topic() string {
-	if len(c.Events) == 0 {
-		return ""
-	}
-	return c.Events[0].Topic
-}
-
-func (c Commit) id() string {
-	if len(c.Events) == 0 {
-		return ""
-	}
-	return c.Events[0].ID
 }

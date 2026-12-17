@@ -160,8 +160,8 @@ func Serve(ctx context.Context, o Options) error {
 				Backup: func(ctx context.Context) (string, error) {
 					return backup.Once(ctx, clock.Real{}, snapshots, cfg.BackupDir(), current.Load().Backup.Keep)
 				},
-				Pair: func(ctx context.Context) (string, time.Time, error) {
-					return devices.NewPairingCode(ctx, "")
+				Pair: func(context.Context) (string, time.Time, error) {
+					return devices.NewPairingCode("")
 				},
 				Busy: func(ctx context.Context) ([]control.Busy, error) {
 					rec := recordings.Load()
@@ -221,7 +221,7 @@ func Serve(ctx context.Context, o Options) error {
 	if err := stream.Start(following); err != nil {
 		return fmt.Errorf("the people and recordings can't be read: %w", err)
 	}
-	if err := firstPairingCode(ctx, cfg, devices, log); err != nil {
+	if err := firstPairingCode(cfg, devices, log); err != nil {
 		return err
 	}
 	lib.Recordings = rec
@@ -341,17 +341,12 @@ func hint(err error) error {
 // firstPairingCode logs a pairing code while no device is paired, so the
 // first client can pair from the container log (spec §8.1). LAN mode only:
 // on the internet, codes exist only on demand (decision 8).
-func firstPairingCode(ctx context.Context, cfg config.Config, devices *auth.Store, log *slog.Logger) error {
-	if cfg.Exposure != "lan" {
-		// A code logged by an earlier LAN start may still be valid: on the
-		// internet it must not work.
-		return devices.DiscardPairingCodes(ctx)
+// Codes live in memory, so none from an earlier start is left (decision 47d).
+func firstPairingCode(cfg config.Config, devices *auth.Store, log *slog.Logger) error {
+	if cfg.Exposure != "lan" || devices.HasDevices() {
+		return nil
 	}
-	has, err := devices.HasDevices(ctx)
-	if err != nil || has {
-		return err
-	}
-	code, expires, err := devices.NewPairingCode(ctx, "")
+	code, expires, err := devices.NewPairingCode("")
 	if err != nil {
 		return err
 	}

@@ -66,7 +66,7 @@ func (s *server) proof(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotFound, codeNotFound, `proofs are given with exposure = "lan" only`)
 		return
 	}
-	proof, revoked, err := s.Auth.Proof(r.Context(), s.ServerID, req.DeviceID, r.Host, req.Nonce)
+	proof, revoked, err := s.Auth.Proof(s.ServerID, req.DeviceID, r.Host, req.Nonce)
 	switch {
 	case errors.Is(err, auth.ErrBadNonce):
 		problem(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
@@ -81,7 +81,7 @@ func (s *server) proof(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) newPairingCode(w http.ResponseWriter, r *http.Request) {
-	code, expires, err := s.Auth.NewPairingCode(r.Context(), caller(r).DeviceID)
+	code, expires, err := s.Auth.NewPairingCode(caller(r).DeviceID)
 	if errors.Is(err, auth.ErrBadToken) {
 		tokenInvalid(w)
 		return
@@ -98,11 +98,7 @@ func (s *server) listDevices(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	devices, err := s.Auth.Devices(r.Context(), after, limit+1)
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
+	devices := s.Auth.Devices(after, limit+1)
 	rows := make([]deviceJSON, len(devices))
 	for i, d := range devices {
 		rows[i] = deviceJSON(d)

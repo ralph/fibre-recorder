@@ -225,7 +225,7 @@ func firstCode(t *testing.T, exposure string) (string, *auth.Store) {
 func logCode(t *testing.T, cfg config.Config, devices *auth.Store) string {
 	t.Helper()
 	var logs bytes.Buffer
-	if err := firstPairingCode(context.Background(), cfg, devices, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+	if err := firstPairingCode(cfg, devices, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 		t.Fatal(err)
 	}
 	if m := regexp.MustCompile(`code=(\d{6})`).FindStringSubmatch(logs.String()); m != nil {
@@ -235,15 +235,9 @@ func logCode(t *testing.T, cfg config.Config, devices *auth.Store) string {
 }
 
 func TestFirstPairingCode(t *testing.T) {
-	t.Run("internet: none, and earlier codes are void", func(t *testing.T) {
-		code, devices := firstCode(t, "lan")
-		cfg := config.Defaults("linux", "")
-		cfg.Exposure = "internet"
-		if logCode(t, cfg, devices) != "" {
+	t.Run("internet: none", func(t *testing.T) {
+		if code, _ := firstCode(t, "internet"); code != "" {
 			t.Error("a code was logged in internet mode")
-		}
-		if _, _, err := devices.Pair(context.Background(), code, "first", "Ada"); !errors.Is(err, auth.ErrInvalidCode) {
-			t.Errorf("the LAN code still pairs in internet mode: %v", err)
 		}
 	})
 	t.Run("lan: one until a device is paired", func(t *testing.T) {

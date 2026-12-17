@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"fibre-recorder/internal/events"
-
-	"github.com/google/uuid"
 )
 
 // byRecorder is who the scheduler's own commits are by.
@@ -34,19 +32,17 @@ type unit struct {
 // the projection has it. Units run one at a time. If f fails, nothing is
 // written.
 func (s *Scheduler) write(ctx context.Context, by string, f func(u *unit) error) error {
-	if err := s.Stream.Lock(ctx); err != nil {
-		return err
-	}
-	defer s.Stream.Unlock()
-	u := &unit{s: s, ctx: ctx, now: s.now(), by: by, recs: map[string]*Recording{}, commits: map[string]*events.Commit{}}
-	if err := f(u); err != nil {
-		return err
-	}
-	commits := make([]events.Commit, len(u.order))
-	for i, id := range u.order {
-		commits[i] = *u.commits[id]
-	}
-	return s.Stream.Write(ctx, commits...)
+	return s.Stream.Do(ctx, func() ([]events.Commit, error) {
+		u := &unit{s: s, ctx: ctx, now: s.now(), by: by, recs: map[string]*Recording{}, commits: map[string]*events.Commit{}}
+		if err := f(u); err != nil {
+			return nil, err
+		}
+		commits := make([]events.Commit, len(u.order))
+		for i, id := range u.order {
+			commits[i] = *u.commits[id]
+		}
+		return commits, nil
+	})
 }
 
 // get returns a recording to decide on, or ErrNotFound.
@@ -122,7 +118,7 @@ func (u *unit) emit(r *Recording, e event) error {
 	take(r, e, u.now)
 	c := u.commits[r.ID]
 	if c == nil {
-		c = &events.Commit{ID: uuid.Must(uuid.NewV7()).String(), By: u.by, At: u.now}
+		c = &events.Commit{By: u.by, At: u.now}
 		u.commits[r.ID] = c
 		u.order = append(u.order, r.ID)
 	}

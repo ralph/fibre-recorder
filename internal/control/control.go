@@ -33,8 +33,9 @@ const maxPath = 103
 // on a NAS for years of recordings.
 const backupTimeout = 10 * time.Minute
 
-// busyTimeout is how long the server may take to say whether it's busy.
-const busyTimeout = 30 * time.Second
+// askTimeout is how long the server may take to answer a question, like
+// whether it's busy, or for a pairing code.
+const askTimeout = 30 * time.Second
 
 // Fits says why there can't be a socket at path, if there can't.
 func Fits(path string) error {
@@ -88,36 +89,30 @@ func Listen(path string) (net.Listener, error) {
 // Serve answers on ln until ctx ends, and then removes the socket.
 func Serve(ctx context.Context, ln net.Listener, h Handlers, log *slog.Logger) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /backup", func(w http.ResponseWriter, r *http.Request) {
-		path, err := h.Backup(r.Context())
+	// reply answers with v, or with err, which is logged as failed.
+	reply := func(w http.ResponseWriter, failed string, v any, err error) {
 		if err != nil {
-			log.Error("backup: snapshot failed", "err", err)
+			log.Error(failed, "err", err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		log.Info("backup: snapshot written", "file", filepath.Base(path))
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(backupResponse{path})
+		json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("POST /backup", func(w http.ResponseWriter, r *http.Request) {
+		path, err := h.Backup(r.Context())
+		if err == nil {
+			log.Info("backup: snapshot written", "file", filepath.Base(path))
+		}
+		reply(w, "backup: snapshot failed", backupResponse{path}, err)
 	})
 	mux.HandleFunc("POST /pair", func(w http.ResponseWriter, r *http.Request) {
 		code, expires, err := h.Pair(r.Context())
-		if err != nil {
-			log.Error("pair: no code", "err", err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(pairResponse{code, expires})
+		reply(w, "pair: no code", pairResponse{code, expires}, err)
 	})
 	mux.HandleFunc("GET /busy", func(w http.ResponseWriter, r *http.Request) {
 		busy, err := h.Busy(r.Context())
-		if err != nil {
-			log.Error("busy: the recordings can't be read", "err", err)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(busyResponse{Recordings: busy})
+		reply(w, "busy: the recordings can't be read", busyResponse{Recordings: busy}, err)
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	// A snapshot that is being taken ends before the database and the
@@ -157,7 +152,7 @@ type busyResponse struct {
 // AskBusy asks the server on the socket at path what a restart now would
 // harm. Without a server it returns ErrNoServer.
 func AskBusy(ctx context.Context, path string) ([]Busy, error) {
-	ctx, cancel := context.WithTimeout(ctx, busyTimeout)
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	var b busyResponse
 	if err := call(ctx, path, http.MethodGet, "/busy", &b); err != nil {
@@ -169,7 +164,7 @@ func AskBusy(ctx context.Context, path string) ([]Busy, error) {
 // Pair asks the server on the socket at path for a pairing code. Without a
 // server it returns ErrNoServer.
 func Pair(ctx context.Context, path string) (string, time.Time, error) {
-	ctx, cancel := context.WithTimeout(ctx, busyTimeout)
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	var p pairResponse
 	if err := call(ctx, path, http.MethodPost, "/pair", &p); err != nil {

@@ -77,9 +77,10 @@ type Store struct {
 }
 
 type device struct {
-	Device
-	tokenHash []byte
-	revoked   bool
+	id, name, person     string
+	created, lastSeen    time.Time
+	tokenHash            []byte
+	revoked, seenPending bool // seenPending: a request is writing seen
 }
 
 // code is a pairing code: who made it, until when it's good, and how many
@@ -117,14 +118,11 @@ type paired struct {
 	TokenHash []byte `json:"token_hash"`
 }
 
-// seen is a device that used its token, at most once an hour.
-type seen struct{}
-
-// revoked is a device that was signed out.
-type revoked struct{}
-
-// apply takes over a commit.
+// apply takes over a commit. seen and revoked have no data.
 func (s *Store) apply(c events.Commit) error {
+	if t := c.Events[0].Topic; t != topicPerson && t != topicDevice { // a commit is about one thing
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range c.Events {
@@ -140,11 +138,11 @@ func (s *Store) apply(c events.Commit) error {
 			if err := json.Unmarshal(e.Data, &p); err != nil {
 				return fmt.Errorf("paired: %w", err)
 			}
-			s.devices[e.ID] = &device{Device: Device{ID: e.ID, Name: p.Name, Person: Person{ID: p.Person}, CreatedAt: c.At}, tokenHash: p.TokenHash}
+			s.devices[e.ID] = &device{id: e.ID, name: p.Name, person: p.Person, created: c.At, tokenHash: p.TokenHash}
 			s.tokens[string(p.TokenHash)] = e.ID
 		case e.Topic == topicDevice && e.Kind == "seen":
 			if d := s.devices[e.ID]; d != nil {
-				d.LastSeenAt = c.At
+				d.lastSeen = c.At
 			}
 		case e.Topic == topicDevice && e.Kind == "revoked":
 			if d := s.devices[e.ID]; d != nil {
@@ -156,21 +154,21 @@ func (s *Store) apply(c events.Commit) error {
 	return nil
 }
 
-// commit is one command's events about one person or device.
+// commit is one command's event about one person or device.
 func commit(by string, at time.Time, topic, id, kind string, data any) events.Commit {
-	b, err := json.Marshal(data)
-	if err != nil {
-		panic(err) // only our own types
+	var b json.RawMessage
+	if data != nil {
+		var err error
+		if b, err = json.Marshal(data); err != nil {
+			panic(err) // only our own types
+		}
 	}
-	return events.Commit{ID: uuid.Must(uuid.NewV7()).String(), By: by, At: at,
-		Events: []events.Event{{Topic: topic, ID: id, Kind: kind, Data: b}}}
+	return events.Commit{By: by, At: at, Events: []events.Event{{Topic: topic, ID: id, Kind: kind, Data: b}}}
 }
 
-// device returns a copy of a device as clients see it. s.mu is held.
-func (s *Store) device(d *device) Device {
-	out := d.Device
-	out.Person = s.people[d.Person.ID]
-	return out
+// public returns a device as clients see it. s.mu is held.
+func (s *Store) public(d *device) Device {
+	return Device{ID: d.id, Name: d.name, Person: s.people[d.person], CreatedAt: d.created, LastSeenAt: d.lastSeen}
 }
 
 // Name is what a person is called; "" for one there isn't.
@@ -191,7 +189,7 @@ func cleanName(name string, max int) (string, bool) {
 // NewPairingCode makes a six-digit, single-use code valid for CodeTTL.
 // byDevice is the device asking for it ("" for the admin): if it has been
 // revoked meanwhile, the error is ErrBadToken.
-func (s *Store) NewPairingCode(_ context.Context, byDevice string) (string, time.Time, error) {
+func (s *Store) NewPairingCode(byDevice string) (string, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.clk.Now()
@@ -201,45 +199,27 @@ func (s *Store) NewPairingCode(_ context.Context, byDevice string) (string, time
 		if d == nil || d.revoked {
 			return "", time.Time{}, ErrBadToken
 		}
-		by = d.Person.ID
+		by = d.person
 	}
-	maps.DeleteFunc(s.codes, func(_ string, c *code) bool { return !now.Before(c.expires) })
+	s.prune(now)
 	for range 20 {
 		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 		if err != nil {
 			return "", time.Time{}, err
 		}
 		c := fmt.Sprintf("%06d", n.Int64())
-		if s.codes[string(hash(c))] != nil {
-			continue
+		if h := hash(c); s.codes[string(h)] == nil {
+			expires := now.Add(CodeTTL)
+			s.codes[string(h)] = &code{person: by, expires: expires}
+			return c, expires, nil
 		}
-		expires := now.Add(CodeTTL)
-		s.codes[string(hash(c))] = &code{person: by, expires: expires}
-		return c, expires, nil
 	}
 	return "", time.Time{}, errors.New("no free pairing code: too many are active")
 }
 
-// DiscardPairingCodes voids every code not yet used.
-func (s *Store) DiscardPairingCodes(context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	clear(s.codes)
-	return nil
-}
-
-// valid returns the code that is good now, or nil. A wrong one counts
-// against every code that is good now, so guessing voids them (five tries).
-// s.mu is held.
-func (s *Store) valid(c string, now time.Time) *code {
+// prune forgets the codes that are no longer good. s.mu is held.
+func (s *Store) prune(now time.Time) {
 	maps.DeleteFunc(s.codes, func(_ string, c *code) bool { return !now.Before(c.expires) || c.failures >= maxCodeFailures })
-	if k := s.codes[string(hash(c))]; k != nil {
-		return k
-	}
-	for _, k := range s.codes {
-		k.failures++
-	}
-	return nil
 }
 
 // Pair redeems code for a new device of somebody and returns the device and
@@ -254,35 +234,36 @@ func (s *Store) Pair(ctx context.Context, c, name, person string) (Device, strin
 	if person, ok = cleanName(person, MaxPersonName); !ok {
 		return Device{}, "", ErrPersonName
 	}
-	if err := s.w.Lock(ctx); err != nil {
-		return Device{}, "", err
-	}
-	defer s.w.Unlock()
-	now := s.clk.Now() // after waiting for the lock, so a code can't outlive its expiry
-	s.mu.Lock()
-	k := s.valid(c, now)
-	if k == nil {
-		s.mu.Unlock()
-		return Device{}, "", ErrInvalidCode
-	}
-	who, isNew, err := s.claim(person, k.person)
-	s.mu.Unlock()
+	var d Device
+	token := newToken(devicePrefix)
+	err := s.w.Do(ctx, func() ([]events.Commit, error) {
+		now := s.clk.Now() // after waiting for the lock, so a code can't outlive its expiry
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.prune(now)
+		h := hash(c)
+		k := s.codes[string(h)]
+		if k == nil {
+			for _, k := range s.codes {
+				k.failures++
+			}
+			return nil, ErrInvalidCode
+		}
+		who, isNew, err := s.claim(person, k.person)
+		if err != nil {
+			return nil, err
+		}
+		delete(s.codes, string(h)) // used, also if writing fails
+		var commits []events.Commit
+		if isNew {
+			commits = append(commits, commit(k.person, now, topicPerson, who.ID, "joined", joined{who.Name}))
+		}
+		d = Device{ID: uuid.Must(uuid.NewV7()).String(), Name: name, Person: who, CreatedAt: now}
+		return append(commits, commit(k.person, now, topicDevice, d.ID, "paired", paired{who.ID, d.Name, hash(token)})), nil
+	})
 	if err != nil {
 		return Device{}, "", err
 	}
-	var commits []events.Commit
-	if isNew {
-		commits = append(commits, commit(k.person, now, topicPerson, who.ID, "joined", joined{who.Name}))
-	}
-	d := Device{ID: uuid.Must(uuid.NewV7()).String(), Name: name, Person: who, CreatedAt: now}
-	token := newToken(devicePrefix)
-	commits = append(commits, commit(k.person, now, topicDevice, d.ID, "paired", paired{who.ID, d.Name, hash(token)}))
-	if err := s.w.Write(ctx, commits...); err != nil {
-		return Device{}, "", err
-	}
-	s.mu.Lock()
-	delete(s.codes, string(hash(c))) // used
-	s.mu.Unlock()
 	return d, token, nil
 }
 
@@ -308,85 +289,79 @@ func (s *Store) claim(name, madeBy string) (p Person, isNew bool, err error) {
 	return Person{uuid.Must(uuid.NewV7()).String(), name}, true, nil
 }
 
-// Authenticate finds the device that token belongs to.
+// Authenticate finds the device that token belongs to. Once an hour it
+// notes that the device was seen: one request writes that, and the others
+// meanwhile don't wait for it.
 func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) {
-	d, stale, ok := s.lookUp(token)
+	h := hash(token)
+	now := s.clk.Now()
+	s.mu.Lock()
+	id, ok := s.tokens[string(h)]
 	if !ok {
+		s.mu.Unlock()
 		return Device{}, ErrBadToken
 	}
-	if !stale {
-		return d, nil
+	d := s.devices[id]
+	out := s.public(d)
+	write := !d.seenPending && now.Sub(d.lastSeen) >= lastSeenEvery
+	d.seenPending = d.seenPending || write
+	s.mu.Unlock()
+	if !write {
+		return out, nil
 	}
-	// Only written when it's stale, so most requests don't write.
-	if err := s.w.Lock(ctx); err != nil {
+	err := s.w.Do(ctx, func() ([]events.Commit, error) {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if d.revoked {
+			return nil, ErrBadToken
+		}
+		return []events.Commit{commit(d.person, now, topicDevice, id, "seen", nil)}, nil
+	})
+	s.mu.Lock()
+	d.seenPending = false
+	s.mu.Unlock()
+	if err != nil {
 		return Device{}, err
 	}
-	defer s.w.Unlock()
-	if d, stale, ok = s.lookUp(token); !ok {
-		return Device{}, ErrBadToken
-	}
-	if stale {
-		now := s.clk.Now()
-		if err := s.w.Write(ctx, commit(d.Person.ID, now, topicDevice, d.ID, "seen", seen{})); err != nil {
-			return Device{}, err
-		}
-		d.LastSeenAt = now
-	}
-	return d, nil
-}
-
-// lookUp finds the device of a token, and whether it's time to note that it
-// was seen.
-func (s *Store) lookUp(token string) (d Device, stale, ok bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	id, ok := s.tokens[string(hash(token))]
-	if !ok {
-		return Device{}, false, false
-	}
-	d = s.device(s.devices[id])
-	return d, s.clk.Now().Sub(d.LastSeenAt) >= lastSeenEvery, true
+	out.LastSeenAt = now
+	return out, nil
 }
 
 // Devices lists paired devices that aren't revoked, oldest first, starting
 // after the device with id after ("" for the start).
-func (s *Store) Devices(_ context.Context, after string, limit int) ([]Device, error) {
+func (s *Store) Devices(after string, limit int) []Device {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []Device{}
 	for _, id := range slices.Sorted(maps.Keys(s.devices)) {
-		if d := s.devices[id]; !d.revoked && id > after && len(out) < limit {
-			out = append(out, s.device(d))
+		if len(out) == limit {
+			break
+		}
+		if d := s.devices[id]; !d.revoked && id > after {
+			out = append(out, s.public(d))
 		}
 	}
-	return out, nil
+	return out
 }
 
 // HasDevices reports whether any device is paired and not revoked.
-func (s *Store) HasDevices(context.Context) (bool, error) {
+func (s *Store) HasDevices() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.tokens) > 0, nil
+	return len(s.tokens) > 0
 }
 
 // Revoke signs a device out: its token stops working at once, and so do the
 // codes that could bring it back as the same person.
 func (s *Store) Revoke(ctx context.Context, id string) error {
-	if err := s.w.Lock(ctx); err != nil {
-		return err
-	}
-	defer s.w.Unlock()
-	s.mu.RLock()
-	d := s.devices[id]
-	s.mu.RUnlock()
-	if d == nil || d.revoked {
-		return ErrNotFound
-	}
-	if err := s.w.Write(ctx, commit(Admin, s.clk.Now(), topicDevice, id, "revoked", revoked{})); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	maps.DeleteFunc(s.codes, func(_ string, c *code) bool { return c.person == d.Person.ID })
-	return nil
+	return s.w.Do(ctx, func() ([]events.Commit, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		d := s.devices[id]
+		if d == nil || d.revoked {
+			return nil, ErrNotFound
+		}
+		maps.DeleteFunc(s.codes, func(_ string, c *code) bool { return c.person == d.person })
+		return []events.Commit{commit(Admin, s.clk.Now(), topicDevice, id, "revoked", nil)}, nil
+	})
 }
