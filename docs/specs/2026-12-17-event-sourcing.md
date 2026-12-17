@@ -1,6 +1,7 @@
 # Event sourcing with NATS JetStream: concept
 
-Status: concept for discussion, 17 December 2026. Nothing here is decided. The owner asked, out of interest, whether
+Status: concept, 17 December 2026. The owner answered the open questions the same day (§15); the spike (§13, step 0)
+comes next. The owner asked, out of interest, whether
 the recorder could keep its state as events in NATS JetStream, with the NATS server compiled into the binary. Nothing
 is released yet, so the API may change too. This document says where event sourcing fits, where it doesn't, and how
 the recorder would look with it. Versions and measurements are from 17 December 2026: nats-server 2.15.4, nats.go
@@ -106,7 +107,7 @@ Stream `RECORDER`: file storage; limits retention without limits (no `MaxAge`, `
 per subject), so nothing expires; `DiscardNew`, so a full disk refuses a write instead of dropping old events;
 `DenyDelete` (no single message is deleted) and `AllowAtomicPublish`. Purging stays allowed, for deleted recordings
 (§8): `DenyPurge` can't be turned off again once on. Message TTLs, delete markers, rollups and schedules stay off:
-each of them turns rollups on or allows purges by itself. Synced to disk on every write (§9).
+each of them turns rollups on or allows purges by itself. Synced to disk as configured (§9).
 
 | Subject | Example |
 |---|---|
@@ -200,10 +201,21 @@ An event log is meant to be kept; some of this data is not:
 
 ## 9. Durability and operations
 
-- **Every write is synced to disk** (`SyncAlways`). By default JetStream syncs every 2 minutes, so a NAS that loses
-  power could lose the last bookings although the client got its `201`. Synadia recommends syncing every write for
-  a single embedded server (their answer to Jepsen's test of 2.12.1). It costs about 4 ms per append on a Mac
-  (17 µs without); the recorder writes a few events a minute.
+- **Syncing to disk is an option, every 2 minutes by default** (owner, 17 December 2026). These are TV recordings,
+  not bank transfers: losing the last two minutes after a power cut is acceptable for most, and JetStream's default.
+  Those who want more set `sync = "always"`:
+
+  ```toml
+  [storage]
+  # sync = "2m"               # how often events are written to disk for sure; "always" after every one
+  ```
+
+  What a power cut can then lose, and what follows: a booking made in the last two minutes is gone (the app showed
+  it as booked; it's no longer in the list). A recording that was running goes on from an older step: capture and
+  finalize repair and judge again anyway (spec §6.6), so its files are kept and come out the same. A folder with
+  media whose recording isn't in the stream any more is never deleted; the recorder logs it. Synadia recommends
+  `always` for a single embedded server (their answer to Jepsen's test of 2.12.1); it cost about 4 ms per append on
+  a Mac (17 µs without), and the recorder writes a few events a minute, so it's there for whoever wants it.
 - **Limits:** without them the server may use 75 % of the memory and of the free disk. The recorder sets
   `JetStreamMaxMemory` and `JetStreamMaxStore`.
 - **Backups:** today a daily copy of the database in `<data>/backups`, seven kept. Then a daily snapshot of the
@@ -229,10 +241,9 @@ Decide on 2 after the recordings work on the stream.
 
 ## 11. What there is already
 
-There are recordings on test installs (release candidates). At the first start with the stream, an importer writes
-one `imported` event per recording with its state and its event list from the database, then the people, devices and
-playlist memberships, all in one go, and renames the old tables. A fresh start would lose them; each folder's
-`recording.json` would still describe its files.
+There are recordings on test installs (release candidates). Nothing is imported (owner, 17 December 2026): the
+version with the stream starts fresh, and the release notes say so. Pairing again is needed, and playlists are added
+again; old recording folders stay on disk with their `recording.json`, outside the recorder's list.
 
 ## 12. Tests
 
@@ -249,10 +260,10 @@ Each step is one pull request, as usual.
    replaying 100,000 events, a snapshot and its restore. Go or no go.
 1. `internal/events`: the embedded server, the stream, append with the expected sequence, the message envelope, the
    projection runner, snapshots for the backup.
-2. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor, the importer. The recording tables go.
+2. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor. The recording tables go.
 3. People, devices, playlist memberships; the `secrets` and `idempotency` buckets.
 4. `GET /api/v1/events`; then Fibre Tuner uses it.
-5. Maybe: the library in buckets, SQLite goes (§10).
+5. Maybe: the library in buckets, SQLite goes (§10). Not planned.
 
 ## 14. Costs
 
@@ -267,9 +278,10 @@ Each step is one pull request, as usual.
   without a database, and the components talking through subjects, so a capture worker could later run on another
   machine (NATS leaf nodes) without a new protocol. None of these is needed for M1.
 
-## 15. Open questions for the owner
+## 15. The owner's answers (17 December 2026)
 
-1. Recordings, people and devices first, the library later or never (recommended), or everything at once?
-2. The server-sent events at once (step 4), or later?
-3. Import what's on test installs, or start fresh?
-4. A spike first (recommended), or straight to step 1?
+1. Recordings, people and devices first; the library stays in SQLite (§10).
+2. The server-sent events come with it (step 4).
+3. Start fresh, no importer (§11).
+4. A spike first (step 0).
+5. Syncing to disk is configurable, every 2 minutes by default (§9).
