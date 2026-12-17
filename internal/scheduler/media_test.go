@@ -73,10 +73,11 @@ func TestRecordsForReal(t *testing.T) {
 	defer ev.Close()
 	start := func() (*Scheduler, func()) {
 		ctx, cancel := context.WithCancel(t.Context())
-		s, err := New(ctx, Options{DB: st.DB(), Events: ev, Clock: clock.Real{}, Log: log, Config: func() *config.Config { return &cfg }, Library: lib, Fetch: srv.Client(), Runner: tools, Free: fsutil.Free,
+		stream := events.NewWriter(ev)
+		s := New(Options{DB: st.DB(), Stream: stream, People: idsAreNames{}, Clock: clock.Real{}, Log: log, Config: func() *config.Config { return &cfg }, Library: lib, Fetch: srv.Client(), Runner: tools, Free: fsutil.Free,
 			Finalize: finalize.New(finalize.Options{Tools: tools, Clock: clock.Real{}, Log: log, Free: fsutil.Free, Reserve: func() int64 { return 0 }}),
 			Viewers:  playback.New(func() string { return dir }, clock.Real{})})
-		if err != nil {
+		if err := stream.Start(t.Context()); err != nil { // beyond Run: its jobs write as they stop
 			t.Fatal(err)
 		}
 		done := make(chan struct{})

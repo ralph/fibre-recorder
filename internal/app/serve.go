@@ -131,10 +131,10 @@ func Serve(ctx context.Context, o Options) error {
 	if created {
 		log.Info("generated the admin token", "file", cfg.AdminTokenPath())
 	}
-	devices := auth.New(st.DB(), clock.Real{})
-	if err := firstPairingCode(ctx, cfg, devices, log); err != nil {
-		return err
-	}
+	// The stream's one writer (decision 47): the people and the recordings
+	// are read from it when it starts, below.
+	stream := events.NewWriter(evlog)
+	devices := auth.New(stream, clock.Real{})
 
 	var current atomic.Pointer[config.Config]
 	current.Store(&cfg)
@@ -159,6 +159,9 @@ func Serve(ctx context.Context, o Options) error {
 			control.Serve(ctx, ln, control.Handlers{
 				Backup: func(ctx context.Context) (string, error) {
 					return backup.Once(ctx, clock.Real{}, snapshots, cfg.BackupDir(), current.Load().Backup.Keep)
+				},
+				Pair: func(ctx context.Context) (string, time.Time, error) {
+					return devices.NewPairingCode(ctx, "")
 				},
 				Busy: func(ctx context.Context) ([]control.Busy, error) {
 					rec := recordings.Load()
@@ -193,13 +196,10 @@ func Serve(ctx context.Context, o Options) error {
 	defer func() { cancel(); <-libDone }()
 
 	sessions := playback.New(func() string { return current.Load().Paths.Recordings }, clock.Real{})
-	// The scheduler follows the stream until it has stopped: what its jobs
-	// write last, as they stop, has to reach it, too.
-	following, stopFollowing := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopFollowing()
-	rec, err := scheduler.New(following, scheduler.Options{
+	rec := scheduler.New(scheduler.Options{
 		DB:      st.DB(),
-		Events:  evlog,
+		Stream:  stream,
+		People:  devices,
 		Clock:   clock.Real{},
 		Log:     log,
 		Config:  current.Load,
@@ -214,7 +214,14 @@ func Serve(ctx context.Context, o Options) error {
 		}),
 		Viewers: sessions,
 	})
-	if err != nil {
+	// The projections follow the stream until the scheduler has stopped:
+	// what its jobs write last, as they stop, has to reach them, too.
+	following, stopFollowing := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopFollowing()
+	if err := stream.Start(following); err != nil {
+		return fmt.Errorf("the people and recordings can't be read: %w", err)
+	}
+	if err := firstPairingCode(ctx, cfg, devices, log); err != nil {
 		return err
 	}
 	lib.Recordings = rec

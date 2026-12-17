@@ -21,6 +21,7 @@ import (
 	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/store"
 	"fibre-recorder/internal/testutil/shortdir"
 	"fibre-recorder/internal/testutil/streams"
@@ -70,7 +71,7 @@ func TestServeStartsAndStops(t *testing.T) {
 	waitForSnapshot(t, filepath.Join(data, "backups"))
 
 	// `fibre-recorder backup` asks the server for a snapshot of both, and
-	// `fibre-recorder busy` what it does.
+	// `fibre-recorder busy` what it does, and `fibre-recorder pair` for a code.
 	cmd := Options{
 		ConfigPath: filepath.Join(data, "fibre-recorder.toml"),
 		Sets:       []string{"paths.data=" + data, "paths.recordings=" + filepath.Join(dir, "recordings")},
@@ -78,6 +79,9 @@ func TestServeStartsAndStops(t *testing.T) {
 	}
 	if busy, err := Busy(t.Context(), cmd); err != nil || len(busy) != 0 {
 		t.Errorf("busy: %v, %v", busy, err)
+	}
+	if code, expires, err := Pair(t.Context(), cmd); err != nil || len(code) != 6 || !expires.After(time.Now()) {
+		t.Errorf("pair: %q, %v, %v", code, expires, err)
 	}
 	path, err := Backup(t.Context(), cmd)
 	if err != nil {
@@ -203,12 +207,16 @@ func TestServeRejectsBadTLSBeforeListening(t *testing.T) {
 func firstCode(t *testing.T, exposure string) (string, *auth.Store) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.Open(context.Background(), filepath.Join(dir, "fr.db"), dir)
+	ev, err := events.Open(t.Context(), events.Options{Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
-	devices := auth.New(st.DB(), clock.Real{})
+	t.Cleanup(ev.Close)
+	stream := events.NewWriter(ev)
+	devices := auth.New(stream, clock.Real{})
+	if err := stream.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	cfg := config.Defaults("linux", "")
 	cfg.Exposure = exposure
 	return logCode(t, cfg, devices), devices

@@ -70,6 +70,25 @@ func Busy(ctx context.Context, o Options) ([]control.Busy, error) {
 	return nil, nil
 }
 
+// Pair asks the running server for a pairing code (decision 47). Only a
+// running server can take one, so without one there is none.
+func Pair(ctx context.Context, o Options) (string, time.Time, error) {
+	cfg, err := LoadConfig(o)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	code, expires, err := control.Pair(ctx, cfg.SocketPath())
+	if !errors.Is(err, control.ErrNoServer) {
+		return code, expires, err
+	}
+	unlock, err := lockStopped(cfg, notAnswering(cfg))
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	unlock()
+	return "", time.Time{}, errors.New("no server is running with this data folder: start it, then ask for a code again")
+}
+
 // notAnswering says that a server runs, but has no socket for commands.
 func notAnswering(cfg config.Config) string {
 	if err := control.Fits(cfg.SocketPath()); err != nil {

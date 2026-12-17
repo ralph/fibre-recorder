@@ -36,10 +36,10 @@ func (s *Scheduler) Busy(ctx context.Context) ([]*Recording, error) {
 // or record on a playlist's channels: for library.Delete. It writes nothing
 // itself, so it takes only the writers' lock, not a unit.
 func (s *Scheduler) Hold(ctx context.Context, playlist string, f func(claims []library.Claim) error) error {
-	if err := s.lockWriting(ctx); err != nil {
+	if err := s.Stream.Lock(ctx); err != nil {
 		return err
 	}
-	defer s.writing.Unlock()
+	defer s.Stream.Unlock()
 	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM channels WHERE playlist_id = ?`, playlist)
 	channels, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { return id, row.Scan(&id) })
 	if err != nil {

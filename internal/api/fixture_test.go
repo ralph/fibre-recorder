@@ -47,6 +47,7 @@ type fixture struct {
 	lib    *library.Library
 	net    fakeNet
 	events *events.Log
+	stream *events.Writer
 	rec    *scheduler.Scheduler
 }
 
@@ -83,7 +84,6 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	if change != nil {
 		change(&f.cfg)
 	}
-	f.auth = auth.New(st.DB(), f.clk)
 	log := slog.New(slog.NewTextHandler(&f.logs, nil))
 	f.net = fakeNet{}
 	f.lib = library.New(st.DB(), f.clk, f.net, func() *config.Config { return &f.cfg }, log)
@@ -94,9 +94,11 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	}
 	t.Cleanup(ev.Close)
 	f.events = ev
+	f.stream = events.NewWriter(ev)
+	f.auth = auth.New(f.stream, f.clk)
 	// It isn't running: bookings stay what they are.
-	f.rec, err = scheduler.New(t.Context(), scheduler.Options{DB: st.DB(), Events: ev, Clock: f.clk, Log: log, Config: func() *config.Config { return &f.cfg }, Library: f.lib, Viewers: sessions})
-	if err != nil {
+	f.rec = scheduler.New(scheduler.Options{DB: st.DB(), Stream: f.stream, People: f.auth, Clock: f.clk, Log: log, Config: func() *config.Config { return &f.cfg }, Library: f.lib, Viewers: sessions})
+	if err := f.stream.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	f.lib.Recordings = f.rec
@@ -176,7 +178,7 @@ func (f *fixture) happen(t *testing.T, id string, kindsAndData ...string) {
 		_, err = f.events.Append(t.Context(), last, c)
 	}
 	if err == nil {
-		err = f.rec.Sync(t.Context())
+		err = f.stream.Sync(t.Context())
 	}
 	if err != nil {
 		t.Fatal(err)

@@ -14,12 +14,9 @@ import (
 	"time"
 
 	"fibre-recorder/internal/app"
-	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/buildinfo"
-	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/scheduler"
-	"fibre-recorder/internal/store"
 )
 
 const usage = `Usage: fibre-recorder <command> [flags]
@@ -114,19 +111,10 @@ func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
 	return nil
 }
 
-// runPair writes a pairing code into the database, where the running server
-// finds it (spec §8.1): no network path to the server is needed.
+// runPair asks the running server for a pairing code through its socket
+// (decision 47): no network path to the server is needed.
 func runPair(ctx context.Context, o app.Options, stdout io.Writer) error {
-	cfg, err := app.LoadConfig(o)
-	if err != nil {
-		return err
-	}
-	st, err := store.OpenCurrent(ctx, cfg.DatabasePath())
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	code, expires, err := auth.New(st.DB(), clock.Real{}).NewPairingCode(ctx, "")
+	code, expires, err := app.Pair(ctx, o)
 	if err != nil {
 		return err
 	}

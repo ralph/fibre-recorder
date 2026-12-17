@@ -4,27 +4,93 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/store"
+	"fibre-recorder/internal/events"
 )
 
 var t0 = time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
 
 func newStore(t *testing.T) (*Store, *clock.Fake) {
 	t.Helper()
-	dir := t.TempDir()
-	st, err := store.Open(context.Background(), filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups"))
+	ev, err := events.Open(t.Context(), events.Options{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
+	t.Cleanup(ev.Close)
 	clk := clock.NewFake(t0)
-	return New(st.DB(), clk), clk
+	return reopen(t, ev, clk), clk
+}
+
+// reopen reads the people and devices from the stream, as after a restart.
+func reopen(t *testing.T, ev *events.Log, clk clock.Clock) *Store {
+	t.Helper()
+	w := events.NewWriter(ev)
+	s := New(w, clk)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := w.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// What was paired, seen and revoked is there again after a restart; the
+// codes are not.
+func TestRestart(t *testing.T) {
+	ctx := context.Background()
+	ev, err := events.Open(t.Context(), events.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+	clk := clock.NewFake(t0)
+	s := reopen(t, ev, clk)
+	pair := func(name string) (Device, string) {
+		code, _, err := s.NewPairingCode(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, token, err := s.Pair(ctx, code, name, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d, token
+	}
+	ada, adaToken := pair("Ada")
+	ben, benToken := pair("Ben")
+	clk.Advance(2 * time.Hour)
+	if _, err := s.Authenticate(ctx, adaToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Revoke(ctx, ben.ID); err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := s.NewPairingCode(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s = reopen(t, ev, clk)
+	got, err := s.Authenticate(ctx, adaToken)
+	if err != nil || got.ID != ada.ID || got.Person.Name != "Ada" || !got.LastSeenAt.Equal(t0.Add(2*time.Hour)) || !got.CreatedAt.Equal(t0) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if _, err := s.Authenticate(ctx, benToken); !errors.Is(err, ErrBadToken) {
+		t.Errorf("revoked: %v", err)
+	}
+	if _, revoked, err := s.Proof(ctx, "srv", ben.ID, "h", strings.Repeat("A", 22)); err != nil || !revoked {
+		t.Errorf("proof of the revoked one: %v, %v", revoked, err)
+	}
+	if _, _, err := s.Pair(ctx, code, "Again", "Cy"); !errors.Is(err, ErrInvalidCode) {
+		t.Errorf("a code from before: %v", err)
+	}
+	if s.Name(ada.Person.ID) != "Ada" || s.Name(Admin) != Admin {
+		t.Errorf("names: %q, %q", s.Name(ada.Person.ID), s.Name(Admin))
+	}
 }
 
 func TestPairAndAuthenticate(t *testing.T) {

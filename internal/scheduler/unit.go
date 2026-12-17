@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,10 +14,6 @@ import (
 
 // byRecorder is who the scheduler's own commits are by.
 const byRecorder = "recorder"
-
-// appendTimeout is how long a unit's commits may take to be written and
-// applied.
-const appendTimeout = time.Minute
 
 // unit is one command's work (decision 46): copies of the recordings it looks
 // at, and the events it decides on, a commit for each recording. A recording
@@ -39,53 +34,19 @@ type unit struct {
 // the projection has it. Units run one at a time. If f fails, nothing is
 // written.
 func (s *Scheduler) write(ctx context.Context, by string, f func(u *unit) error) error {
-	if err := s.lockWriting(ctx); err != nil {
+	if err := s.Stream.Lock(ctx); err != nil {
 		return err
 	}
-	defer s.writing.Unlock()
+	defer s.Stream.Unlock()
 	u := &unit{s: s, ctx: ctx, now: s.now(), by: by, recs: map[string]*Recording{}, commits: map[string]*events.Commit{}}
 	if err := f(u); err != nil {
 		return err
 	}
-	if len(u.order) == 0 {
-		return nil
+	commits := make([]events.Commit, len(u.order))
+	for i, id := range u.order {
+		commits[i] = *u.commits[id]
 	}
-	// Once it's decided, it's written, also if the caller has gone.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appendTimeout)
-	defer cancel()
-	last := s.follower.Position()
-	for _, id := range u.order {
-		seq, err := s.append(ctx, last, *u.commits[id])
-		if err != nil {
-			s.unsure = true
-			return fmt.Errorf("recording %s: %w (%w)", id, err, errUnsure)
-		}
-		last = seq
-	}
-	if err := s.follower.Wait(ctx, last); err != nil {
-		s.unsure = true
-		return fmt.Errorf("%w (%w)", err, errUnsure)
-	}
-	return nil
-}
-
-// errUnsure is a unit whose commits may be written, all or some of them.
-var errUnsure = errors.New("what was decided may be written")
-
-// lockWriting takes the writers' lock. After a unit that may have been
-// written in part, it first waits until the projection has all there is:
-// what is decided next has to know.
-func (s *Scheduler) lockWriting(ctx context.Context) error {
-	s.writing.Lock()
-	if !s.unsure {
-		return nil
-	}
-	if err := s.Sync(ctx); err != nil {
-		s.writing.Unlock()
-		return err
-	}
-	s.unsure = false
-	return nil
+	return s.Stream.Write(ctx, commits...)
 }
 
 // get returns a recording to decide on, or ErrNotFound.

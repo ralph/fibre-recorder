@@ -890,10 +890,7 @@ func TestSameNamedChannelsKeepTheirURLs(t *testing.T) {
 // person makes a person, whose id is the name.
 func (f *fixture) person(t *testing.T, name string) string {
 	t.Helper()
-	if _, err := f.lib.db.Exec(`INSERT INTO people (id, name, created_at) VALUES (?1, ?1, '')`, name); err != nil {
-		t.Fatal(err)
-	}
-	return name
+	return name // people are on the stream; a playlist only names their id
 }
 
 func TestSharedPlaylist(t *testing.T) {

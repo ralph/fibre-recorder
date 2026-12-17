@@ -16,10 +16,7 @@ import (
 // stranger makes a person without a playlist. The id is the name.
 func (b *bench) stranger(name string) string {
 	b.Helper()
-	if _, err := b.st.DB().Exec(`INSERT INTO people (id, name, created_at) VALUES (?1, ?1, '')`, name); err != nil {
-		b.Fatal(err)
-	}
-	return name
+	return name // people are on the stream; who has a recording is only an id
 }
 
 // person makes a person with the bench's playlist.

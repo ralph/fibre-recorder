@@ -3,18 +3,20 @@ package auth
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/store"
+	"fibre-recorder/internal/events"
 
 	"github.com/google/uuid"
 )
@@ -25,8 +27,8 @@ const (
 	maxCodeFailures = 5
 	MaxDeviceName   = 64
 	MaxPersonName   = 64
-	// last_seen_at is written at most this often per device, so a client that
-	// polls doesn't keep a NAS's disks awake.
+	// seen is written at most this often per device, so a client that polls
+	// doesn't keep a NAS's disks awake.
 	lastSeenEvery = time.Hour
 )
 
@@ -61,13 +63,122 @@ type Device struct {
 	LastSeenAt time.Time // zero until the token is first used
 }
 
-// Store keeps devices and pairing codes in the database.
+// Store is the people and their devices, as their events add up (decision
+// 47), and the pairing codes, which live only in memory.
 type Store struct {
-	db  *sql.DB
+	w   *events.Writer
 	clk clock.Clock
+
+	mu      sync.RWMutex
+	people  map[string]Person
+	devices map[string]*device // revoked ones too
+	tokens  map[string]string  // token hash → device, of those not revoked
+	codes   map[string]*code   // code hash → code
 }
 
-func New(db *sql.DB, clk clock.Clock) *Store { return &Store{db: db, clk: clk} }
+type device struct {
+	Device
+	tokenHash []byte
+	revoked   bool
+}
+
+// code is a pairing code: who made it, until when it's good, and how many
+// wrong ones were tried while it was.
+type code struct {
+	person   string
+	expires  time.Time
+	failures int
+}
+
+// New returns the Store of a stream. It's read when the stream starts.
+func New(w *events.Writer, clk clock.Clock) *Store {
+	s := &Store{w: w, clk: clk, people: map[string]Person{Admin: {Admin, Admin}}, devices: map[string]*device{},
+		tokens: map[string]string{}, codes: map[string]*code{}}
+	w.Project(s.apply)
+	return s
+}
+
+// The events of people and devices. Fields can be added; what a field means
+// can't change.
+const (
+	topicPerson = "person"
+	topicDevice = "device"
+)
+
+// joined is a new person.
+type joined struct {
+	Name string `json:"name"`
+}
+
+// paired is a new device of a person. Only the token's hash is kept.
+type paired struct {
+	Person    string `json:"person"`
+	Name      string `json:"name"`
+	TokenHash []byte `json:"token_hash"`
+}
+
+// seen is a device that used its token, at most once an hour.
+type seen struct{}
+
+// revoked is a device that was signed out.
+type revoked struct{}
+
+// apply takes over a commit.
+func (s *Store) apply(c events.Commit) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range c.Events {
+		switch {
+		case e.Topic == topicPerson && e.Kind == "joined":
+			var j joined
+			if err := json.Unmarshal(e.Data, &j); err != nil {
+				return fmt.Errorf("joined: %w", err)
+			}
+			s.people[e.ID] = Person{e.ID, j.Name}
+		case e.Topic == topicDevice && e.Kind == "paired":
+			var p paired
+			if err := json.Unmarshal(e.Data, &p); err != nil {
+				return fmt.Errorf("paired: %w", err)
+			}
+			s.devices[e.ID] = &device{Device: Device{ID: e.ID, Name: p.Name, Person: Person{ID: p.Person}, CreatedAt: c.At}, tokenHash: p.TokenHash}
+			s.tokens[string(p.TokenHash)] = e.ID
+		case e.Topic == topicDevice && e.Kind == "seen":
+			if d := s.devices[e.ID]; d != nil {
+				d.LastSeenAt = c.At
+			}
+		case e.Topic == topicDevice && e.Kind == "revoked":
+			if d := s.devices[e.ID]; d != nil {
+				d.revoked = true
+				delete(s.tokens, string(d.tokenHash))
+			}
+		}
+	}
+	return nil
+}
+
+// commit is one command's events about one person or device.
+func commit(by string, at time.Time, topic, id, kind string, data any) events.Commit {
+	b, err := json.Marshal(data)
+	if err != nil {
+		panic(err) // only our own types
+	}
+	return events.Commit{ID: uuid.Must(uuid.NewV7()).String(), By: by, At: at,
+		Events: []events.Event{{Topic: topic, ID: id, Kind: kind, Data: b}}}
+}
+
+// device returns a copy of a device as clients see it. s.mu is held.
+func (s *Store) device(d *device) Device {
+	out := d.Device
+	out.Person = s.people[d.Person.ID]
+	return out
+}
+
+// Name is what a person is called; "" for one there isn't.
+func (s *Store) Name(id string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.people[id].Name
+}
 
 // cleanName trims name and checks it: 1 to max characters, no control
 // characters.
@@ -80,148 +191,143 @@ func cleanName(name string, max int) (string, bool) {
 // NewPairingCode makes a six-digit, single-use code valid for CodeTTL.
 // byDevice is the device asking for it ("" for the admin): if it has been
 // revoked meanwhile, the error is ErrBadToken.
-func (s *Store) NewPairingCode(ctx context.Context, byDevice string) (string, time.Time, error) {
-	tx, err := s.db.BeginTx(ctx, nil) // takes the write lock (_txlock=immediate)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	defer tx.Rollback()
+func (s *Store) NewPairingCode(_ context.Context, byDevice string) (string, time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.clk.Now()
-	expires := now.Add(CodeTTL)
 	by := Admin
-	if byDevice != "" { // a revocation may have committed since the request was authenticated
-		err := tx.QueryRowContext(ctx, `SELECT person_id FROM devices WHERE id = ? AND revoked_at IS NULL`, byDevice).Scan(&by)
-		if errors.Is(err, sql.ErrNoRows) {
+	if byDevice != "" { // a revocation may have come since the request was authenticated
+		d := s.devices[byDevice]
+		if d == nil || d.revoked {
 			return "", time.Time{}, ErrBadToken
 		}
-		if err != nil {
-			return "", time.Time{}, err
-		}
+		by = d.Person.ID
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM pairing_codes WHERE expires_at <= ?`, store.Time(now)); err != nil {
-		return "", time.Time{}, err
-	}
+	maps.DeleteFunc(s.codes, func(_ string, c *code) bool { return !now.Before(c.expires) })
 	for range 20 {
 		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		code := fmt.Sprintf("%06d", n.Int64())
-		var clash int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`,
-			hash(code), store.Time(now)).Scan(&clash); err != nil {
-			return "", time.Time{}, err
-		}
-		if clash > 0 {
+		c := fmt.Sprintf("%06d", n.Int64())
+		if s.codes[string(hash(c))] != nil {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO pairing_codes (code_hash, person_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
-			hash(code), by, store.Time(now), store.Time(expires)); err != nil {
-			return "", time.Time{}, err
-		}
-		return code, expires, tx.Commit()
+		expires := now.Add(CodeTTL)
+		s.codes[string(hash(c))] = &code{person: by, expires: expires}
+		return c, expires, nil
 	}
 	return "", time.Time{}, errors.New("no free pairing code: too many are active")
 }
 
 // DiscardPairingCodes voids every code not yet used.
-func (s *Store) DiscardPairingCodes(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM pairing_codes WHERE used_at IS NULL`)
-	return err
+func (s *Store) DiscardPairingCodes(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.codes)
+	return nil
+}
+
+// valid returns the code that is good now, or nil. A wrong one counts
+// against every code that is good now, so guessing voids them (five tries).
+// s.mu is held.
+func (s *Store) valid(c string, now time.Time) *code {
+	maps.DeleteFunc(s.codes, func(_ string, c *code) bool { return !now.Before(c.expires) || c.failures >= maxCodeFailures })
+	if k := s.codes[string(hash(c))]; k != nil {
+		return k
+	}
+	for _, k := range s.codes {
+		k.failures++
+	}
+	return nil
 }
 
 // Pair redeems code for a new device of somebody and returns the device and
 // its token, which is shown only here. A wrong code counts against every
 // code that is valid now, so guessing voids them (five tries). With an
 // ErrPersonTaken, the code can be used again.
-func (s *Store) Pair(ctx context.Context, code, device, person string) (Device, string, error) {
-	device, ok := cleanName(device, MaxDeviceName)
+func (s *Store) Pair(ctx context.Context, c, name, person string) (Device, string, error) {
+	name, ok := cleanName(name, MaxDeviceName)
 	if !ok {
 		return Device{}, "", ErrDeviceName
 	}
 	if person, ok = cleanName(person, MaxPersonName); !ok {
 		return Device{}, "", ErrPersonName
 	}
-	tx, err := s.db.BeginTx(ctx, nil) // takes the write lock (_txlock=immediate)
-	if err != nil {
+	if err := s.w.Lock(ctx); err != nil {
 		return Device{}, "", err
 	}
-	defer tx.Rollback()
+	defer s.w.Unlock()
 	now := s.clk.Now() // after waiting for the lock, so a code can't outlive its expiry
-	var codeID int64
-	var madeBy string
-	err = tx.QueryRowContext(ctx,
-		`SELECT id, person_id FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? AND failures < ?`,
-		hash(code), store.Time(now), maxCodeFailures).Scan(&codeID, &madeBy)
-	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE pairing_codes SET failures = failures + 1 WHERE used_at IS NULL AND expires_at > ?`,
-			store.Time(now)); err != nil {
-			return Device{}, "", err
-		}
-		if err := tx.Commit(); err != nil {
-			return Device{}, "", err
-		}
+	s.mu.Lock()
+	k := s.valid(c, now)
+	if k == nil {
+		s.mu.Unlock()
 		return Device{}, "", ErrInvalidCode
 	}
+	who, isNew, err := s.claim(person, k.person)
+	s.mu.Unlock()
 	if err != nil {
 		return Device{}, "", err
 	}
-	who, err := claim(ctx, tx, person, madeBy, now)
-	if err != nil {
-		return Device{}, "", err
+	var commits []events.Commit
+	if isNew {
+		commits = append(commits, commit(k.person, now, topicPerson, who.ID, "joined", joined{who.Name}))
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE pairing_codes SET used_at = ? WHERE id = ?`, store.Time(now), codeID); err != nil {
-		return Device{}, "", err
-	}
-	d := Device{ID: uuid.Must(uuid.NewV7()).String(), Name: device, Person: who, CreatedAt: now}
+	d := Device{ID: uuid.Must(uuid.NewV7()).String(), Name: name, Person: who, CreatedAt: now}
 	token := newToken(devicePrefix)
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO devices (id, person_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)`,
-		d.ID, who.ID, d.Name, hash(token), store.Time(now)); err != nil {
+	commits = append(commits, commit(k.person, now, topicDevice, d.ID, "paired", paired{who.ID, d.Name, hash(token)}))
+	if err := s.w.Write(ctx, commits...); err != nil {
 		return Device{}, "", err
 	}
-	return d, token, tx.Commit()
+	s.mu.Lock()
+	delete(s.codes, string(hash(c))) // used
+	s.mu.Unlock()
+	return d, token, nil
 }
 
 // claim returns the person with a name, however it's capitalized, or a new
 // one. A code that somebody made is good for themselves and for new people;
-// the admin's is good for everybody but the admin.
-func claim(ctx context.Context, tx *sql.Tx, name, madeBy string, now time.Time) (Person, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, name FROM people ORDER BY id`)
-	people, err := store.Collect(rows, err, func(row store.Scanner) (p Person, err error) { err = row.Scan(&p.ID, &p.Name); return p, err })
-	if err != nil {
-		return Person{}, err
-	}
-	people = slices.DeleteFunc(people, func(p Person) bool { return !strings.EqualFold(p.Name, name) })
-	for _, p := range people {
-		if p.ID != Admin && (madeBy == p.ID || madeBy == Admin) {
-			return p, nil
+// the admin's is good for everybody but the admin. s.mu is held.
+func (s *Store) claim(name, madeBy string) (p Person, isNew bool, err error) {
+	var same []Person
+	for _, p := range s.people {
+		if strings.EqualFold(p.Name, name) {
+			same = append(same, p)
 		}
 	}
-	if len(people) > 0 {
-		return Person{}, ErrPersonTaken
+	slices.SortFunc(same, func(a, b Person) int { return strings.Compare(a.ID, b.ID) })
+	for _, p := range same {
+		if p.ID != Admin && (madeBy == p.ID || madeBy == Admin) {
+			return p, false, nil
+		}
 	}
-	p := Person{uuid.Must(uuid.NewV7()).String(), name}
-	_, err = tx.ExecContext(ctx, `INSERT INTO people (id, name, created_at) VALUES (?, ?, ?)`, p.ID, p.Name, store.Time(now))
-	return p, err
+	if len(same) > 0 {
+		return Person{}, false, ErrPersonTaken
+	}
+	return Person{uuid.Must(uuid.NewV7()).String(), name}, true, nil
 }
 
 // Authenticate finds the device that token belongs to.
 func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) {
-	d, err := scanDevice(s.db.QueryRowContext(ctx,
-		`SELECT `+deviceColumns+` FROM devices d WHERE token_hash = ? AND revoked_at IS NULL`, hash(token)))
-	if errors.Is(err, sql.ErrNoRows) {
+	d, stale, ok := s.lookUp(token)
+	if !ok {
 		return Device{}, ErrBadToken
 	}
-	if err != nil {
+	if !stale {
+		return d, nil
+	}
+	// Only written when it's stale, so most requests don't write.
+	if err := s.w.Lock(ctx); err != nil {
 		return Device{}, err
 	}
-	// Only write when the stored time is stale, so most requests don't write.
-	if now := s.clk.Now(); now.Sub(d.LastSeenAt) >= lastSeenEvery {
-		if _, err := s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ?`, store.Time(now), d.ID); err != nil {
+	defer s.w.Unlock()
+	if d, stale, ok = s.lookUp(token); !ok {
+		return Device{}, ErrBadToken
+	}
+	if stale {
+		now := s.clk.Now()
+		if err := s.w.Write(ctx, commit(d.Person.ID, now, topicDevice, d.ID, "seen", seen{})); err != nil {
 			return Device{}, err
 		}
 		d.LastSeenAt = now
@@ -229,73 +335,58 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) 
 	return d, nil
 }
 
+// lookUp finds the device of a token, and whether it's time to note that it
+// was seen.
+func (s *Store) lookUp(token string) (d Device, stale, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	id, ok := s.tokens[string(hash(token))]
+	if !ok {
+		return Device{}, false, false
+	}
+	d = s.device(s.devices[id])
+	return d, s.clk.Now().Sub(d.LastSeenAt) >= lastSeenEvery, true
+}
+
 // Devices lists paired devices that aren't revoked, oldest first, starting
 // after the device with id after ("" for the start).
-func (s *Store) Devices(ctx context.Context, after string, limit int) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+deviceColumns+` FROM devices d WHERE revoked_at IS NULL AND id > ? ORDER BY id LIMIT ?`,
-		after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+func (s *Store) Devices(_ context.Context, after string, limit int) ([]Device, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := []Device{}
-	for rows.Next() {
-		d, err := scanDevice(rows)
-		if err != nil {
-			return nil, err
+	for _, id := range slices.Sorted(maps.Keys(s.devices)) {
+		if d := s.devices[id]; !d.revoked && id > after && len(out) < limit {
+			out = append(out, s.device(d))
 		}
-		out = append(out, d)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // HasDevices reports whether any device is paired and not revoked.
-func (s *Store) HasDevices(ctx context.Context) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM devices WHERE revoked_at IS NULL`).Scan(&n)
-	return n > 0, err
+func (s *Store) HasDevices(context.Context) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.tokens) > 0, nil
 }
 
 // Revoke signs a device out: its token stops working at once, and so do the
 // codes that could bring it back as the same person.
 func (s *Store) Revoke(ctx context.Context, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := s.w.Lock(ctx); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	var person string
-	err = tx.QueryRowContext(ctx,
-		`UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING person_id`, store.Time(s.clk.Now()), id).Scan(&person)
-	if errors.Is(err, sql.ErrNoRows) {
+	defer s.w.Unlock()
+	s.mu.RLock()
+	d := s.devices[id]
+	s.mu.RUnlock()
+	if d == nil || d.revoked {
 		return ErrNotFound
 	}
-	if err != nil {
+	if err := s.w.Write(ctx, commit(Admin, s.clk.Now(), topicDevice, id, "revoked", revoked{})); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM pairing_codes WHERE used_at IS NULL AND person_id = ?`, person); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// deviceColumns are what scanDevice reads.
-const deviceColumns = `id, name, person_id, (SELECT name FROM people WHERE id = d.person_id), created_at, last_seen_at`
-
-func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
-	var d Device
-	var created string
-	var seen sql.NullString
-	if err := row.Scan(&d.ID, &d.Name, &d.Person.ID, &d.Person.Name, &created, &seen); err != nil {
-		return Device{}, err
-	}
-	var err error
-	if d.CreatedAt, err = store.ParseTime(created); err != nil {
-		return Device{}, err
-	}
-	if seen.Valid {
-		d.LastSeenAt, err = store.ParseTime(seen.String)
-	}
-	return d, err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.codes, func(_ string, c *code) bool { return c.person == d.Person.ID })
+	return nil
 }

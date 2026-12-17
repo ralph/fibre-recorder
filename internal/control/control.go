@@ -51,6 +51,14 @@ type Handlers struct {
 	Backup func(context.Context) (string, error)
 	// Busy returns what a restart now would harm (decision 36).
 	Busy func(context.Context) ([]Busy, error)
+	// Pair makes a pairing code of the admin's, and says until when it's
+	// good (decision 47).
+	Pair func(context.Context) (string, time.Time, error)
+}
+
+type pairResponse struct {
+	Code    string    `json:"code"`
+	Expires time.Time `json:"expires"`
 }
 
 type backupResponse struct {
@@ -90,6 +98,16 @@ func Serve(ctx context.Context, ln net.Listener, h Handlers, log *slog.Logger) {
 		log.Info("backup: snapshot written", "file", filepath.Base(path))
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(backupResponse{path})
+	})
+	mux.HandleFunc("POST /pair", func(w http.ResponseWriter, r *http.Request) {
+		code, expires, err := h.Pair(r.Context())
+		if err != nil {
+			log.Error("pair: no code", "err", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(pairResponse{code, expires})
 	})
 	mux.HandleFunc("GET /busy", func(w http.ResponseWriter, r *http.Request) {
 		busy, err := h.Busy(r.Context())
@@ -146,6 +164,21 @@ func AskBusy(ctx context.Context, path string) ([]Busy, error) {
 		return nil, err
 	}
 	return b.Recordings, nil
+}
+
+// Pair asks the server on the socket at path for a pairing code. Without a
+// server it returns ErrNoServer.
+func Pair(ctx context.Context, path string) (string, time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, busyTimeout)
+	defer cancel()
+	var p pairResponse
+	if err := call(ctx, path, http.MethodPost, "/pair", &p); err != nil {
+		return "", time.Time{}, err
+	}
+	if p.Code == "" {
+		return "", time.Time{}, errors.New("the server's answer has no code")
+	}
+	return p.Code, p.Expires, nil
 }
 
 // Backup asks the server on the socket at path for a snapshot, and returns

@@ -44,8 +44,9 @@ const passRetry = 2 * time.Second
 
 // Options configures New. All are required.
 type Options struct {
-	DB      *sql.DB // the library's and the people's
-	Events  *events.Log
+	DB      *sql.DB // the library's
+	Stream  *events.Writer
+	People  People
 	Clock   clock.Clock
 	Log     *slog.Logger
 	Config  func() *config.Config
@@ -65,13 +66,7 @@ type Scheduler struct {
 	Options
 	wake chan struct{}
 
-	proj     *projection
-	follower *events.Follower
-	writing  sync.Mutex // one unit at a time
-	// unsure is set when a unit's commits may or may not be written: the
-	// next one first waits until the projection has what the stream has.
-	// writing guards it.
-	unsure bool
+	proj *projection
 	// purging is set while deleted recordings' events are being purged,
 	// which purges waits for.
 	purging atomic.Bool
@@ -88,7 +83,12 @@ type Scheduler struct {
 	// For tests.
 	capture     func(ctx context.Context, j recorder.Job) capture
 	statusEvery time.Duration // how often a capture's progress is looked at
-	append      func(ctx context.Context, last uint64, c events.Commit) (uint64, error)
+}
+
+// People are whom recordings are for: *auth.Store.
+type People interface {
+	// Name is what a person is called.
+	Name(id string) string
 }
 
 // capture is a *recorder.Capture.
@@ -106,33 +106,20 @@ type Finalizer interface {
 	Thumbnail(ctx context.Context, dir string) error
 }
 
-// New returns a Scheduler, once it has read the recordings' events. It keeps
-// up with the stream until ctx ends, which must be after Run has returned:
-// jobs write as they stop. Run does the work.
-func New(ctx context.Context, o Options) (*Scheduler, error) {
+// New returns a Scheduler. Its recordings are read when the stream starts
+// (events.Writer.Start), which has to be before Run, and must keep going
+// until Run has returned: jobs write as they stop.
+func New(o Options) *Scheduler {
 	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, statusEvery: 5 * time.Second,
-		proj: newProjection(), append: o.Events.Append}
+		proj: newProjection()}
+	o.Stream.Project(s.proj.apply)
 	s.capture = func(ctx context.Context, j recorder.Job) capture {
 		r := o.Config().Recording
 		rec := &recorder.Recorder{Runner: o.Runner, Clock: o.Clock, Log: o.Log, Free: o.Free,
 			Reserve: int64(r.DiskReserve), Tolerance: r.GapTolerance.Duration, Proxy: o.Proxy}
 		return rec.Start(ctx, j)
 	}
-	var err error
-	if s.follower, err = o.Events.Follow(ctx, s.proj.apply); err != nil {
-		return nil, fmt.Errorf("the recordings can't be read: %w", err)
-	}
-	return s, nil
-}
-
-// Sync returns once the recordings have every event that is on the stream
-// now: also what others wrote.
-func (s *Scheduler) Sync(ctx context.Context) error {
-	last, err := s.Events.Last(ctx)
-	if err != nil {
-		return err
-	}
-	return s.follower.Wait(ctx, last)
+	return s
 }
 
 // Run records until ctx ends. It returns once everything has stopped, at
@@ -237,7 +224,7 @@ func (s *Scheduler) purgeLater(ctx context.Context) {
 // purge takes what deleted recordings left off the stream.
 func (s *Scheduler) purge(ctx context.Context) {
 	for _, id := range s.proj.deleted() {
-		if err := s.Events.Forget(ctx, topic, id); err != nil {
+		if err := s.Stream.Forget(ctx, topic, id); err != nil {
 			if ctx.Err() == nil {
 				s.Log.Error("a deleted recording's events can't be purged", "recording", id, "err", err)
 			}

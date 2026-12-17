@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/source"
@@ -486,7 +487,7 @@ func (s *Scheduler) update(ctx context.Context, r *Recording, f func(u *unit, r 
 			}
 			return false
 		}
-		unsure = unsure || errors.Is(err, errUnsure)
+		unsure = unsure || errors.Is(err, events.ErrUnsure)
 		s.Log.Error("a recording can't be stored", "recording", r.ID, "err", err)
 		if errors.Is(err, ErrState) {
 			return false // trying again won't help
