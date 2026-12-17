@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -42,32 +44,49 @@ type Tools struct {
 	ffmpeg, ffprobe string
 	env             []string
 	clock           clock.Clock
-
-	picky    sync.Once
-	hasPicky bool
 }
 
-// pickyHLS reports whether ffmpeg's HLS reader checks the extensions of
-// segment addresses, and has options to say it shouldn't.
-func (t *Tools) pickyHLS() bool {
-	t.picky.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), probeTime)
-		defer cancel()
-		out, err := t.run(ctx, t.ffmpeg, "", nil, "-hide_banner", "-h", "demuxer=hls")
-		t.hasPicky = err == nil && bytes.Contains(out, []byte("extension_picky"))
-	})
-	return t.hasPicky
-}
+// MinVersion is the oldest ffmpeg that does what we need: its HLS reader
+// has -extension_picky (also 6.1.2, but not the 6.1.1 of Ubuntu 24.04).
+var MinVersion = [3]int{7, 1, 1}
 
-// Find looks for ffmpeg and ffprobe in the PATH.
+// Find looks for ffmpeg and ffprobe in the PATH, and checks ffmpeg's version.
 func Find(c clock.Clock) (*Tools, error) {
 	// They don't need to know more about us than this.
 	t := &Tools{env: []string{"PATH=" + os.Getenv("PATH")}, clock: c}
 	var err1, err2 error
 	t.ffmpeg, err1 = exec.LookPath("ffmpeg")
 	t.ffprobe, err2 = exec.LookPath("ffprobe")
-	return t, errors.Join(err1, err2)
+	if err := errors.Join(err1, err2); err != nil {
+		return t, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTime)
+	defer cancel()
+	out, err := t.run(ctx, t.ffmpeg, "", nil, "-hide_banner", "-version")
+	if err != nil {
+		return t, err
+	}
+	if v, ok := version(out); ok && slices.Compare(v[:], MinVersion[:]) < 0 {
+		return t, fmt.Errorf("ffmpeg is %d.%d.%d, but needs to be %d.%d.%d or later", v[0], v[1], v[2], MinVersion[0], MinVersion[1], MinVersion[2])
+	}
+	return t, nil
 }
+
+// version reads ffmpeg's version from the start of what -version writes,
+// e.g. "ffmpeg version 7.1.6-0+deb13u1". A build from git (e.g.
+// "N-121000-g…") has none.
+func version(out []byte) (v [3]int, ok bool) {
+	m := versionRe.FindSubmatch(out)
+	if m == nil {
+		return v, false
+	}
+	for i := range 3 {
+		v[i], _ = strconv.Atoi(string(m[i+1]))
+	}
+	return v, true
+}
+
+var versionRe = regexp.MustCompile(`^ffmpeg version n?(\d+)\.(\d+)(?:\.(\d+))?`)
 
 // Segment is a finished piece of a run.
 type Segment struct {

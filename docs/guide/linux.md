@@ -1,6 +1,6 @@
 # Linux without Docker
 
-Needs systemd and ffmpeg 6.1 or later (with `ffprobe`): Debian 13, Ubuntu 24.04 or later. On older ones, use [Docker](docker.md).
+Needs systemd and ffmpeg 7.1.1 or later (with `ffprobe`): Debian 13, Ubuntu 26.04 or later. Ubuntu 24.04's ffmpeg is too old. On older ones, use [Docker](docker.md).
 
 ```bash
 sudo apt install ffmpeg
