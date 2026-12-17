@@ -2,8 +2,10 @@
 // that runs inside the process, without a network listener, and one stream of
 // events (decision 44, spec "event sourcing" §3, §4).
 //
-// A command's events go into one message, a Commit, so they are stored all
-// together or not at all. Append writes a commit if the stream is still where
+// A command's events about one thing (a recording, a person, ...) go into one
+// message, a Commit, so they are stored all together or not at all. A commit
+// is about one thing only, so that forgetting a deleted recording takes
+// nothing of the others with it. Append writes a commit if the stream is still where
 // its writer read it; Follow hands every commit, old and new, to a projection.
 package events
 
@@ -15,6 +17,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
@@ -69,6 +72,10 @@ type Log struct {
 	nc     *nats.Conn
 	js     jetstream.JetStream
 	stream jetstream.Stream
+	fatal  chan error // what the server couldn't go on with
+
+	mu        sync.Mutex
+	followers []*Follower
 }
 
 // Event is one thing that happened to one thing: a recording, a person, a
@@ -80,14 +87,16 @@ type Event struct {
 	Data  json.RawMessage `json:"data,omitempty"`
 }
 
-// Commit is what one command made happen: one message in the stream. It is
-// named after its first event.
+// Commit is what one command made happen to one thing: one message in the
+// stream, named after its first event. All its events have the same topic and
+// id.
 type Commit struct {
 	// Seq is its place in the stream. Set when it's read, and by Append.
 	Seq uint64 `json:"-"`
-	// ID identifies the command.
+	// ID identifies the command: letters, digits, "-" and "_", like a UUID.
 	ID string `json:"-"`
-	// By is who it was: a person's id, or "recorder".
+	// By is who it was: a person's id, or "recorder" (letters, digits, "-"
+	// and "_").
 	By string `json:"-"`
 	// Version is the schema version it was written with. Set when it's read.
 	Version int       `json:"-"`
@@ -101,14 +110,16 @@ func Open(ctx context.Context, o Options) (*Log, error) {
 	if err != nil {
 		return nil, fmt.Errorf("events: %w", err)
 	}
-	if o.Log != nil {
-		srv.SetLoggerV2(logger{o.Log}, false, false, false)
+	l := &Log{srv: srv, fatal: make(chan error, 1)}
+	log := o.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
 	}
+	srv.SetLoggerV2(logger{log, l.fatal}, false, false, false)
 	go srv.Start()
-	l := &Log{srv: srv}
-	if !srv.ReadyForConnections(startTimeout) {
+	if err := l.started(ctx); err != nil {
 		l.Close()
-		return nil, errors.New("events: the server didn't start")
+		return nil, err
 	}
 	if l.nc, err = nats.Connect("", nats.InProcessServer(srv), nats.Name("fibre-recorder")); err != nil {
 		l.Close()
@@ -124,6 +135,25 @@ func Open(ctx context.Context, o Options) (*Log, error) {
 	return l, nil
 }
 
+// started waits until the server takes connections, or says why it can't: a
+// folder it can't write gives up at once, not after startTimeout.
+func (l *Log) started(ctx context.Context) error {
+	deadline := time.Now().Add(startTimeout)
+	for !l.srv.ReadyForConnections(100 * time.Millisecond) {
+		select {
+		case err := <-l.fatal:
+			return fmt.Errorf("events: %w", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if time.Now().After(deadline) {
+			return errors.New("events: the server didn't start")
+		}
+	}
+	return nil
+}
+
 func serverOptions(o Options) *server.Options {
 	return &server.Options{
 		ServerName: "fibre-recorder",
@@ -136,7 +166,6 @@ func serverOptions(o Options) *server.Options {
 		SyncInterval:       o.Sync,
 		JetStreamMaxStore:  maxStore,
 		JetStreamMaxMemory: maxMemory,
-		NoLog:              o.Log == nil,
 	}
 }
 
@@ -156,8 +185,17 @@ func streamConfig() jetstream.StreamConfig {
 	}
 }
 
-// Close stops the server. Written events are synced first.
+// Close stops the followers, waits until their projections have stopped, and
+// stops the server. With an interval for syncing, what was written since the
+// last sync is left to the system's cache.
 func (l *Log) Close() {
+	l.mu.Lock()
+	followers := l.followers
+	l.followers = nil
+	l.mu.Unlock()
+	for _, f := range followers {
+		f.stop()
+	}
 	if l.nc != nil {
 		l.nc.Close()
 	}
@@ -213,8 +251,14 @@ func (c Commit) check() error {
 		return errors.New("events: a commit needs a time")
 	case len(c.Events) == 0:
 		return errors.New("events: a commit needs events")
+	case !token(c.ID) || !token(c.By):
+		// NATS trims header values: " a" would be "a".
+		return fmt.Errorf("events: %q by %q: only letters, digits, - and _", c.ID, c.By)
 	}
 	for _, e := range c.Events {
+		if e.Topic != c.Events[0].Topic || e.ID != c.Events[0].ID {
+			return fmt.Errorf("events: a commit is about one thing, not %s %s and %s %s", c.Events[0].Topic, c.Events[0].ID, e.Topic, e.ID)
+		}
 		for _, t := range []string{e.Topic, e.ID, e.Kind} {
 			if !token(t) {
 				return fmt.Errorf("events: %q can't be part of a subject", t)
@@ -245,11 +289,24 @@ func subject(topic, id, kind string) string {
 	return strings.Join([]string{prefix, topic, id, kind}, ".")
 }
 
-// Forget purges every commit named after topic and id: what a deleted
-// recording leaves. Events about it in other commits stay.
+// Forget purges every commit about topic and id: what a deleted recording
+// leaves. Every follower has had everything first, so none misses a commit
+// that is purged before it got there.
 func (l *Log) Forget(ctx context.Context, topic, id string) error {
 	if !token(topic) || !token(id) {
 		return fmt.Errorf("events: %q %q can't be part of a subject", topic, id)
+	}
+	info, err := l.stream.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("events: %w", err)
+	}
+	l.mu.Lock()
+	followers := l.followers
+	l.mu.Unlock()
+	for _, f := range followers {
+		if err := f.Wait(ctx, info.State.LastSeq); err != nil && !errors.Is(err, ErrStopped) {
+			return err
+		}
 	}
 	return l.stream.Purge(ctx, jetstream.WithPurgeSubject(subject(topic, id, ">")))
 }
@@ -278,8 +335,12 @@ func decode(m jetstream.Msg) (c Commit, pending uint64, err error) {
 }
 
 // logger hands the server's log to the recorder's: notices are debug, so a
-// normal start says nothing.
-type logger struct{ log *slog.Logger }
+// normal start says nothing. A fatal error goes to fatal as well: the server
+// stops starting after it.
+type logger struct {
+	log   *slog.Logger
+	fatal chan<- error
+}
 
 func (g logger) Noticef(f string, v ...any) {
 	if g.log.Enabled(context.Background(), slog.LevelDebug) {
@@ -287,7 +348,14 @@ func (g logger) Noticef(f string, v ...any) {
 	}
 }
 func (g logger) Warnf(f string, v ...any)  { g.log.Warn("events: " + fmt.Sprintf(f, v...)) }
-func (g logger) Fatalf(f string, v ...any) { g.log.Error("events: " + fmt.Sprintf(f, v...)) }
+func (g logger) Fatalf(f string, v ...any) {
+	msg := fmt.Sprintf(f, v...)
+	g.log.Error("events: " + msg)
+	select {
+	case g.fatal <- errors.New(msg):
+	default:
+	}
+}
 func (g logger) Errorf(f string, v ...any) { g.log.Error("events: " + fmt.Sprintf(f, v...)) }
 func (g logger) Debugf(f string, v ...any) { g.Noticef(f, v...) }
 func (g logger) Tracef(string, ...any)     {}

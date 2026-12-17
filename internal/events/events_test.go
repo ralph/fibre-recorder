@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 )
 
 var at = time.Date(2026, 12, 17, 20, 15, 0, 0, time.UTC)
@@ -67,8 +71,8 @@ func TestAppendAndFollow(t *testing.T) {
 	if f.Position() != 0 {
 		t.Fatalf("an empty stream: position %d", f.Position())
 	}
-	// A booking that takes padding from a neighbour: two events, one commit.
-	c := commit("cmd-1", ev("recording", "r1", "booked"), ev("recording", "r2", "planned"))
+	// A booking that has to wait: two events, one commit.
+	c := commit("cmd-1", ev("recording", "r1", "booked"), ev("recording", "r1", "blocked"))
 	seq, err := l.Append(ctx, f.Position(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +84,7 @@ func TestAppendAndFollow(t *testing.T) {
 	if got.Seq != seq || got.ID != "cmd-1" || got.By != "recorder" || got.Version != Version || !got.At.Equal(at) {
 		t.Errorf("read back %+v", got)
 	}
-	if len(got.Events) != 2 || got.Events[1].ID != "r2" || got.Events[1].Kind != "planned" || string(got.Events[0].Data) != `{"title":"Programme"}` {
+	if len(got.Events) != 2 || got.Events[1].ID != "r1" || got.Events[1].Kind != "blocked" || string(got.Events[0].Data) != `{"title":"Programme"}` {
 		t.Errorf("events read back: %+v", got.Events)
 	}
 	msg, err := l.stream.GetMsg(ctx, seq)
@@ -148,6 +152,10 @@ func TestAppendRefusesWhatCantBeStored(t *testing.T) {
 		"space":       commit("a", ev("recording", "r 1", "booked")),
 		"empty topic": commit("a", ev("", "r1", "booked")),
 		"not json":    commit("a", Event{Topic: "recording", ID: "r1", Kind: "booked", Data: json.RawMessage("{")}),
+		"two things":  commit("a", ok, ev("recording", "r2", "planned")),
+		"two topics":  commit("a", ok, ev("person", "r1", "named")),
+		"spaced id":   {ID: " a", By: "x", At: at, Events: []Event{ok}},
+		"odd person":  {ID: "a", By: "Ada Lovelace", At: at, Events: []Event{ok}},
 	} {
 		if _, err := l.Append(t.Context(), 0, c); err == nil || errors.Is(err, ErrConflict) {
 			t.Errorf("%s: %v", name, err)
@@ -186,7 +194,7 @@ func TestForgetPurgesOneRecording(t *testing.T) {
 	var last uint64
 	for _, c := range []Commit{
 		commit("1", ev("recording", "r1", "booked")),
-		commit("2", ev("recording", "r2", "booked"), ev("recording", "r1", "planned")),
+		commit("2", ev("recording", "r2", "booked")),
 		commit("3", ev("recording", "r1", "cancelled")),
 	} {
 		var err error
@@ -296,16 +304,100 @@ func TestFollowingEnds(t *testing.T) {
 	}
 }
 
-func TestANewerVersionIsNotRead(t *testing.T) {
+func TestOnlyKnownVersionsAreRead(t *testing.T) {
+	for version, want := range map[string]string{"": "no version", "2": "newer version"} {
+		ctx := t.Context()
+		l := open(t, t.TempDir())
+		m := nats.NewMsg("fr.recording.r1.booked")
+		m.Data = []byte(`{"at":"2026-12-17T20:15:00Z","events":"a newer shape"}`)
+		if version != "" {
+			m.Header.Set(headerVersion, version)
+		}
+		if _, err := l.js.PublishMsg(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		var p projection
+		if _, err := l.Follow(ctx, p.apply); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("version %q: %v, want %q", version, err, want)
+		}
+		if len(p.seqs()) != 0 {
+			t.Errorf("version %q reached the projection", version)
+		}
+	}
+}
+
+func TestForgetWaitsForTheFollowers(t *testing.T) {
 	ctx := t.Context()
 	l := open(t, t.TempDir())
-	m := commit("1", ev("recording", "r1", "booked"))
-	data, _ := json.Marshal(m)
-	if _, err := l.js.Publish(ctx, "fr.recording.r1.booked", data); err != nil { // no version
+	release := make(chan struct{})
+	var p projection
+	if _, err := l.Follow(ctx, func(c Commit) error {
+		<-release
+		return p.apply(c)
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Follow(ctx, (&projection{}).apply); err == nil || !strings.Contains(err.Error(), "no version") {
-		t.Fatalf("follow: %v", err)
+	if _, err := l.Append(ctx, 0, commit("1", ev("recording", "r1", "booked"))); err != nil {
+		t.Fatal(err)
+	}
+	// The recording is deleted before the projection has seen it.
+	forgot := make(chan error, 1)
+	go func() { forgot <- l.Forget(ctx, "recording", "r1") }()
+	select {
+	case err := <-forgot:
+		t.Fatalf("Forget didn't wait for the follower: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-forgot; err != nil {
+		t.Fatal(err)
+	}
+	if got := p.seqs(); len(got) != 1 {
+		t.Fatalf("the projection has %v, want the forgotten commit too", got)
+	}
+}
+
+func TestCloseWaitsForTheProjections(t *testing.T) {
+	ctx := t.Context()
+	l := open(t, t.TempDir())
+	release, applying := make(chan struct{}), make(chan struct{})
+	if _, err := l.Follow(ctx, func(Commit) error {
+		close(applying)
+		<-release
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Append(ctx, 0, commit("1", ev("recording", "r1", "booked"))); err != nil {
+		t.Fatal(err)
+	}
+	<-applying
+	closed := make(chan struct{})
+	go func() { l.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a projection was still at work")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-closed
+}
+
+func TestAFolderItCantWriteFailsAtOnce(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := Open(t.Context(), Options{Dir: filepath.Join(dir, "events")})
+	if err == nil {
+		t.Fatal("it opened")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("it took %v to say %v", d, err)
 	}
 }
 

@@ -42,8 +42,10 @@ Checked as well, on both machines:
 2. **No atomic batches.** A batch costs a fixed 0.8 s on the NAS, whatever its size and the sync setting: for a single
    replica with file storage the server stages each batch in a file store of its own (`newBatchStore`,
    `SyncOnFlush`) and syncs it on commit. A booking that waits that long is noticeable. So the events of one command
-   go into one message (concept §3); that needs neither `AllowAtomicPublish` nor `orbit.go`.
+   about one thing go into one message (concept §3); that needs neither `AllowAtomicPublish` nor `orbit.go`.
 3. **Syncing every 2 minutes is the right default** (owner's decision, concept §9): `always` costs 52 ms per append
-   on hard disks. That is still fine for a few events a minute, so it stays an option.
+   on hard disks. That is still fine for a few events a minute, so it stays an option. (Later the same day `always`
+   became the default after all: with an interval the server syncs a file on every tick, also when nothing was
+   written, and that keeps hard disks awake; concept §9.)
 4. **Memory:** the peak after the replay comes from fetching in batches of 1,000; the projection itself is small.
    The memory limit of the server can stay low (the stream is on disk).

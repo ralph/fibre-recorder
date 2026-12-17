@@ -1,8 +1,8 @@
 # Event sourcing with NATS JetStream: concept
 
 Status: concept, 17 December 2026. The owner answered the open questions the same day (§15). The spike (§13, step 0)
-ran on a NAS the same day and says go, with one change: a command's events go into one message, not into an atomic
-batch ([`../research/2026-12-17-nats-spike.md`](../research/2026-12-17-nats-spike.md)). The owner asked, out of interest, whether
+ran on a NAS the same day and says go, with one change: a command's events about one thing go into one message, not
+into an atomic batch ([`../research/2026-12-17-nats-spike.md`](../research/2026-12-17-nats-spike.md)). The owner asked, out of interest, whether
 the recorder could keep its state as events in NATS JetStream, with the NATS server compiled into the binary. Nothing
 is released yet, so the API may change too. This document says where event sourcing fits, where it doesn't, and how
 the recorder would look with it. Versions and measurements are from 17 December 2026: nats-server 2.15.4, nats.go
@@ -94,11 +94,15 @@ booked twice (spec §6.1). So the unit of consistency is the whole schedule, not
 a few writes a minute, one writer for the whole stream is simplest: every append expects the stream's last sequence
 (`Nats-Expected-Last-Sequence`). A refused append costs one more `decide`, which takes microseconds.
 
-**One command, one message.** A command that makes several events (a booking that takes padding from a neighbour:
-`booked` for one, `planned` for the other) writes them in one message, so they are stored all together or not at
-all. JetStream's atomic batches (server 2.12, ADR-50) would do the same with one message per event, but on the NAS
-each batch took 0.8 s, also with two events, also with syncing every 2 minutes: the server stages every batch in a
-file store of its own and syncs it (spike, §13). Most commands make one event anyway.
+**One message per command and thing.** A command's events about one recording (or person, device, playlist) go
+into one message, so they are stored all together or not at all. A message is never about two things: deleting a
+recording purges its messages (§8), and a message that also held a neighbour's events would take them along (Codex's
+review of step 1). So a booking that takes padding from a neighbour writes `booked` for the one, and the reactor
+writes `planned` for the other in a message of its own right after. If the recorder stops in between, nothing is
+lost: the windows follow from the bookings and the limits, and the reactor works them out again on its next pass.
+JetStream's atomic batches (server 2.12, ADR-50) could join the two messages, but on the NAS each batch took 0.8 s,
+also with two events, also with syncing every 2 minutes: the server stages every batch in a file store of its own
+and syncs it (spike, §13).
 
 Considered: a check per recording (`Nats-Expected-Last-Subject-Sequence-Subject` with `fr.recording.<id>.>`, server
 2.11). It would let two recordings change at once, but a booking depends on all of them, so it would check too
@@ -119,15 +123,15 @@ each of them turns rollups on or allows purges by itself. Synced to disk as conf
 | `fr.device.<id>.<event>` | `fr.device.01J….revoked` |
 | `fr.playlist.<id>.<event>` | `fr.playlist.01J….added` |
 
-A message is named after its first event, the one the command was about: the subject's kind lets a reader filter
+A message is named after its first event: the subject's kind lets a reader filter
 (`fr.recording.*.finished` for "tell me when something is done"); the id lets one recording's history be read and
 purged on its own.
 
 Each message: a JSON body with `at` (the recorder's clock, not the server's timestamp, so tests with a fake clock
-work) and `events`, a list of one or more, each with its kind, the id of what it is about, and its fields; headers
-`Nats-Msg-Id` (the command's id), `Fr-Version` (the body's schema version) and `Fr-By` (the person, or `recorder`).
-A purged recording leaves, in its neighbours' messages, events that name it with times only (`planned`, `conflict`);
-the projection ignores ids it doesn't know.
+work) and `events`, a list of one or more, each with its kind, the id of what it is about (the same for all), and
+its fields; headers `Nats-Msg-Id` (the command's id), `Fr-Version` (the body's schema version) and `Fr-By` (the
+person, or `recorder`). A neighbour's events may name a purged recording (`conflict` with its id); the projection
+ignores ids it doesn't know.
 
 ## 5. Events of a recording
 

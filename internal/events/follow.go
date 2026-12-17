@@ -19,6 +19,9 @@ type Follower struct {
 	position uint64
 	err      error
 	changed  chan struct{} // closed and replaced whenever position or err changes
+
+	msgs jetstream.MessagesContext
+	done chan struct{} // closed when apply won't be called again
 }
 
 // Follow hands every commit, from the first on, to apply, and then each new
@@ -42,7 +45,7 @@ func (l *Log) Follow(ctx context.Context, apply func(Commit) error) (*Follower, 
 	if err != nil {
 		return nil, fmt.Errorf("events: %w", err)
 	}
-	f := &Follower{changed: make(chan struct{})}
+	f := &Follower{changed: make(chan struct{}), msgs: msgs, done: make(chan struct{})}
 	// A purge leaves the stream's last sequence where it was, also when the
 	// last commits are gone: then nothing after them is delivered.
 	start := info.State.LastSeq
@@ -50,6 +53,7 @@ func (l *Log) Follow(ctx context.Context, apply func(Commit) error) (*Follower, 
 		f.set(start, nil)
 	}
 	go func() {
+		defer close(f.done)
 		defer context.AfterFunc(ctx, msgs.Stop)()
 		for {
 			m, err := msgs.Next()
@@ -77,10 +81,19 @@ func (l *Log) Follow(ctx context.Context, apply func(Commit) error) (*Follower, 
 		}
 	}()
 	if err := f.Wait(ctx, start); err != nil {
-		msgs.Stop()
+		f.stop()
 		return nil, err
 	}
+	l.mu.Lock()
+	l.followers = append(l.followers, f)
+	l.mu.Unlock()
 	return f, nil
+}
+
+// stop ends the follower and returns once apply won't be called again.
+func (f *Follower) stop() {
+	f.msgs.Stop()
+	<-f.done
 }
 
 func (f *Follower) set(pos uint64, err error) {
