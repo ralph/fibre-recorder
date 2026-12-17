@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"fibre-recorder/internal/ffmpeg"
@@ -18,9 +17,14 @@ const (
 	// cutDir holds stage A's pieces, below runsDir. They only live until a
 	// run has them.
 	cutDir = "cut"
-	// probeSize is how much of a stream ffprobe looks at, at most (its
-	// -probesize): the answer won't change after that.
-	probeSize = 5_000_000
+	// maxBatch is how many pieces one tick hands on: the loop has more to
+	// do, such as seeing that a run's ffmpeg has ended.
+	maxBatch = 16
+	// drainTime is how long stage A's last pieces may take when it ends.
+	drainTime = 15 * time.Second
+	// maxPiece is the most a piece may hold. keyframeTime ends a stream
+	// without keyframes long before.
+	maxPiece = 256 << 20
 )
 
 // cutting is the first ffmpeg stage for one stream of MPEG-TS (decision
@@ -31,12 +35,20 @@ type cutting struct {
 	dir   string
 	proc  ffmpeg.Cutter // nil while the start of the stream is collected
 	held  input         // until then
-	first read          // the first chunk: the pieces' times count from it
+	first read          // the first chunk, without its media: the pieces' times count from it
 
-	// The probe of the start of the stream, and how much it looked at.
-	start  []ffmpeg.Stream
-	probed int
-	left   []ffmpeg.Skipped // what stage A leaves out
+	// The probe of the start of the stream, how much it looked at, and how
+	// much the last try had.
+	start         []ffmpeg.Stream
+	probed, tried int
+	left          []ffmpeg.Skipped // what stage A leaves out
+
+	pending []ffmpeg.Piece // finished, not handed on yet
+	last    time.Time      // when stage A started or last finished a piece
+	good    map[int]bool   // the streams that showed their format since stage A started
+	// broken means stage A cut a stream as what it no longer is: its codec
+	// changed. Nothing it cuts from then on is any use.
+	broken bool
 
 	format            map[int]string // of the current run, by stream ID
 	ready, videoReady bool           // the last piece showed every track's format, the video's
@@ -54,13 +66,23 @@ func (l *loop) cutChunk(c read) error {
 			return err
 		}
 		l.cuts++
-		l.cut, l.opened = &cutting{dir: dir, first: c}, l.Clock.Now()
+		first := c
+		first.Data, first.Init = nil, nil
+		l.cut, l.opened = &cutting{dir: dir, first: first, good: map[int]bool{}}, l.Clock.Now()
 	}
 	if l.cut.proc != nil {
 		return l.cut.proc.Write(0, c.Data)
 	}
-	if l.cut.held.size < maxSample { // more can't change what ffprobe says
-		l.cut.held.hold(c.Data)
+	l.cut.held.hold(c.Data)
+	if l.cut.held.size < maxSample {
+		return nil
+	}
+	// More can't change what ffprobe says: start with what there is.
+	if err := l.startCut(true); err != nil {
+		return err
+	}
+	if l.cut.proc == nil {
+		return fmt.Errorf("%w: nothing to record in the first %d MiB", ffmpeg.ErrNoMedia, maxSample>>20)
 	}
 	return nil
 }
@@ -74,11 +96,17 @@ func (l *loop) stageA() error {
 	if err := l.cutFailed(); err != nil {
 		return err
 	}
-	again, err := l.takePieces()
+	again, err := l.takePieces(maxBatch, time.Time{})
 	if again && err == nil {
-		l.Log.Info("a stream turned up in the programme", "dir", l.job.Dir)
+		why := "a stream turned up in the programme"
+		if l.cut.broken {
+			why = "a stream's codec changed"
+		}
+		l.Log.Info(why, "dir", l.job.Dir)
 		l.endCut() // the next chunk starts it again
 		l.endRun()
+		// What stage A still had, or had cut wrongly, is lost.
+		l.lead.unknown = true
 	}
 	return err
 }
@@ -90,23 +118,31 @@ func (l *loop) startCut(now bool) error {
 	if cut == nil || cut.proc != nil || cut.held.size == 0 {
 		return nil
 	}
-	if cut.held.size > cut.probed && cut.probed < probeSize {
-		cut.start, _ = l.Runner.Probe(ffmpeg.TS, cut.held.sample...) // until it can: the keyframe timeout ends a stream that never does
-		cut.probed = cut.held.size
+	// ffprobe looks again at twice as much while what it says isn't
+	// enough, and after it failed. keyframeTime ends a stream that never
+	// shows enough.
+	if cut.held.size >= 2*cut.tried || now && cut.held.size > cut.tried {
+		cut.tried = cut.held.size
+		if streams, err := l.Runner.Probe(ffmpeg.TS, cut.held.sample...); err == nil {
+			cut.start, cut.probed = streams, cut.held.size
+		}
 	}
-	tracks, left, ok := pickStreams(cut.start, l.Clock.Now().Sub(l.opened), now || cut.held.size >= maxSample)
+	tracks, left, ok := pickStreams(cut.start, l.Clock.Now().Sub(l.opened), now)
 	if !ok {
 		return nil
 	}
-	ids := make([]int, len(tracks))
-	for i, t := range tracks {
-		ids[i] = t.ID
+	s := ffmpeg.CutStreams{Video: tracks[0].Type == "video", Probed: cut.probed}
+	for _, t := range tracks {
+		s.IDs = append(s.IDs, t.ID)
 	}
-	proc, err := l.Runner.Cut(cut.dir, ids, tracks[0].Type == "video", min(cut.probed, probeSize))
+	for _, st := range cut.start {
+		s.Known = append(s.Known, st.ID)
+	}
+	proc, err := l.Runner.Cut(cut.dir, s)
 	if err != nil {
 		return err
 	}
-	cut.proc, cut.left = proc, left
+	cut.proc, cut.left, cut.last = proc, left, l.Clock.Now()
 	for _, b := range cut.held.take() {
 		if err := proc.Write(0, b); err != nil {
 			return err
@@ -127,9 +163,13 @@ func pickStreams(streams []ffmpeg.Stream, waited time.Duration, now bool) (track
 	if i < 0 {
 		return nil, nil, false
 	}
+	var p int // programmes may share a stream: the first of its own
+	if ps := streams[i].Programmes; len(ps) > 0 {
+		p = ps[0]
+	}
 	var programme []int
 	for _, s := range streams {
-		if s.Programme == streams[i].Programme {
+		if slices.Contains(s.Programmes, p) || p == 0 && len(s.Programmes) == 0 {
 			programme = append(programme, s.ID)
 		}
 	}
@@ -142,32 +182,63 @@ func pickStreams(streams []ffmpeg.Stream, waited time.Duration, now bool) (track
 	return tracks, left, !silent || video && waited >= silentAfter || waited >= giveUp || now
 }
 
-// takePieces hands on the pieces stage A has finished. It reports whether
-// stage A has to start again: a stream turned up that it leaves out.
-func (l *loop) takePieces() (again bool, err error) {
+// takePieces hands on stage A's finished pieces: at most limit of them, or
+// all until the deadline (zero: none). It reports whether stage A has to
+// start again: a stream turned up that it leaves out, or it cut one wrongly.
+func (l *loop) takePieces(limit int, deadline time.Time) (again bool, err error) {
 	cut := l.cut
 	if cut == nil || cut.proc == nil {
 		return false, nil
 	}
 	pieces, err := cut.proc.Pieces()
-	for _, p := range pieces {
-		if err := l.piece(p); err != nil {
+	cut.pending = append(cut.pending, pieces...)
+	if err != nil {
+		return false, err
+	}
+	for n := 0; len(cut.pending) > 0 && n != limit; n++ {
+		if !deadline.IsZero() && !l.Clock.Now().Before(deadline) {
+			l.Log.Warn("stage A's last pieces are lost: no time left", "dir", l.job.Dir, "pieces", len(cut.pending))
+			l.lead.unknown = true
+			cut.pending = nil
+			break
+		}
+		if err := l.piece(cut.pending[0]); err != nil {
 			return false, err
 		}
+		cut.pending = cut.pending[1:]
 	}
-	return cut.proc.Grew(), err
+	return cut.proc.Grew() || cut.broken, nil
 }
 
 // piece hands one piece to the run of its format, which is a new one if the
 // format has changed.
 func (l *loop) piece(p ffmpeg.Piece) error {
 	cut := l.cut
+	cut.last = l.Clock.Now()
 	path := filepath.Join(cut.dir, p.Name)
+	defer os.Remove(path)
+	if cut.broken {
+		return nil
+	}
+	if info, err := os.Stat(path); err != nil {
+		return err
+	} else if info.Size() > maxPiece {
+		return fmt.Errorf("%w: a piece of %d MiB without a keyframe", ffmpeg.ErrNoMedia, info.Size()>>20)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(path)
+	if l.cur != nil && l.cur.proc != nil {
+		select {
+		case <-l.cur.proc.Done(): // the piece starts a new run
+			l.Log.Warn("a run's ffmpeg ended", "dir", l.job.Dir, "error", l.cur.proc.Err())
+			l.note(Internal, l.cur.proc.Err())
+			l.endRun()
+			l.lead.unknown = true
+		default:
+		}
+	}
 	streams, err := l.Runner.Probe(ffmpeg.TS, data)
 	if err != nil {
 		// A piece ffprobe can't read is still media for the run it's in.
@@ -177,13 +248,25 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		}
 		return l.cur.add(source.Main, nil, data)
 	}
+	for _, s := range streams {
+		switch {
+		case s.HasFormat():
+			cut.good[s.ID] = true
+		case s.Packets > 0 && cut.good[s.ID]:
+			// Media, but not as stage A labels it: stage A keeps a stream's
+			// codec from when it started.
+			cut.broken = true
+			return nil
+		}
+	}
 	format := fingerprint(streams)
 	if l.cur != nil {
+		started := l.cur.proc != nil
 		var ignored map[int]bool
-		if l.cur.proc != nil {
+		if started {
 			ignored = l.cur.ignored()
 		}
-		if changed(cut.format, format, ignored) {
+		if changed(cut.format, format, ignored, started) {
 			l.endRun()
 		}
 	}
@@ -217,7 +300,12 @@ func (l *loop) endCut() {
 	if cut.proc != nil {
 		cut.proc.Finish()
 		<-cut.proc.Done()
-		if _, err := l.takePieces(); err != nil {
+		if err := cut.proc.Err(); err != nil {
+			l.Log.Warn("stage A failed", "dir", l.job.Dir, "error", err)
+			l.note(Internal, err)
+			l.lead.unknown = true
+		}
+		if _, err := l.takePieces(-1, l.Clock.Now().Add(drainTime)); err != nil {
 			l.note(Internal, err)
 		}
 	}
@@ -227,7 +315,8 @@ func (l *loop) endCut() {
 	}
 }
 
-// cutFailed reports why stage A ended by itself, if it did.
+// cutFailed reports why stage A ended by itself, if it did, or why it should
+// end.
 func (l *loop) cutFailed() error {
 	if l.cut == nil || l.cut.proc == nil {
 		return nil
@@ -236,8 +325,11 @@ func (l *loop) cutFailed() error {
 	case <-l.cut.proc.Done():
 		return errors.Join(errors.New("stage A ended"), l.cut.proc.Err())
 	default:
-		return nil
 	}
+	if l.Clock.Now().Sub(l.cut.last) >= keyframeTime {
+		return fmt.Errorf("%w: no keyframe for %v", ffmpeg.ErrNoMedia, keyframeTime)
+	}
+	return nil
 }
 
 // fingerprint describes each stream of a piece, by ID, for changed: "" if
@@ -249,13 +341,9 @@ func fingerprint(streams []ffmpeg.Stream) map[int]string {
 		case !s.HasFormat():
 			out[s.ID] = ""
 		case s.Type == "video":
-			f := []string{s.Codec, s.Profile, strconv.Itoa(s.Level), strconv.Itoa(s.Width), strconv.Itoa(s.Height)}
-			// H.264 PPS stay in the media, and some encoders keep changing
-			// them: its decoder configuration doesn't count. HEVC's does.
-			if s.Codec != "h264" {
-				f = append(f, s.Config)
-			}
-			out[s.ID] = strings.Join(f, " ")
+			// The decoder configuration counts whole: ffprobe doesn't tell
+			// an SPS from a PPS. A new PPS makes a needless run.
+			out[s.ID] = fmt.Sprint(s.Codec, " ", s.Profile, " ", s.Level, " ", s.Width, " ", s.Height, " ", s.Config)
 		default:
 			out[s.ID] = fmt.Sprint(s.Codec, " ", s.Profile, " ", s.SampleRate, " ", s.Channels, " ", s.Layout, " ", s.Config)
 		}
@@ -265,9 +353,10 @@ func fingerprint(streams []ffmpeg.Stream) map[int]string {
 
 // changed reports whether a piece's format needs a new run: another set of
 // streams, or another format of a stream. One that doesn't show its format
-// in the piece, or didn't before, tells nothing; nor does one the run
-// ignores (spec §6.3).
-func changed(old, now map[int]string, ignored map[int]bool) bool {
+// in the piece tells nothing; nor does one the run ignores (spec §6.3). One
+// that shows it for the first time does once the run has started: it went
+// without it.
+func changed(old, now map[int]string, ignored map[int]bool, started bool) bool {
 	if len(old) != len(now) {
 		return true
 	}
@@ -276,7 +365,11 @@ func changed(old, now map[int]string, ignored map[int]bool) bool {
 		switch {
 		case !ok:
 			return true
-		case f == "" || o == "" || ignored[id]:
+		case f == "" || ignored[id]:
+		case o == "":
+			if started {
+				return true
+			}
 		case f != o:
 			return true
 		}

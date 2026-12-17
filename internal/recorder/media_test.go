@@ -196,19 +196,25 @@ func decodeErrors(t *testing.T, r Run) int {
 // its sound decodes.
 func TestLiveFormatChanges(t *testing.T) {
 	t.Parallel()
-	a := streams.Media{Length: 10 * time.Second}
+	ten := streams.Media{Length: 10 * time.Second}
 	for name, c := range map[string]struct {
-		b    streams.Media
+		a, b streams.Media
 		want []string
+		// Stage A starting again loses what came in a tick: at ten times
+		// live speed, seconds.
+		restarts bool
 	}{
-		"5.1 sound":   {streams.Media{Length: 10 * time.Second, Channels: 6}, []string{"h264 320 aac 2", "h264 320 aac 6"}},
-		"Dolby added": {streams.Media{Length: 10 * time.Second, Dolby: true}, []string{"h264 320 aac 2", "h264 320 aac 2 ac3 2"}},
-		"bigger":      {streams.Media{Length: 10 * time.Second, Size: "640x360"}, []string{"h264 320 aac 2", "h264 640 aac 2"}},
+		"5.1 sound":   {ten, streams.Media{Length: 10 * time.Second, Channels: 6}, []string{"h264 320 aac 2", "h264 320 aac 6"}, false},
+		"Dolby added": {ten, streams.Media{Length: 10 * time.Second, Dolby: true}, []string{"h264 320 aac 2", "h264 320 aac 2 ac3 2"}, false},
+		"bigger":      {ten, streams.Media{Length: 10 * time.Second, Size: "640x360"}, []string{"h264 320 aac 2", "h264 640 aac 2"}, false},
+		// The codec changes on the same PID, after stage A has started.
+		"MP2 to AAC":    {streams.Media{Length: 10 * time.Second, Audio: "mp2"}, ten, []string{"h264 320 aac 2", "h264 320 aac 2"}, true},
+		"H.264 to HEVC": {ten, streams.Media{Length: 10 * time.Second, Video: "libx265"}, []string{"h264 320 aac 2", "hevc 320 aac 2"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := streams.NewServer(t)
-			data := slices.Concat(a.TS(t), c.b.TS(t))
+			data := slices.Concat(c.a.TS(t), c.b.TS(t))
 			// Ten times as fast as live.
 			s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 100, Interval: 20 * time.Millisecond})
 			dir, res, events := captureLive(t, s, "/ch1", 4*time.Second)
@@ -233,16 +239,48 @@ func TestLiveFormatChanges(t *testing.T) {
 				if n := decodeErrors(t, r); n > 60 {
 					t.Errorf("run %d: %d decoding errors", r.Number, n)
 				}
+				media := runMedia(t, r)
+				if v, a := streams.Last(t, media, "v"), streams.Last(t, media, "a"); (v - a).Abs() > 300*time.Millisecond {
+					t.Errorf("run %d: the pictures end at %v, the sound at %v", r.Number, v, a)
+				}
 			}
 			if !slices.Equal(got, c.want) {
 				t.Errorf("runs %q, want %q", got, c.want)
 			}
 			// What comes before the first keyframe, and a picture group
 			// where stage A starts again.
-			if total < 440 || total > 500 {
+			least := 440
+			if c.restarts {
+				least = 300
+			}
+			if total < least || total > 500 {
 				t.Errorf("%d frames", total)
 			}
 		})
+	}
+}
+
+// A hole in the sound stays a hole: the sound after it stays with its
+// pictures.
+func TestLiveSoundHole(t *testing.T) {
+	t.Parallel()
+	s := streams.NewServer(t)
+	data := streams.Media{Length: 16 * time.Second, Hole: [2]time.Duration{5 * time.Second, 8 * time.Second}}.TS(t)
+	s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 80, Interval: 20 * time.Millisecond})
+	dir, res, _ := captureLive(t, s, "/ch1", 3*time.Second)
+	if res.Outcome == Failed {
+		t.Fatalf("result %+v", res)
+	}
+	runs, err := LoadRuns(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("%d runs", len(runs))
+	}
+	media := runMedia(t, runs[0])
+	if v, a := streams.Last(t, media, "v"), streams.Last(t, media, "a"); (v - a).Abs() > 300*time.Millisecond {
+		t.Errorf("the pictures end at %v, the sound at %v", v, a)
 	}
 }
 

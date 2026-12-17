@@ -18,7 +18,7 @@ import (
 type Runner interface {
 	Probe(format ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error)
 	Start(dir string, inputs []ffmpeg.Format, tracks []ffmpeg.Track) (ffmpeg.Process, error)
-	Cut(dir string, ids []int, video bool, probed int) (ffmpeg.Cutter, error)
+	Cut(dir string, s ffmpeg.CutStreams) (ffmpeg.Cutter, error)
 }
 
 // Recorder captures recordings. All fields are required.

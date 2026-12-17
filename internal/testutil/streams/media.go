@@ -30,6 +30,9 @@ type Media struct {
 	// keyframe every second.
 	Segment time.Duration
 	Lead    time.Duration // how much earlier the sound starts
+	// Hole leaves the sound out from Hole[0] to Hole[1], keeping its
+	// timestamps: the pictures go on.
+	Hole [2]time.Duration
 	FMP4    bool          // HLS segments are fMP4 instead of MPEG-TS
 	// Packed makes HLS segments packed audio (bare AAC with ID3 tags), for
 	// programmes without video.
@@ -100,6 +103,9 @@ func (m Media) args() []string {
 	if audio != "none" {
 		in = append(in, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
 		out = append(out, "-c:a", audio, "-ac", strconv.Itoa(cmp.Or(m.Channels, 2)), "-b:a", "128k", "-metadata:s:a:0", "language=deu")
+		if m.Hole[1] > 0 {
+			out = append(out, "-af", fmt.Sprintf("aselect=not(between(t\\,%s\\,%s))", seconds(m.Hole[0]), seconds(m.Hole[1])))
+		}
 	}
 	if m.Dolby {
 		in = append(in, "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000")
@@ -122,6 +128,18 @@ func seconds(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), '
 func ffmpeg(t testing.TB, args ...string) []byte {
 	t.Helper()
 	return run(t, "ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, args...)...)
+}
+
+// Last is the time of the last packet of the streams sel picks ("v", "a").
+func Last(t testing.TB, media []byte, sel string) time.Duration {
+	t.Helper()
+	var last float64
+	for _, f := range strings.Fields(FFprobe(t, media, "-select_streams", sel, "-show_entries", "packet=pts_time", "-of", "csv=p=0")) {
+		if v, err := strconv.ParseFloat(strings.Trim(f, ","), 64); err == nil {
+			last = max(last, v)
+		}
+	}
+	return time.Duration(last * float64(time.Second))
 }
 
 // Frames decodes media and returns how many pictures its first video has.

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -44,38 +45,59 @@ type cutter struct {
 	read int64 // of the list
 }
 
-// Cut starts cutting the streams with these IDs (PIDs) into pieces in dir,
-// which must exist. ffmpeg needs to know the format of each: others are
-// left out. probed is how many bytes from the start of the stream ffprobe
-// found those formats in (0: unknown). ffmpeg looks at no more before it
-// starts: further on, the stream may already have changed. The pieces'
-// timestamps start at zero and run on across a jump in the stream's (ffmpeg closes any of more than a second); their streams
-// get PIDs of ffmpeg's. Without video, every audio frame would be a
-// keyframe: then a piece is about a second.
-func (t *Tools) Cut(dir string, ids []int, video bool, probed int) (Cutter, error) {
+// CutStreams says what Cut cuts.
+type CutStreams struct {
+	// IDs are the PIDs of the streams to cut. ffmpeg needs to know the
+	// format of each.
+	IDs []int
+	// Known are the PIDs of every stream ffprobe found, cut or not: any
+	// other audio or video that ffmpeg finds is a stream that turned up.
+	Known []int
+	// Video means the first stream is video.
+	Video bool
+	// Probed is how many bytes from the start of the stream ffprobe found
+	// those formats in (0: unknown). ffmpeg looks at no more before it
+	// starts, where it can: further on, the stream may already have
+	// changed.
+	Probed int
+}
+
+// Cut starts cutting streams into pieces in dir, which must exist. The
+// pieces' timestamps start at zero; ffmpeg closes a jump in the stream's of
+// more than ten seconds (its default), and keeps a shorter one, such as one
+// track's gap, as it is. Their streams get PIDs of ffmpeg's. Without video,
+// every audio frame would be a keyframe: then a piece is about a second.
+func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 	every := "0.01" // every keyframe
-	if !video {
+	if !s.Video {
 		every = "1"
 	}
 	var maps []string
-	for _, id := range ids {
+	for _, id := range s.IDs {
 		maps = append(maps, "-map", "0:i:"+strconv.Itoa(id))
 	}
 	args := []string{
-		// A new stream is a warning.
-		"-hide_banner", "-loglevel", "warning", "-nostdin", "-nostats", "-y",
-		"-dts_delta_threshold", "1", "-protocol_whitelist", "pipe,file",
+		// The streams ffmpeg found are information, a new one later a
+		// warning.
+		"-hide_banner", "-loglevel", "info", "-nostdin", "-nostats", "-y",
+		"-protocol_whitelist", "pipe,file",
 	}
-	if probed > 0 {
-		args = append(args, "-probesize", strconv.Itoa(max(probed, 32)))
+	if s.Probed > 0 {
+		args = append(args, "-probesize", strconv.Itoa(max(s.Probed, 32)))
 	}
 	args = append(args, "-f", string(TS), "-i", "pipe:0")
 	args = append(append(args, maps...), "-c", "copy",
 		"-f", "segment", "-segment_format", string(TS), "-segment_time", every,
 		"-segment_list", pieceList, "-segment_list_type", "csv",
 		"piece-%06d.ts")
-	c := &cutter{}
-	p, err := t.start(dir, 1, args, &c.grew)
+	c := &cutter{grew: newStreams{known: map[int]bool{}}}
+	for _, id := range s.Known {
+		c.grew.known[id] = true
+	}
+	p, err := t.start(dir, 1, args, func(keep io.Writer) io.Writer {
+		c.grew.keep = keep
+		return &c.grew
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -85,12 +107,20 @@ func (t *Tools) Cut(dir string, ids []int, video bool, probed int) (Cutter, erro
 
 func (c *cutter) Grew() bool { return c.grew.seen.Load() }
 
-// newStreams watches ffmpeg's log for "New audio stream with index 2 at
-// pos:609872 and DTS:13.39s" (or video). Subtitles and data don't count.
+// newStreams watches ffmpeg's log for audio or video it didn't know of: in
+// the streams it found at the start ("Stream #0:2[0x102]: Audio: ac3 …"),
+// or one that turns up later ("New audio stream with index 2 at pos:609872
+// and DTS:13.39s"). It keeps the rest, but for a line per piece.
 type newStreams struct {
-	line []byte
-	seen atomic.Bool
+	known map[int]bool
+	keep  io.Writer
+	line  []byte
+	seen  atomic.Bool
 }
+
+// found matches a stream in ffmpeg's description of its input. Its
+// description of the output has no PIDs.
+var found = regexp.MustCompile(`Stream #0:\d+\[0x([0-9a-f]+)\](\([^)]*\))?: (Audio|Video):`)
 
 func (n *newStreams) Write(b []byte) (int, error) {
 	for _, c := range b {
@@ -100,10 +130,19 @@ func (n *newStreams) Write(b []byte) (int, error) {
 			}
 			continue
 		}
-		if l := string(n.line); strings.Contains(l, "New audio stream") || strings.Contains(l, "New video stream") {
+		l := string(n.line)
+		n.line = n.line[:0]
+		if strings.Contains(l, "New audio stream") || strings.Contains(l, "New video stream") {
 			n.seen.Store(true)
 		}
-		n.line = n.line[:0]
+		if m := found.FindStringSubmatch(l); m != nil {
+			if id, err := strconv.ParseInt(m[1], 16, 32); err == nil && !n.known[int(id)] {
+				n.seen.Store(true)
+			}
+		}
+		if !strings.Contains(l, "Opening '") {
+			n.keep.Write([]byte(l + "\n"))
+		}
 	}
 	return len(b), nil
 }

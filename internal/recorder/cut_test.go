@@ -10,12 +10,13 @@ import (
 )
 
 func TestPickStreams(t *testing.T) {
-	video := ffmpeg.Stream{Type: "video", ID: 256, Codec: "h264", Width: 320, Height: 180, Programme: 1}
-	aac := ffmpeg.Stream{Index: 1, Type: "audio", ID: 257, Codec: "aac", SampleRate: 48000, Channels: 2, Programme: 1}
-	silent := ffmpeg.Stream{Index: 2, Type: "audio", ID: 258, Codec: "ac3", Programme: 1}
-	other := ffmpeg.Stream{Index: 3, Type: "video", ID: 300, Codec: "h264", Width: 320, Height: 180, Programme: 2}
-	blind := ffmpeg.Stream{Type: "video", ID: 256, Codec: "h264", Programme: 1}
-	text := ffmpeg.Stream{Index: 4, Type: "subtitle", ID: 259, Codec: "dvb_teletext", Programme: 1}
+	video := ffmpeg.Stream{Type: "video", ID: 256, Codec: "h264", Width: 320, Height: 180, Programmes: []int{1}}
+	aac := ffmpeg.Stream{Index: 1, Type: "audio", ID: 257, Codec: "aac", SampleRate: 48000, Channels: 2, Programmes: []int{1}}
+	silent := ffmpeg.Stream{Index: 2, Type: "audio", ID: 258, Codec: "ac3", Programmes: []int{1}}
+	other := ffmpeg.Stream{Index: 3, Type: "video", ID: 300, Codec: "h264", Width: 320, Height: 180, Programmes: []int{2}}
+	blind := ffmpeg.Stream{Type: "video", ID: 256, Codec: "h264", Programmes: []int{1}}
+	text := ffmpeg.Stream{Index: 4, Type: "subtitle", ID: 259, Codec: "dvb_teletext", Programmes: []int{1}}
+	shared := ffmpeg.Stream{Index: 5, Type: "audio", ID: 260, Codec: "aac", SampleRate: 48000, Channels: 2, Programmes: []int{1, 2}}
 	for _, c := range []struct {
 		name    string
 		streams []ffmpeg.Stream
@@ -32,6 +33,7 @@ func TestPickStreams(t *testing.T) {
 		{"radio", []ffmpeg.Stream{aac, silent}, giveUp, false, []int{257}, true},
 		{"radio now", []ffmpeg.Stream{aac, silent}, 0, true, []int{257}, true},
 		{"nothing", []ffmpeg.Stream{text}, giveUp, true, nil, false},
+		{"shared sound", []ffmpeg.Stream{video, shared, other}, 0, false, []int{256, 260}, true},
 	} {
 		tracks, _, ok := pickStreams(c.streams, c.waited, c.now)
 		var ids []int
@@ -53,18 +55,20 @@ func TestChanged(t *testing.T) {
 	for _, c := range []struct {
 		old, now f
 		ignored  map[int]bool
+		started  bool
 		want     bool
 	}{
-		{f{1: "v", 2: "a"}, f{1: "v", 2: "a"}, nil, false},
-		{f{1: "v", 2: "a"}, f{1: "v", 2: "a6"}, nil, true},
-		{f{1: "v", 2: "a"}, f{1: "v", 2: ""}, nil, false}, // not in this piece
-		{f{1: "v", 2: ""}, f{1: "v", 2: "a"}, nil, false}, // nor before
-		{f{1: "v", 2: "a"}, f{1: "v", 2: "m"}, map[int]bool{2: true}, false},
-		{f{1: "v", 2: "a"}, f{1: "v", 2: "a", 3: "d"}, nil, true},
-		{f{1: "v", 2: "a"}, f{1: "v", 3: "a"}, nil, true},
+		{f{1: "v", 2: "a"}, f{1: "v", 2: "a"}, nil, true, false},
+		{f{1: "v", 2: "a"}, f{1: "v", 2: "a6"}, nil, true, true},
+		{f{1: "v", 2: "a"}, f{1: "v", 2: ""}, nil, true, false},  // not in this piece
+		{f{1: "v", 2: ""}, f{1: "v", 2: "a"}, nil, false, false}, // the run waits for it
+		{f{1: "v", 2: ""}, f{1: "v", 2: "a"}, nil, true, true},   // the run went without it
+		{f{1: "v", 2: "a"}, f{1: "v", 2: "m"}, map[int]bool{2: true}, true, false},
+		{f{1: "v", 2: "a"}, f{1: "v", 2: "a", 3: "d"}, nil, true, true},
+		{f{1: "v", 2: "a"}, f{1: "v", 3: "a"}, nil, true, true},
 	} {
-		if got := changed(c.old, c.now, c.ignored); got != c.want {
-			t.Errorf("changed(%v, %v, %v) = %v", c.old, c.now, c.ignored, got)
+		if got := changed(c.old, c.now, c.ignored, c.started); got != c.want {
+			t.Errorf("changed(%v, %v, %v, %v) = %v", c.old, c.now, c.ignored, c.started, got)
 		}
 	}
 }
@@ -73,10 +77,11 @@ func TestFingerprint(t *testing.T) {
 	h264 := ffmpeg.Stream{Type: "video", ID: 256, Codec: "h264", Width: 320, Height: 180, Config: "sps 1"}
 	mp2 := ffmpeg.Stream{Type: "audio", ID: 257, Codec: "mp2", SampleRate: 48000, Channels: 2}
 	a := fingerprint([]ffmpeg.Stream{h264, mp2})
-	h264.Config = "sps 2" // H.264's PPS go along in the media
-	if b := fingerprint([]ffmpeg.Stream{h264, mp2}); !maps.Equal(a, b) {
-		t.Errorf("%v, then %v", a, b)
+	h264.Config = "sps 2" // another aspect ratio, say
+	if b := fingerprint([]ffmpeg.Stream{h264, mp2}); maps.Equal(a, b) {
+		t.Error("another SPS, same fingerprint")
 	}
+	h264.Config = "sps 1"
 	mp2.Channels = 1
 	if b := fingerprint([]ffmpeg.Stream{h264, mp2}); maps.Equal(a, b) {
 		t.Error("other channels, same fingerprint")

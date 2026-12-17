@@ -114,16 +114,26 @@ one.
    **As built** (PR 32). What changed against the design above:
    - Go probes the start of each connection first and gives stage A the PIDs to keep (`-map 0:i:PID`): the
      audio and video of the programme with the first video, or else the first audio, that have shown their format.
-     It waits for them as a run did (all of them, or the video and 3 s, or 10 s). ffmpeg can't write a track whose
-     format it doesn't know ("sample rate not set"), so a track that stays silent is left out, and one that becomes
-     audible later is only recorded from the next connection on. The splitter started a new run for it.
+     It waits for them as a run did (all of them, or the video and 3 s, or 10 s), and probes again at twice the
+     size while a format is missing. ffmpeg can't write a track whose format it doesn't know ("sample rate not set"),
+     so a track that is silent then is left out. If it becomes audible after the run's ffmpeg has started, that
+     ends the run, and stage A starts again to have it.
    - Stage A looks at no more of the stream than that probe did (`-probesize`): with ffmpeg's 5 s, a codec
      change on the same PID soon after the start (AAC to MP2) labelled the whole start with the new codec, and the
      sound before it couldn't be decoded. It still can within the probed part, about a second at live speed.
-   - A PID that turns up later (an added Dolby track) shows in stage A's log ("New audio stream"): Go then lets
-     stage A finish and starts it again with the next chunk. Up to a picture group is lost there.
-   - Pieces' times start at zero (no `-copyts`; `-dts_delta_threshold 1` closes jumps), so a run's start is the
-     connection's start plus the piece's.
+   - Stage A keeps each stream's codec from when it started. After a codec change on the same PID (MP2 to AAC,
+     H.264 to HEVC) its pieces hold the new media labelled with the old codec: ffprobe finds packets but no format.
+     Go then starts stage A again; what it still had is lost, and the gap before the next run is unknown.
+   - A stream Go's probe didn't have shows in stage A's log: in its list of the input's streams (ffmpeg's own probe
+     may reach further), or later as "New audio stream". Go then lets stage A finish and starts it again with the
+     next chunk; the gap is unknown.
+   - Pieces' times start at zero (no `-copyts`), so a run's start is the connection's start plus the piece's.
+     ffmpeg's default closes timestamp jumps of more than 10 s. A smaller threshold also closed a gap in one track
+     and moved the sound after it ahead of the pictures for good.
+   - H.264's decoder configuration counts whole: ffprobe hashes SPS and PPS together, and a new SPS (another
+     aspect ratio) needs a new init segment. A PPS-only change makes a needless run.
+   - Stage A has to finish a piece every 30 s (`keyframeTime`), or the connection ends. Go hands on 16 pieces per
+     tick at most, and at most 15 s of them when stage A ends.
    - With separate HLS audio, the splitter stays until step 4: the audio has the source's timestamps, which pieces
      starting at zero don't match. So the splitter and `mediatime` go in step 4, not here.
    - A run's media is pieces: it is ready once a piece shows every track's format, or the video's and 3 s.

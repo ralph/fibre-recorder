@@ -1,9 +1,11 @@
 package ffmpeg
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +20,7 @@ var av = []int{256, 257}
 func cut(t *testing.T, tools *Tools, ids []int, video bool, data []byte) (string, []Piece) {
 	t.Helper()
 	dir := t.TempDir()
-	c, err := tools.Cut(dir, ids, video, 0)
+	c, err := tools.Cut(dir, CutStreams{IDs: ids, Known: av, Video: video})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +97,7 @@ func TestCutRadio(t *testing.T) {
 func TestPiecesAsTheyCome(t *testing.T) {
 	tools := tools(t)
 	dir := t.TempDir()
-	c, err := tools.Cut(dir, av, true, 0)
+	c, err := tools.Cut(dir, CutStreams{IDs: av, Known: av, Video: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,14 +124,29 @@ func TestPiecesAsTheyCome(t *testing.T) {
 }
 
 func TestNewStreams(t *testing.T) {
-	var n newStreams
-	n.Write([]byte("[in#0/mpegts @ 0x1] New subtitle stream with index 3 at pos:1 and DTS:1s\n[in#0/mpegts @ 0x1] New audio str"))
+	var kept strings.Builder
+	n := newStreams{known: map[int]bool{256: true, 257: true}, keep: &kept}
+	n.Write([]byte("[in#0/mpegts @ 0x1] New subtitle stream with index 3 at pos:1 and DTS:1s\n" +
+		"  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 320x180\n" +
+		"  Stream #0:1[0x101]: Audio: aac (LC), 48000 Hz, stereo\n" +
+		"  Stream #0:2[0x102]: Subtitle: dvb_teletext\n" +
+		"  Stream #0:0: Video: h264 (High), yuv420p, 320x180\n" +
+		"[segment @ 0x2] Opening 'piece-000001.ts' for writing\n" +
+		"[in#0/mpegts @ 0x1] New audio str"))
 	if n.seen.Load() {
-		t.Fatal("a subtitle counted, or half a line")
+		t.Fatal("a known stream, a subtitle or half a line counted")
+	}
+	if strings.Contains(kept.String(), "Opening") || !strings.Contains(kept.String(), "Subtitle") {
+		t.Errorf("kept %q", kept.String())
 	}
 	n.Write([]byte("eam with index 2 at pos:609872 and DTS:13.394667s\n"))
 	if !n.seen.Load() {
 		t.Error("the new audio stream wasn't seen")
+	}
+	n = newStreams{known: map[int]bool{256: true}, keep: io.Discard}
+	n.Write([]byte("  Stream #0:2[0x102](eng): Audio: ac3, 48000 Hz, stereo\n"))
+	if !n.seen.Load() {
+		t.Error("an unknown stream at the start wasn't seen")
 	}
 }
 
@@ -160,7 +177,7 @@ func TestCutSomeStreams(t *testing.T) {
 		t.Errorf("pieces with %q", got)
 	}
 	dir = t.TempDir()
-	c, err := tools.Cut(dir, []int{999}, true, 0)
+	c, err := tools.Cut(dir, CutStreams{IDs: []int{999}, Known: av, Video: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,12 +189,46 @@ func TestCutSomeStreams(t *testing.T) {
 	}
 }
 
+func TestCutNoticesAStreamAtTheStart(t *testing.T) {
+	tools := tools(t)
+	// ffmpeg finds the Dolby track while it looks at the start.
+	ts := slices.Concat(streams.Media{Length: 2 * time.Second}.TS(t), streams.Media{Length: 3 * time.Second, Dolby: true}.TS(t))
+	c, err := tools.Cut(t.TempDir(), CutStreams{IDs: av, Known: av, Video: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Write(0, ts)
+	c.Finish()
+	<-c.Done()
+	if !c.Grew() {
+		t.Error("the new stream wasn't noticed")
+	}
+}
+
+func TestCutKeepsAHoleInTheSound(t *testing.T) {
+	tools := tools(t)
+	ts := streams.Media{Length: 12 * time.Second, Hole: [2]time.Duration{4 * time.Second, 7 * time.Second}}.TS(t)
+	dir, pieces := cut(t, tools, av, true, ts)
+	var all []byte
+	for _, p := range pieces {
+		b, err := os.ReadFile(filepath.Join(dir, p.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, b...)
+	}
+	video, audio := streams.Last(t, all, "v"), streams.Last(t, all, "a")
+	if d := (video - audio).Abs(); d > 200*time.Millisecond {
+		t.Errorf("after the hole, the sound is %v off the pictures (pictures end at %v, sound at %v)", d, video, audio)
+	}
+}
+
 func TestCutNoticesANewStream(t *testing.T) {
 	tools := tools(t)
 	// The Dolby track comes after the 5 s ffmpeg looks at when it starts.
 	ts := slices.Concat(streams.Media{Length: 8 * time.Second}.TS(t), streams.Media{Length: 3 * time.Second, Dolby: true}.TS(t))
 	dir := t.TempDir()
-	c, err := tools.Cut(dir, av, true, 0)
+	c, err := tools.Cut(dir, CutStreams{IDs: av, Known: av, Video: true})
 	if err != nil {
 		t.Fatal(err)
 	}
