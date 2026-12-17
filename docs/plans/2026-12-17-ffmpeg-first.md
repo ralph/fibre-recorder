@@ -157,6 +157,35 @@ one.
      `source/packed.go`, `mpegts/writer.go`, with the format changes of step 2 `internal/mpegts`'s splitter and
      `mediatime` go.
 
+   **As built** (PR 33). What changed against the design above:
+   - Go doesn't hand ffmpeg the provider's master with `-map 0:p:N:u`. It loads the master and the chosen media
+     playlists once (to know it's HLS, to pick, and to refuse encrypted ones), then hands ffmpeg a master of its own
+     with only the chosen variant and its audio rendition, at the addresses they answered at. So ffmpeg loads no
+     probe segments of the other variants, and a pinned variant (the one recorded before a reconnect) stays pinned.
+   - That master can't be a local file: ffmpeg's HLS demuxer then refuses `-user_agent` for its HTTP requests
+     ("option not found"). The egress proxy serves it, only to the process it was granted to, at
+     `http://playlist.fibre-recorder.invalid/master.m3u8` (an addition to decision 1). ffmpeg asks for it with
+     `:80` in the address. ffmpeg 9.1 has no `-max_redirects` for HTTP inside HLS either; its own limit applies,
+     and the proxy checks every hop.
+   - Stage A reads the URL with `-protocol_whitelist http,tcp` (plus `https,tls,httpproxy` only when the playlists
+     or their segments use HTTPS), `-rw_timeout 15 s`, `-allowed_segment_extensions ALL -extension_picky 0`
+     (providers name segments `.seg` or not at all), `-map 0:u`, and the source's User-Agent and Referer. Pieces
+     every 0.5 s: every HLS segment starts with a keyframe anyway.
+   - ffmpeg starts three segments from the live edge. The source adds up their durations, and a run starts that
+     long before the playlist came. Runs are undated: the window ends by our clock.
+   - Gaps: a segment that can't be loaded is "skipping" in ffmpeg's log, and the hole stays in the piece times when
+     it's under 10 s (ffmpeg closes longer jumps). Go counts a jump of more than 0.5 s between pieces as a known gap
+     and starts a new run there. A longer hole isn't seen as a gap: the media after it is placed early, and what's
+     missing shows at the end of the window. The "skipping" lines aren't counted.
+   - When stage A ends by itself (the playlist ended, or ffmpeg gave up), that's the source's fault: Go reconnects
+     with backoff, and the next connection reloads the channel list first. A restart of stage A for a new stream
+     or a codec change reconnects too, since the source has handed the stream over.
+   - Separate audio: ffmpeg starts each rendition three segments back on its own and keeps the source's
+     timestamps, so a run may begin with a few seconds of sound before the first picture (4 s in the test). Sound
+     and picture stay together.
+   - Stage B has one input, MPEG-TS from stage A. `internal/mpegts`, `internal/mediatime`, the HLS client,
+     `source/track.go` and `source/packed.go` are gone; `internal/hls` keeps reading playlists (for the source's
+     choice, and ffmpeg's own segment lists) without dates, sequence numbers or gaps. About 2,900 lines fewer.
 5. **Finalize without our MP4 reader, part 1:** validation (tracks, counts, durations) with ffprobe, counts taken
    at capture time where ffmpeg reports them.
 6. **Finalize without our MP4 reader, part 2:** the byte-range index from a tool (decision 6), checked on AVPlayer and
@@ -166,8 +195,8 @@ one.
 
 - RTP and UDP multicast sources aren't supported today. When they come, they are ffmpeg inputs too (`udp://`,
   `rtp://`), with a source policy of their own that's off by default.
-- The HLS client's exact guarantees (resume at the next sequence number across a restart, gaps counted to the second,
-  variant pinned when URLs change) may get looser with ffmpeg's demuxer. Step 4 says what changes, and the spec
-  follows.
+- Step 4 made HLS looser than the old client: a restart starts three segments back instead of at the next sequence
+  number (what was recorded before may come twice, in another run), and holes over 10 s aren't counted as gaps.
+  Counting ffmpeg's "skipping" lines, or `-live_start_index` from what was recorded, could win some of that back.
 - Smaller things Codex saw outside the media code (scheduler persistence, mDNS, config reflection) aren't part of
   this plan.

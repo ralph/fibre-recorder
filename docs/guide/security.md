@@ -35,7 +35,7 @@ With `exposure = "internet"` the recorder doesn't start without https or a trust
 
 - Only `http` and `https`. Never from the computer it runs on, never from addresses that cloud servers use for their secrets. That's checked for every connection, also after a redirect.
 - Your own network is allowed, because many sources are there. So a malicious playlist could make the recorder send requests to devices at home. It doesn't get to see the answers, but if you have no sources at home, turn it off with `sources.allow_private = false`.
-- ffmpeg reads what comes from a stream. It gets no network access by the recorder, no shell, and no secrets.
+- ffmpeg reads what comes from a stream. For HLS streams it loads the pieces itself, but only through the recorder, which checks every connection as above. It gets no shell, and no secrets but its own password for the recorder, which works only while it records.
 
 ## The container
 
@@ -46,6 +46,7 @@ It runs as an ordinary user, without any privileges, and can write only to its t
 - **Somebody with access to the data folder** has everything: the tokens, the playlists, the list of recordings. The same goes for your backups.
 - **Somebody with the admin token or a paired app** can delete recordings: all of them, or with `recording.separate = true` and a paired app only their own.
 - **`recording.separate`** keeps recordings apart in the app. In the recordings folder everybody who has access to it sees all files. And it can't hide that the recorder is busy: if there's no room for a recording, the app says that others are in the way, but not what.
+- **An HLS stream over https** could name a piece in a way that makes ffmpeg connect to that address itself, without the recorder's check. Only a web proxy at that address would answer it. Streams over http don't have this gap.
 - **Updates** don't come by themselves, unless you let [`update.sh`](docker.md#updates) install them. ffmpeg is part of the image, so update it now and then even if you don't miss anything.
 
 Found a hole? Please don't open an issue. Use *Report a vulnerability* on the repository's *Security* page.
