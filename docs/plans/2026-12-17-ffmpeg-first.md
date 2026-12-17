@@ -142,6 +142,12 @@ one.
    again. It pipes the bytes into stage A as in step 2; what it does with them is transport only. This step is left
    with dropping Go's packet sync (ffmpeg resyncs by itself) once step 4 no longer needs `internal/mpegts`, and
    ffmpeg's options of decision 24 for stage A's input, if any apply to a pipe.
+
+   **Kept** (17 December 2026, after step 6; Codex's review of PR 33 had it as open): Go's packet sync in
+   `source/ts.go` (about 60 lines) stays. It's transport, not media: Go has to find packets anyway to tell
+   MPEG-TS from HLS at the start, and the same code notices when a relay goes over to an error page in the middle
+   of a stream (`not_media` after 1 MB without packets). Stage A would only stall, and the recording would end
+   30 s later as `source_unavailable`, with the wrong reason. Nothing in it reads what the packets carry.
 4. **HLS with ffmpeg reading it**, muxed and with separate audio (TS, fMP4, packed AAC). Stage A gets the master
    URL through the egress proxy and `-map 0:p:N:u`: ffmpeg makes a programme of each variant, with its audio
    renditions, and fetches only the chosen one's segments (after one probe segment of each). Go picks N by
