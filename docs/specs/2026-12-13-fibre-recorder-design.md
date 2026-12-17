@@ -311,7 +311,7 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 # keep = 7                     # daily database snapshots in <data>/backups
 
 [storage]
-# sync = "2m"                  # how often events are surely on disk; "always" after each (decision 44f)
+# sync = "always"              # when events are surely on disk: after each, or every so often, e.g. "2m" (decision 44f)
 ```
 
 ## 10. Deployment

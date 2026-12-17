@@ -207,22 +207,25 @@ An event log is meant to be kept; some of this data is not:
 
 ## 9. Durability and operations
 
-- **Syncing to disk is an option, every 2 minutes by default** (owner, 17 December 2026). These are TV recordings,
-  not bank transfers: losing the last two minutes after a power cut is acceptable for most, and JetStream's default.
-  Those who want more set `sync = "always"`:
+- **Syncing to disk is an option, after every write by default** (owner, 17 December 2026). The owner first chose
+  every 2 minutes, JetStream's own default: these are TV recordings, and losing the last two minutes after a power
+  cut would be acceptable. But with an interval the server syncs its state file on every tick, also when nothing was
+  written (`syncBlocks` in nats-server 2.15.4), and on the NAS each such sync of an unchanged file still wrote to the
+  disks (about three writes, btrfs): hard disks would never go to sleep. With `always` the disks are written only when
+  something happens, a few times a day, at about 50 ms each. So `always` is the default, and an interval stays an
+  option:
 
   ```toml
   [storage]
-  # sync = "2m"               # how often events are written to disk for sure; "always" after every one
+  # sync = "always"           # when events are surely on disk: after each, or every so often, e.g. "2m"
   ```
 
-  What a power cut can then lose, and what follows: a booking made in the last two minutes is gone (the app showed
-  it as booked; it's no longer in the list). A recording that was running goes on from an older step: capture and
+  What a power cut can lose with an interval, and what follows: a booking made in the last two minutes is gone (the
+  app showed it as booked; it's no longer in the list). A recording that was running goes on from an older step: capture and
   finalize repair and judge again anyway (spec §6.6), so its files are kept and come out the same. A folder with
   media whose recording isn't in the stream any more is never deleted; the recorder logs it. Synadia recommends
   `always` for a single embedded server (their answer to Jepsen's test of 2.12.1). On the NAS of the spike an append
-  took 52 ms with `always` and 0.14 ms without; the recorder writes a few events a minute, so `always` is there for
-  whoever wants it.
+  took 52 ms with `always` and 0.14 ms without.
 - **Limits:** without them the server may use 75 % of the memory and of the free disk. The recorder sets
   `JetStreamMaxMemory` and `JetStreamMaxStore`.
 - **Backups:** today a daily copy of the database in `<data>/backups`, seven kept. Then a daily snapshot of the
@@ -294,4 +297,5 @@ Each step is one pull request, as usual.
 2. The server-sent events come with it (step 5).
 3. Start fresh, no importer (§11).
 4. A spike first (step 0).
-5. Syncing to disk is configurable, every 2 minutes by default (§9).
+5. Syncing to disk is configurable (§9). First every 2 minutes by default; then, because an interval keeps hard disks
+   awake, after every write.

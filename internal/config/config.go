@@ -148,7 +148,7 @@ func Defaults(goos, home string) Config {
 		Refresh:   Refresh{Playlists: Duration{24 * time.Hour}, Guide: Duration{6 * time.Hour}, GuideMin: Duration{15 * time.Minute}},
 		Transcode: Transcode{Video: "off"},
 		Backup:    Backup{Keep: 7},
-		Storage:   Storage{Sync: Sync{2 * time.Minute}},
+		Storage:   Storage{Sync: Sync{0}}, // always
 	}
 }
 
