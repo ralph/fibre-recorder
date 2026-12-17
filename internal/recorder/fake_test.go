@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,16 +123,16 @@ func (f *fakeRunner) Cut(dir string, s ffmpeg.CutStreams) (ffmpeg.Cutter, error)
 type fakeProxy struct {
 	mu               sync.Mutex
 	granted, revoked int
+	header           http.Header // of the last grant
 }
 
-func (p *fakeProxy) Grant([]byte) (string, func()) {
+func (p *fakeProxy) Grant(_ []byte, header http.Header) (string, func()) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.granted++
+	p.header = header
 	return "http://ada:secret@127.0.0.1:1", func() { p.mu.Lock(); p.revoked++; p.mu.Unlock() }
 }
-
-func (p *fakeProxy) UserAgent() string { return "fibre-recorder-test" }
 
 // fakeCutter is stage A: each chunk is a piece of its own.
 type fakeCutter struct {

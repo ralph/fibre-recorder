@@ -55,8 +55,6 @@ type Chunk struct {
 	// Behind is how far behind its live edge an HLS stream starts: ffmpeg
 	// starts three segments back.
 	Behind time.Duration
-	// HTTPS means ffmpeg needs HTTPS for the playlist handed over.
-	HTTPS bool
 }
 
 // Source is a live stream. It isn't safe for concurrent use.

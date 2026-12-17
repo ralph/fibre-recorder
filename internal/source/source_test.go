@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -419,37 +418,14 @@ func TestHLSMediaPlaylist(t *testing.T) {
 		s.AddHLS("over", over)
 		c := handOver(t, start(t, options(s, "/live.m3u8")))
 		want := "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttp://iptv.example.invalid/live.m3u8?token=hunter2\n"
-		if string(c.Playlist) != want || c.Behind != 4*time.Second || c.HTTPS {
-			t.Errorf("%q, %v behind, HTTPS %v", c.Playlist, c.Behind, c.HTTPS)
+		if string(c.Playlist) != want || c.Behind != 4*time.Second {
+			t.Errorf("%q, %v behind", c.Playlist, c.Behind)
 		}
 		// A finished stream is read from its start.
 		if c := handOver(t, start(t, options(s, "/over.m3u8"))); c.Behind != 0 {
 			t.Errorf("%v behind", c.Behind)
 		}
 	})
-}
-
-// ffmpeg is allowed HTTPS only where a playlist needs it.
-func TestUsesHTTPS(t *testing.T) {
-	for list, want := range map[string]bool{
-		"/a.ts":                    false,
-		"https://cdn.example/a.ts": true,
-		"#EXT-X-MAP:URI=\"https://cdn.example/init.mp4\"\n/a.mp4": true,
-	} {
-		base, _ := url.Parse("http://tv.example/live.m3u8")
-		p, err := parsePlaylist([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n"+list+"\n"), base)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := usesHTTPS(p); got != want {
-			t.Errorf("%q: %v", list, got)
-		}
-	}
-	base, _ := url.Parse("https://tv.example/live.m3u8")
-	p, _ := parsePlaylist([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n/a.ts\n"), base)
-	if !usesHTTPS(p) {
-		t.Error("a playlist loaded over HTTPS")
-	}
 }
 
 func TestHLSEncrypted(t *testing.T) {

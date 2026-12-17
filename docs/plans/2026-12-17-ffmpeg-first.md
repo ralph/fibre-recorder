@@ -162,15 +162,27 @@ one.
      playlists once (to know it's HLS, to pick, and to refuse encrypted ones), then hands ffmpeg a master of its own
      with only the chosen variant and its audio rendition, at the addresses they answered at. So ffmpeg loads no
      probe segments of the other variants, and a pinned variant (the one recorded before a reconnect) stays pinned.
-   - That master can't be a local file: ffmpeg's HLS demuxer then refuses `-user_agent` for its HTTP requests
-     ("option not found"). The egress proxy serves it, only to the process it was granted to, at
+   - The egress proxy serves that master, only to the process it was granted to, at
      `http://playlist.fibre-recorder.invalid/master.m3u8` (an addition to decision 1). ffmpeg asks for it with
-     `:80` in the address. ffmpeg 9.1 has no `-max_redirects` for HTTP inside HLS either; its own limit applies,
-     and the proxy checks every hop.
-   - Stage A reads the URL with `-protocol_whitelist http,tcp` (plus `https,tls,httpproxy` only when the playlists
-     or their segments use HTTPS), `-rw_timeout 15 s`, `-allowed_segment_extensions ALL -extension_picky 0`
-     (providers name segments `.seg` or not at all), `-map 0:u`, and the source's User-Agent and Referer. Pieces
-     every 0.5 s: every HLS segment starts with a keyframe anyway.
+     `:80` in the address.
+   - **The proxy is a gateway, not a relay** (after Codex's review of PR 33, supersedes the `CONNECT` part of
+     decision 1 and its stated limit). ffmpeg 6.1 and 7.1 (Debian trixie's, the image's) don't check HTTPS
+     certificates by default, and their HLS reader doesn't pass `-tls_verify` on to nested requests; behind
+     `CONNECT` the proxy also couldn't apply decision 24's size caps, the five-redirect limit or the header rules
+     on redirects, and the channel's User-Agent and Referer had to go into ffmpeg's arguments. So ffmpeg now speaks
+     plain HTTP to the proxy only, and never sees a source's address: every address in the playlists it gets is the
+     proxy's, `http://fetch.fibre-recorder.invalid/<n>.<ext>`, a number that stands for the source's address in
+     the grant (the extension is the source's, for ffmpeg's checks). The proxy makes each request with
+     `Client.Fetch`: the policy, verified TLS, redirects, size caps (2 MB a playlist, 100 MB a segment), the
+     channel's headers. It rewrites every playlist it hands on: the addresses after `#EXT-X-STREAM-INF` and of
+     `URI` attributes of rendition and I-frame tags are playlists, everything else is media. Byte ranges go through.
+     Anything else ffmpeg asks for (another host, `CONNECT`, an unknown number) is refused, so an address the
+     rewrite misses fails closed. The whitelist gap is gone with it.
+   - Stage A reads the URL with `-protocol_whitelist http,tcp`, `-rw_timeout 15 s`, `-map 0:u`, and, where ffmpeg
+     has them (6.1.2 and 7.1.1 on; asked with `ffmpeg -h demuxer=hls` once), `-allowed_segment_extensions ALL
+     -extension_picky 0` (providers name segments `.seg` or not at all). Pieces every 0.5 s: every HLS segment
+     starts with a keyframe anyway. ffmpeg's log is redacted to `scheme://host` per address before it's kept; an
+     address there ends at white space, since a quote may be part of it.
    - ffmpeg starts three segments from the live edge. The source adds up their durations, and a run starts that
      long before the playlist came. Runs are undated: the window ends by our clock.
    - Gaps: a segment that can't be loaded is "skipping" in ffmpeg's log, and the hole stays in the piece times when
@@ -183,8 +195,7 @@ one.
    - Separate audio: ffmpeg starts each rendition three segments back on its own and keeps the source's
      timestamps, so a run may begin with a few seconds of sound before the first picture (4 s in the test). Sound
      and picture stay together.
-   - Stage B has one input, MPEG-TS from stage A; an ffmpeg process has one pipe or none. Where a channel has no
-     User-Agent of its own, ffmpeg sends the recorder's, not its own name. `internal/mpegts`, `internal/mediatime`, the HLS client,
+   - Stage B has one input, MPEG-TS from stage A; an ffmpeg process has one pipe or none. `internal/mpegts`, `internal/mediatime`, the HLS client,
      `source/track.go` and `source/packed.go` are gone; `internal/hls` keeps reading playlists (for the source's
      choice, and ffmpeg's own segment lists) without dates, sequence numbers or gaps. About 2,900 lines fewer.
 5. **Finalize without our MP4 reader, part 1:** validation (tracks, counts, durations) with ffprobe, counts taken
@@ -196,6 +207,12 @@ one.
 
 - RTP and UDP multicast sources aren't supported today. When they come, they are ffmpeg inputs too (`udp://`,
   `rtp://`), with a source policy of their own that's off by default.
+- From Codex's review of PR 33, not done yet: a same-format discontinuity (an ad break with the same codec
+  settings) no longer starts a run, since ffmpeg keeps the timestamps going and the format doesn't change; short
+  packed AAC segments may lose the time between them with ffmpeg's default segment probing; a variant with audio
+  of its own and a separate default rendition records both; a finished playlist (`EXT-X-ENDLIST`) is recorded
+  again after each reconnect; Go still finds MPEG-TS packets itself (step 3's rest); `internal/hls` still works
+  out byte ranges nothing uses.
 - Step 4 made HLS looser than the old client: a restart starts three segments back instead of at the next sequence
   number (what was recorded before may come twice, in another run), and holes over 10 s aren't counted as gaps.
   Counting ffmpeg's "skipping" lines, or `-live_start_index` from what was recorded, could win some of that back.

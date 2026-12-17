@@ -6,6 +6,7 @@ package ffmpeg
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,21 @@ type Tools struct {
 	ffmpeg, ffprobe string
 	env             []string
 	clock           clock.Clock
+
+	picky    sync.Once
+	hasPicky bool
+}
+
+// pickyHLS reports whether ffmpeg's HLS reader checks the extensions of
+// segment addresses, and has options to say it shouldn't.
+func (t *Tools) pickyHLS() bool {
+	t.picky.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), probeTime)
+		defer cancel()
+		out, err := t.run(ctx, t.ffmpeg, "", nil, "-hide_banner", "-h", "demuxer=hls")
+		t.hasPicky = err == nil && bytes.Contains(out, []byte("extension_picky"))
+	})
+	return t.hasPicky
 }
 
 // Find looks for ffmpeg and ffprobe in the PATH.
@@ -151,7 +167,8 @@ func (t *Tools) start(dir string, pipe bool, args []string, log func(keep io.Wri
 		case <-p.finished:
 			// Reading a URL, it's stopped with SIGTERM: it finishes its
 			// output and exits with 255, or dies of it while starting.
-			if exit := (*exec.ExitError)(nil); p.in == nil && errors.As(err, &exit) {
+			// Any other end is still an error.
+			if exit := (*exec.ExitError)(nil); p.in == nil && errors.As(err, &exit) && stoppedBySIGTERM(exit) {
 				err = nil
 			}
 		default:
@@ -169,6 +186,12 @@ func (t *Tools) start(dir string, pipe bool, args []string, log func(keep io.Wri
 		close(p.done)
 	}()
 	return p, nil
+}
+
+// stoppedBySIGTERM reports whether ffmpeg ended as it does on SIGTERM.
+func stoppedBySIGTERM(exit *exec.ExitError) bool {
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && (status.Exited() && status.ExitStatus() == 255 || status.Signaled() && status.Signal() == syscall.SIGTERM)
 }
 
 func (p *process) Done() <-chan struct{} { return p.done }

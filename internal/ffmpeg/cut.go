@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -71,13 +70,9 @@ type CutStreams struct {
 	// PlaylistURL keeps the stream's address out of them.
 	URL string
 	// Proxy is the egress proxy's address with this process's grant (plan
-	// decision 1). It goes into ffmpeg's environment, never into a log.
+	// decision 1): every request goes there, over plain HTTP. It goes into
+	// ffmpeg's environment, never into a log.
 	Proxy string
-	// HTTPS allows HTTPS, and with it the gap in ffmpeg's protocol
-	// whitelist that the plan's decision 1 names.
-	HTTPS bool
-	// Header is what ffmpeg sends along: User-Agent and Referer.
-	Header http.Header
 }
 
 // rwTimeout is how long ffmpeg waits for the source before it gives up on a
@@ -101,21 +96,16 @@ func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 	var every string
 	pipe, env := true, []string(nil)
 	if s.URL != "" {
-		whitelist := "http,tcp"
-		if s.HTTPS {
-			whitelist += ",https,tls,httpproxy"
-		}
-		args = append(args, "-protocol_whitelist", whitelist,
+		// The proxy makes every request with TLS, the channel's headers
+		// and the policy: ffmpeg only ever talks to it.
+		args = append(args, "-protocol_whitelist", "http,tcp",
 			"-rw_timeout", strconv.FormatInt(rwTimeout.Microseconds(), 10))
-		if ua := s.Header.Get("User-Agent"); ua != "" {
-			args = append(args, "-user_agent", ua)
+		if t.pickyHLS() {
+			// Segment addresses end in anything: .ts, .php, nothing. ffmpeg
+			// 6.1.2 and 7.1.1 check, older ones don't know the options.
+			args = append(args, "-allowed_segment_extensions", "ALL", "-extension_picky", "0")
 		}
-		if ref := s.Header.Get("Referer"); ref != "" {
-			args = append(args, "-referer", ref)
-		}
-		// Segment addresses end in anything: .ts, .php, nothing.
-		args = append(args, "-allowed_segment_extensions", "ALL", "-extension_picky", "0",
-			"-f", "hls", "-i", s.URL, "-map", "0:u", "-sn", "-dn")
+		args = append(args, "-f", "hls", "-i", s.URL, "-map", "0:u", "-sn", "-dn")
 		every, pipe, env = "0.5", false, []string{"http_proxy=" + s.Proxy}
 	} else {
 		args = append(args, "-protocol_whitelist", "pipe,file")
@@ -197,8 +187,9 @@ func (n *newStreams) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// address is a URL in ffmpeg's log: it ends where a quote or a space does.
-var address = regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^\s'"]+`)
+// address is a URL in ffmpeg's log. It ends where white space does: a
+// quote may be part of it.
+var address = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
 
 // redact cuts every URL in a line of ffmpeg's log down to its scheme and
 // host: the rest may hold a token.

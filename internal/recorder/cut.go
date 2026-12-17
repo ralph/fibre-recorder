@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,19 +105,12 @@ func (l *loop) cutPlaylist(c read) error {
 	if err := l.newCut(c); err != nil {
 		return err
 	}
-	header := c.Header.Clone()
-	if header.Get("User-Agent") == "" {
-		if header == nil {
-			header = http.Header{}
-		}
-		header.Set("User-Agent", l.Proxy.UserAgent())
-	}
-	proxy, revoke := l.Proxy.Grant(c.Playlist)
+	proxy, revoke := l.Proxy.Grant(c.Playlist, c.Header)
 	l.cut.hls, l.cut.revoke = true, revoke
-	proc, err := l.Runner.Cut(l.cut.dir, ffmpeg.CutStreams{
-		URL: egress.PlaylistURL, Proxy: proxy, Header: header, HTTPS: c.HTTPS,
-	})
+	proc, err := l.Runner.Cut(l.cut.dir, ffmpeg.CutStreams{URL: egress.PlaylistURL, Proxy: proxy})
 	if err != nil {
+		revoke()
+		l.cut.revoke = nil
 		return err
 	}
 	l.cut.proc, l.cut.last = proc, l.Clock.Now()
@@ -274,6 +266,13 @@ func (l *loop) takePieces(limit int, deadline time.Time) (again bool, err error)
 			return false, err
 		}
 		cut.pending = cut.pending[1:]
+		// Draining, nothing else starts the run: it keeps no more than
+		// it would otherwise.
+		if r := l.cur; limit < 0 && r != nil && r.proc == nil && r.held.size >= maxSample {
+			if err := l.launch(); err != nil {
+				l.note(Internal, err)
+			}
+		}
 	}
 	return cut.proc.Grew() || cut.broken, nil
 }
@@ -314,6 +313,7 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		if l.cur == nil {
 			return nil
 		}
+		cut.end = p.End
 		return l.cur.add(data)
 	}
 	for _, s := range streams {
@@ -376,6 +376,10 @@ func (l *loop) endCut() {
 	if cut.proc != nil {
 		cut.proc.Finish()
 		<-cut.proc.Done()
+		if cut.revoke != nil { // ffmpeg has gone: what's left is local
+			cut.revoke()
+			cut.revoke = nil
+		}
 		if reason, err := cut.cutErr(cut.proc.Err()); err != nil {
 			l.Log.Warn("stage A failed", "dir", l.job.Dir, "error", err)
 			l.note(reason, err)

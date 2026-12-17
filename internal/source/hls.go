@@ -26,7 +26,7 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 	if err != nil {
 		return err
 	}
-	media, mediaURL, secure := p.Media, base.String(), usesHTTPS(p)
+	media, mediaURL := p.Media, base.String()
 	var variant hls.Variant
 	var audio hls.Rendition
 	var audioURL string
@@ -36,16 +36,15 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 			variant = pickVariant(p.Master.Variants, l.o.MaxHeight)
 		}
 		audio = pickAudio(p.Master.Audio, variant)
-		var mp, ap *hls.Playlist
+		var mp *hls.Playlist
 		if mp, mediaURL, err = l.mediaPlaylist(ctx, header, p.URL(variant.URI)); err != nil {
 			return err
 		}
-		media, secure = mp.Media, usesHTTPS(mp)
+		media = mp.Media
 		if audio.URI != "" {
-			if ap, audioURL, err = l.mediaPlaylist(ctx, header, p.URL(audio.URI)); err != nil {
+			if _, audioURL, err = l.mediaPlaylist(ctx, header, p.URL(audio.URI)); err != nil {
 				return err
 			}
-			secure = secure || usesHTTPS(ap)
 		}
 	} else if err := recordable(media); err != nil {
 		return err
@@ -55,7 +54,7 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 		return err
 	}
 	l.variant = variant
-	l.conn = &handedOver{chunk: &Chunk{Playlist: list, Header: header, Boundary: true, Behind: behind(media), HTTPS: secure}}
+	l.conn = &handedOver{chunk: &Chunk{Playlist: list, Header: header, Boundary: true, Behind: behind(media)}}
 	return nil
 }
 
@@ -82,24 +81,6 @@ func (l *Live) mediaPlaylist(ctx context.Context, header http.Header, uri string
 		return nil, "", fmt.Errorf("%w: a master playlist where a media playlist belongs", ErrUnsupported)
 	}
 	return p, b.url.String(), recordable(p.Media)
-}
-
-// usesHTTPS reports whether a media playlist is loaded, or has segments,
-// over HTTPS. Its later segments may differ; ffmpeg then skips them.
-func usesHTTPS(p *hls.Playlist) bool {
-	secure := func(u string) bool { return strings.HasPrefix(u, "https:") }
-	if p.Media == nil {
-		return false
-	}
-	if secure(p.URL("")) {
-		return true
-	}
-	for _, s := range p.Media.Segments {
-		if secure(p.URL(s.URI)) || s.Map.URI != "" && secure(p.URL(s.Map.URI)) {
-			return true
-		}
-	}
-	return false
 }
 
 // recordable reports why ffmpeg can't record a media playlist, if it can't.

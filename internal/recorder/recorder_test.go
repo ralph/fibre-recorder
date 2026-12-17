@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -671,7 +672,7 @@ func TestPhase(t *testing.T) {
 // the source's doing, and each grant ends with its stage A.
 func TestHandedOver(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
-		list := step{wait: sec, Chunk: source.Chunk{Playlist: []byte("#EXTM3U\n"), Boundary: true, HTTPS: true}}
+		list := step{wait: sec, Chunk: source.Chunk{Playlist: []byte("#EXTM3U\n"), Boundary: true, Header: http.Header{"User-Agent": {"channel-ua"}}}}
 		b := newBench(t, dir, 10*sec, []step{list})
 		b.src.repeat = true
 		proxy := &fakeProxy{}
@@ -680,8 +681,8 @@ func TestHandedOver(t *testing.T) {
 		if len(b.runner.urls) < 2 || proxy.granted != len(b.runner.urls) || proxy.revoked != proxy.granted {
 			t.Errorf("%d stage As, %d grants, %d revoked", len(b.runner.urls), proxy.granted, proxy.revoked)
 		}
-		if s := b.runner.urls[0]; s.URL != egress.PlaylistURL || !s.HTTPS || s.Header.Get("User-Agent") != "fibre-recorder-test" {
-			t.Errorf("%+v", s)
+		if s := b.runner.urls[0]; s.URL != egress.PlaylistURL || proxy.header.Get("User-Agent") != "channel-ua" {
+			t.Errorf("%+v, %v", s, proxy.header)
 		}
 	})
 }

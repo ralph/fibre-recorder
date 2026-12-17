@@ -2,7 +2,6 @@ package egress
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,40 +14,229 @@ import (
 )
 
 // proxyWorld is a world whose tv.example is a public address, with a
-// proxy and one grant.
-func proxyWorld(t *testing.T, h http.Handler) (w *world, p *Proxy, proxyURL string, revoke func()) {
+// proxy.
+func proxyWorld(t *testing.T, h http.Handler) (*world, *Proxy) {
 	t.Helper()
-	w = newWorld(t, h)
+	w := newWorld(t, h)
 	w.name("tv.example", "203.0.113.5")
 	p, err := w.client().Proxy()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { p.Close() })
-	proxyURL, revoke = p.Grant(nil)
-	return w, p, proxyURL, revoke
+	return w, p
 }
 
-// viaProxy is an HTTP client that goes through the proxy at proxyURL.
+// master is a master playlist with one variant at variant.
+func master(variant string) []byte {
+	return []byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n" + variant + "\n")
+}
+
+// viaProxy is an HTTP client that goes through the proxy at proxyURL, as
+// ffmpeg does.
 func viaProxy(proxyURL string) *http.Client {
 	u, _ := url.Parse(proxyURL)
 	return &http.Client{
-		Transport: &http.Transport{Proxy: http.ProxyURL(u), DisableCompression: true}, // as ffmpeg: no Accept-Encoding
+		Transport: &http.Transport{Proxy: http.ProxyURL(u), DisableCompression: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse // as the proxy itself: the client follows
+			return http.ErrUseLastResponse
 		},
 	}
 }
 
-func get(t *testing.T, c *http.Client, url string) (int, string, http.Header) {
+func get(t *testing.T, c *http.Client, url string, header ...string) (int, string, http.Header) {
 	t.Helper()
-	resp, err := c.Get(url)
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(b), resp.Header
+}
+
+// lines are the addresses in a playlist.
+func addresses(list string) (out []string) {
+	for _, l := range strings.Split(list, "\n") {
+		if l != "" && !strings.HasPrefix(l, "#") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestProxyRewrites(t *testing.T) {
+	var seen []*http.Request
+	_, p := proxyWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Clone(r.Context()))
+		switch r.URL.Path {
+		case "/live/media.m3u8":
+			fmt.Fprint(rw, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4?token=t\"\n"+
+				"#EXTINF:2,\n1.m4s?token=t\r\n#EXTINF:2,\n/other/2.m4s\n#EXTINF:2,\nhttps://cdn.example/3.php?token=t\n"+
+				"#EXTINF:2,\nskd://key\n")
+		case "/live/1.m4s":
+			if r.Header.Get("Range") != "" {
+				rw.Header().Set("Content-Range", "bytes 2-4/10")
+				rw.WriteHeader(http.StatusPartialContent)
+				fmt.Fprint(rw, "cde")
+				return
+			}
+			fmt.Fprint(rw, "abcdefghij")
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	proxyURL, _ := p.Grant(master("http://tv.example/live/media.m3u8?token=t"), http.Header{"User-Agent": {"channel-ua"}, "Referer": {"http://tv.example/"}})
+	c := viaProxy(proxyURL)
+
+	code, list, h := get(t, c, PlaylistURL)
+	if code != 200 || h.Get("Content-Type") != "application/vnd.apple.mpegurl" || strings.Contains(list, "tv.example") {
+		t.Fatalf("master: %d %q %v", code, list, h)
+	}
+	media := addresses(list)
+	if len(media) != 1 || media[0] != "http://fetch.fibre-recorder.invalid/0.m3u8" {
+		t.Fatalf("master: %q", list)
+	}
+	code, list, _ = get(t, c, media[0])
+	if code != 200 || strings.Contains(list, "token") || strings.Contains(list, "example") || strings.Contains(list, "\r") {
+		t.Fatalf("media: %d %q", code, list)
+	}
+	if !strings.Contains(list, `#EXT-X-MAP:URI="http://fetch.fibre-recorder.invalid/1.mp4"`) {
+		t.Errorf("init section: %q", list)
+	}
+	want := "[http://fetch.fibre-recorder.invalid/2.m4s http://fetch.fibre-recorder.invalid/3.m4s http://fetch.fibre-recorder.invalid/4.php http://fetch.fibre-recorder.invalid/unknown]"
+	if got := fmt.Sprint(addresses(list)); got != want {
+		t.Errorf("segments %s", got)
+	}
+	last := seen[len(seen)-1]
+	if last.UserAgent() != "channel-ua" || last.Referer() != "http://tv.example/" || last.URL.RawQuery != "token=t" || last.Header.Get("Proxy-Authorization") != "" {
+		t.Errorf("the source saw %v %v", last.URL, last.Header)
+	}
+
+	if code, body, _ := get(t, c, "http://fetch.fibre-recorder.invalid/2.m4s"); code != 200 || body != "abcdefghij" {
+		t.Errorf("segment: %d %q", code, body)
+	}
+	if code, body, h := get(t, c, "http://fetch.fibre-recorder.invalid:80/2.m4s", "Range", "bytes=2-4"); code != 206 || body != "cde" || h.Get("Content-Range") != "bytes 2-4/10" {
+		t.Errorf("byte range: %d %q %v", code, body, h)
+	}
+	if code, _, _ := get(t, c, "http://fetch.fibre-recorder.invalid/3.m4s"); code != 404 {
+		t.Errorf("the source's 404: %d", code)
+	}
+	for _, unknown := range []string{"/99.ts", "/unknown", "/02.m4s", "/-1"} {
+		if code, _, _ := get(t, c, "http://fetch.fibre-recorder.invalid"+unknown); code != 404 {
+			t.Errorf("%s: %d", unknown, code)
+		}
+	}
+}
+
+// Another grant's numbers mean nothing.
+func TestProxyGrantsAreApart(t *testing.T) {
+	_, p := proxyWorld(t, http.HandlerFunc(hello))
+	a, _ := p.Grant(master("http://tv.example/a.m3u8"), nil)
+	b, _ := p.Grant([]byte("#EXTM3U\n"), nil)
+	get(t, viaProxy(a), PlaylistURL)
+	if code, _, _ := get(t, viaProxy(b), "http://fetch.fibre-recorder.invalid/0.m3u8"); code != 404 {
+		t.Errorf("another grant's address: %d", code)
+	}
+}
+
+func TestProxyWantsAGrant(t *testing.T) {
+	w, p := proxyWorld(t, http.HandlerFunc(hello))
+	proxyURL, revoke := p.Grant(master("http://tv.example/a.m3u8"), nil)
+
+	u, _ := url.Parse(proxyURL)
+	for name, cred := range map[string]*url.Userinfo{
+		"none":           nil,
+		"wrong password": url.UserPassword(u.User.Username(), "guess"),
+	} {
+		bad := *u
+		bad.User = cred
+		code, _, h := get(t, viaProxy(bad.String()), "http://fetch.fibre-recorder.invalid/0.m3u8")
+		if code != http.StatusProxyAuthRequired || !strings.HasPrefix(h.Get("Proxy-Authenticate"), "Basic") {
+			t.Errorf("%s: got %d %v, want 407 with a challenge", name, code, h)
+		}
+	}
+	if len(w.dialed) != 0 {
+		t.Errorf("dialed %v without a grant", w.dialed)
+	}
+	revoke()
+	if code, _, _ := get(t, viaProxy(proxyURL), PlaylistURL); code != http.StatusProxyAuthRequired {
+		t.Errorf("after revoke: %d, want 407", code)
+	}
+}
+
+func TestProxyKeepsThePolicy(t *testing.T) {
+	w, p := proxyWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(rw, r, "http://127.0.0.1/secret", http.StatusFound)
+		case "/big.m3u8":
+			fmt.Fprint(rw, "#EXTM3U\n"+strings.Repeat("#", MaxHLSPlaylist))
+		case "/notlist.m3u8":
+			fmt.Fprint(rw, "<html>")
+		default:
+			fmt.Fprint(rw, "#EXTM3U\n")
+		}
+	}))
+	w.name("rebind.example", "203.0.113.5", "127.0.0.1")
+	w.own = []netip.Addr{netip.MustParseAddr("192.168.1.10")}
+	list := "#EXTM3U\n"
+	for _, target := range []string{
+		"http://127.0.0.1/a.m3u8",       // loopback
+		"http://169.254.169.254/a.m3u8", // metadata
+		"http://192.168.1.10/a.m3u8",    // the recorder itself
+		"http://tv.example/redirect",    // to loopback
+		"http://tv.example/big.m3u8",    // over the limit
+		"http://tv.example/notlist.m3u8",
+		"https://tv.example/a.m3u8", // a certificate nobody trusts
+		"http://rebind.example/a.m3u8",
+		"http://rebind.example/b.m3u8",
+	} {
+		list += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"a\",URI=\"" + target + "\"\n"
+	}
+	proxyURL, _ := p.Grant([]byte(list), nil)
+	c := viaProxy(proxyURL)
+	get(t, c, PlaylistURL)
+	for i, want := range []int{502, 502, 502, 502, 502, 502, 502, 200, 502} {
+		if i == 8 {
+			w.srv.CloseClientConnections() // a new connection resolves again, and meets loopback
+		}
+		if code, _, _ := get(t, c, fmt.Sprintf("http://fetch.fibre-recorder.invalid/%d.m3u8", i)); code != want {
+			t.Errorf("target %d: %d, want %d", i, code, want)
+		}
+	}
+	for _, d := range w.dialed {
+		if d.Addr().IsLoopback() || d.Addr().IsLinkLocalUnicast() || d.Addr().String() == "192.168.1.10" {
+			t.Errorf("dialed %v", d)
+		}
+	}
+}
+
+func TestProxyRefusesOtherRequests(t *testing.T) {
+	w, p := proxyWorld(t, http.HandlerFunc(hello))
+	proxyURL, _ := p.Grant(master("http://tv.example/a.m3u8"), nil)
+
+	for head, want := range map[string]int{
+		"GET http://tv.example/ HTTP/1.1\r\nHost: tv.example":                                                                 http.StatusBadRequest, // not the proxy's own address
+		"GET https://fetch.fibre-recorder.invalid/0.m3u8 HTTP/1.1\r\nHost: fetch.fibre-recorder.invalid":                      http.StatusBadRequest,
+		"GET http://fetch.fibre-recorder.invalid:8080/0.m3u8 HTTP/1.1\r\nHost: fetch.fibre-recorder.invalid":                  http.StatusBadRequest,
+		"GET /x HTTP/1.1\r\nHost: fetch.fibre-recorder.invalid":                                                               http.StatusBadRequest, // origin form
+		"POST http://fetch.fibre-recorder.invalid/0.m3u8 HTTP/1.1\r\nHost: fetch.fibre-recorder.invalid\r\nContent-Length: 0": http.StatusMethodNotAllowed,
+		"GET http://fetch.fibre-recorder.invalid/0.m3u8 HTTP/1.1\r\nHost: fetch.fibre-recorder.invalid\r\nContent-Length: 5":  http.StatusBadRequest, // a body
+		"CONNECT tv.example:443 HTTP/1.1\r\nHost: tv.example:443":                                                             http.StatusMethodNotAllowed,
+		"GET http://playlist.fibre-recorder.invalid/other HTTP/1.1\r\nHost: playlist.fibre-recorder.invalid":                  http.StatusNotFound,
+	} {
+		if resp, _ := raw(t, p, proxyURL, head, ""); resp.StatusCode != want {
+			t.Errorf("%q: %d, want %d", head, resp.StatusCode, want)
+		}
+	}
+	if len(w.dialed) != 0 {
+		t.Errorf("dialed %v", w.dialed)
+	}
 }
 
 // raw sends head (a request line and headers, no blank line) with the
@@ -74,202 +262,12 @@ func raw(t *testing.T, p *Proxy, proxyURL, head, extra string) (*http.Response, 
 	return resp, br
 }
 
-func TestProxyRelaysHTTP(t *testing.T) {
-	var seen http.Header
-	_, _, proxyURL, _ := proxyWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		seen = r.Header.Clone()
-		rw.Header().Set("X-Source", "yes")
-		fmt.Fprint(rw, "stream ", r.URL.RequestURI())
-	}))
-
-	code, body, h := get(t, viaProxy(proxyURL), "http://tv.example/live/1.ts?token=t")
-	if code != 200 || body != "stream /live/1.ts?token=t" || h.Get("X-Source") != "yes" {
-		t.Fatalf("got %d %q %v", code, body, h)
-	}
-	if seen.Get("Proxy-Authorization") != "" || seen.Get("Proxy-Connection") != "" {
-		t.Errorf("the source saw the proxy's headers: %v", seen)
-	}
-	if seen.Get("Accept-Encoding") != "identity" {
-		t.Errorf("Accept-Encoding %q, want identity: the bytes go through as sent", seen.Get("Accept-Encoding"))
-	}
-}
-
-func TestProxyServesTheGrantsPlaylist(t *testing.T) {
-	_, p, proxyURL, _ := proxyWorld(t, http.NotFoundHandler())
-	withList, revoke := p.Grant([]byte("#EXTM3U\n"))
-	code, body, h := get(t, viaProxy(withList), PlaylistURL)
-	if code != 200 || body != "#EXTM3U\n" || h.Get("Content-Type") != "application/vnd.apple.mpegurl" {
-		t.Errorf("got %d %q %v", code, body, h)
-	}
-	if code, body, _ := get(t, viaProxy(withList), "http://playlist.fibre-recorder.invalid:80/master.m3u8"); code != 200 || body != "#EXTM3U\n" {
-		t.Errorf("with the port, as ffmpeg asks: %d", code)
-	}
-	for _, other := range []string{"/other", ":8080/master.m3u8"} {
-		if code, _, _ := get(t, viaProxy(withList), "http://playlist.fibre-recorder.invalid"+other); code != 404 {
-			t.Errorf("%s: %d", other, code)
-		}
-	}
-	if code, _, _ := get(t, viaProxy(proxyURL), PlaylistURL); code != 404 {
-		t.Errorf("a grant without a playlist: %d", code)
-	}
-	revoke()
-	if code, _, _ := get(t, viaProxy(withList), PlaylistURL); code != 407 {
-		t.Errorf("after revoke: %d", code)
-	}
-}
-
-func TestProxyWantsAGrant(t *testing.T) {
-	w, _, proxyURL, revoke := proxyWorld(t, http.HandlerFunc(hello))
-
-	u, _ := url.Parse(proxyURL)
-	for name, cred := range map[string]*url.Userinfo{
-		"none":           nil,
-		"wrong password": url.UserPassword(u.User.Username(), "guess"),
-	} {
-		bad := *u
-		bad.User = cred
-		code, _, h := get(t, viaProxy(bad.String()), "http://tv.example/")
-		if code != http.StatusProxyAuthRequired || !strings.HasPrefix(h.Get("Proxy-Authenticate"), "Basic") {
-			t.Errorf("%s: got %d %v, want 407 with a challenge", name, code, h)
-		}
-	}
-	if len(w.dialed) != 0 {
-		t.Errorf("dialed %v without a grant", w.dialed)
-	}
-
-	revoke()
-	if code, _, _ := get(t, viaProxy(proxyURL), "http://tv.example/"); code != http.StatusProxyAuthRequired {
-		t.Errorf("after revoke: %d, want 407", code)
-	}
-}
-
-func TestProxyKeepsThePolicy(t *testing.T) {
-	w, _, proxyURL, _ := proxyWorld(t, http.HandlerFunc(hello))
-	w.name("rebind.example", "203.0.113.5", "127.0.0.1")
-	w.own = []netip.Addr{netip.MustParseAddr("192.168.1.10")}
-	c := viaProxy(proxyURL)
-
-	for _, target := range []string{
-		"http://127.0.0.1/",       // loopback
-		"http://169.254.169.254/", // metadata
-		"http://192.168.1.10/",    // the recorder itself
-	} {
-		if code, _, _ := get(t, c, target); code != http.StatusBadGateway {
-			t.Errorf("%s: %d, want 502", target, code)
-		}
-	}
-	if code, _, _ := get(t, c, "http://rebind.example/"); code != 200 {
-		t.Fatalf("first answer allowed: %d", code)
-	}
-	// A new connection resolves again and meets loopback.
-	w.srv.CloseClientConnections()
-	if code, _, _ := get(t, c, "http://rebind.example/"); code != http.StatusBadGateway {
-		t.Errorf("rebound to loopback: %d, want 502", code)
-	}
-
-	w.private.Store(false)
-	if code, _, _ := get(t, c, "http://192.168.1.20/"); code != http.StatusBadGateway {
-		t.Errorf("private address with allow_private off: %d, want 502", code)
-	}
-	for _, d := range w.dialed {
-		if d.Addr().IsLoopback() || d.Addr().IsLinkLocalUnicast() || d.Addr().String() == "192.168.1.10" {
-			t.Errorf("dialed %v", d)
-		}
-	}
-}
-
-func TestProxyPassesRedirectsOn(t *testing.T) {
-	w, _, proxyURL, _ := proxyWorld(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		http.Redirect(rw, r, "http://127.0.0.1/secret", http.StatusFound)
-	}))
-
-	code, _, h := get(t, viaProxy(proxyURL), "http://tv.example/")
-	if code != http.StatusFound || h.Get("Location") != "http://127.0.0.1/secret" {
-		t.Fatalf("got %d %v, want the redirect itself", code, h)
-	}
-	for _, d := range w.dialed {
-		if d.Addr().IsLoopback() {
-			t.Errorf("followed the redirect to %v", d)
-		}
-	}
-}
-
-func TestProxyRefusesOtherRequests(t *testing.T) {
-	_, p, proxyURL, _ := proxyWorld(t, http.HandlerFunc(hello))
-
-	for head, want := range map[string]int{
-		"POST http://tv.example/ HTTP/1.1\r\nHost: tv.example\r\nContent-Length: 0":                    http.StatusMethodNotAllowed,
-		"GET /x HTTP/1.1\r\nHost: tv.example":                                                          http.StatusBadRequest, // origin form: not for a proxy
-		"GET http://tv.example/ HTTP/1.1\r\nHost: tv.example\r\nConnection: Upgrade\r\nUpgrade: other": http.StatusBadRequest,
-		"GET http://tv.example/ HTTP/1.1\r\nHost: tv.example\r\nContent-Length: 5":                     http.StatusBadRequest, // a body
-		"CONNECT /x HTTP/1.1\r\nHost: tv.example:443":                                                  http.StatusBadRequest, // not host:port
-	} {
-		if resp, _ := raw(t, p, proxyURL, head, ""); resp.StatusCode != want {
-			t.Errorf("%q: %d, want %d", head, resp.StatusCode, want)
-		}
-	}
-}
-
-func TestProxyTunnels(t *testing.T) {
-	w, p, proxyURL, revoke := proxyWorld(t, http.HandlerFunc(hello))
-
-	// The request through the tunnel comes right after the CONNECT, as a TLS
-	// hello would.
-	resp, br := raw(t, p, proxyURL, "CONNECT tv.example:443 HTTP/1.1\r\nHost: tv.example:443",
-		"GET /through HTTP/1.1\r\nHost: tv.example\r\nUser-Agent: tunnel\r\n\r\n")
-	if resp.StatusCode != 200 {
-		t.Fatalf("CONNECT: %d", resp.StatusCode)
-	}
-	resp, err := http.ReadResponse(br, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, int64(len("hello tunnel"))))
-	if string(b) != "hello tunnel" {
-		t.Fatalf("through the tunnel: %q", b)
-	}
-	if last := w.dialed[len(w.dialed)-1]; last.String() != "203.0.113.5:443" {
-		t.Errorf("dialed %v, want 203.0.113.5:443", last)
-	}
-
-	// Revoking ends the open tunnel.
-	revoke()
-	wantClosed(t, br, "after revoke")
-}
-
-func TestProxyTunnelKeepsThePolicy(t *testing.T) {
-	w, p, proxyURL, _ := proxyWorld(t, http.HandlerFunc(hello))
-
-	if resp, _ := raw(t, p, proxyURL, "CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22", ""); resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("CONNECT to loopback: %d, want 502", resp.StatusCode)
-	}
-	if len(w.dialed) != 0 {
-		t.Errorf("dialed %v", w.dialed)
-	}
-}
-
 func TestProxyClose(t *testing.T) {
-	_, p, proxyURL, revoke := proxyWorld(t, http.HandlerFunc(hello))
-	resp, br := raw(t, p, proxyURL, "CONNECT tv.example:443 HTTP/1.1\r\nHost: tv.example:443", "")
-	if resp.StatusCode != 200 {
-		t.Fatalf("CONNECT: %d", resp.StatusCode)
-	}
-
+	_, p := proxyWorld(t, http.HandlerFunc(hello))
+	_, revoke := p.Grant(nil, nil)
 	p.Close()
-	wantClosed(t, br, "after Close")
 	revoke() // after Close: harmless
 	if _, err := net.Dial("tcp", p.ln.Addr().String()); err == nil {
 		t.Error("the proxy still listens after Close")
-	}
-}
-
-// wantClosed fails unless the proxy closes the connection: a read that
-// only times out means it's still open.
-func wantClosed(t *testing.T, br *bufio.Reader, when string) {
-	t.Helper()
-	_, err := br.ReadByte()
-	var ne net.Error
-	if err == nil || errors.As(err, &ne) && ne.Timeout() {
-		t.Errorf("the tunnel is still open %s: %v", when, err)
 	}
 }
