@@ -345,8 +345,13 @@ func TestLiveLATM(t *testing.T) {
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("%d runs, %v", len(runs), err)
 	}
-	if _, tracks := probeRun(t, runs[0]); tracks != "h264 320 aac 2" {
-		t.Errorf("tracks %s", tracks)
+	// 16 s at 25 pictures a second: one picture group of 0.2 s may be lost
+	// at the start, and a busy machine falls behind.
+	if frames, tracks := probeRun(t, runs[0]); frames < 360 || tracks != "h264 320 aac 2" {
+		t.Errorf("%d frames, tracks %s", frames, tracks)
+	}
+	if media := runMedia(t, runs[0]); (streams.Last(t, media, "v") - streams.Last(t, media, "a")).Abs() > 300*time.Millisecond {
+		t.Error("the sound ends apart from the pictures")
 	}
 }
 

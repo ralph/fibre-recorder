@@ -82,19 +82,24 @@ type cutting struct {
 	// broken means stage A cut a stream as what it no longer is: its codec
 	// changed. Nothing it cuts from then on is any use.
 	broken bool
-	// doubt holds the pieces with a stream's packets but not its format:
-	// too few of them for ffprobe to tell, or a changed codec. What comes
-	// after them shows which.
-	doubt     []doubt
-	doubtSize int // their bytes
+	// doubt holds pieces back, in order, from the first with a stream's
+	// packets but not its format: too few of them for ffprobe to tell, or a
+	// changed codec. What comes after shows which.
+	doubt     []held
+	doubtLen  time.Duration // their media
+	doubtSize int           // their bytes
 
 	format            map[int]string // of the current run, by stream ID
 	ready, videoReady bool           // the last piece showed every track's format, the video's
 }
 
-type doubt struct {
-	start, end time.Duration
-	data       []byte
+// held is a piece probed, and maybe held back.
+type held struct {
+	ffmpeg.Piece
+	data    []byte
+	streams []ffmpeg.Stream
+	unread  bool         // ffprobe couldn't read it
+	unsure  map[int]bool // the streams it lacks the format of, until a later piece shows it
 }
 
 // newCut gets stage A ready for the connection c is the first chunk of.
@@ -291,8 +296,8 @@ func (l *loop) takePieces(limit int, deadline time.Time) (again bool, err error)
 	return cut.proc.Grew() || cut.broken, nil
 }
 
-// piece hands one piece to the run of its format, which is a new one if the
-// format has changed.
+// piece takes one piece of stage A's, and places it in a run unless it, or
+// one before it, is in doubt.
 func (l *loop) piece(p ffmpeg.Piece) error {
 	cut := l.cut
 	cut.last = l.Clock.Now()
@@ -324,39 +329,53 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 	if err != nil {
 		// A piece ffprobe can't read is still media for the run it's in.
 		l.Log.Warn("a piece of the stream can't be probed", "dir", l.job.Dir, "error", err)
-		if err := l.keepDoubt(); err != nil {
-			return err
-		}
-		if l.cur == nil {
-			return nil
-		}
-		cut.end = p.End
-		return l.cur.add(data)
 	}
-	doubtful := false
+	h := held{Piece: p, data: data, streams: streams, unread: err != nil}
 	for _, s := range streams {
 		switch {
 		case s.HasFormat():
 			cut.good[s.ID] = true
+			for _, d := range cut.doubt {
+				delete(d.unsure, s.ID)
+			}
 		case s.Packets > 0 && cut.good[s.ID]:
-			doubtful = true
+			// Media, but not as stage A labels it if it stays so for a
+			// while: stage A keeps a stream's codec from when it started.
+			if h.unsure == nil {
+				h.unsure = map[int]bool{}
+			}
+			h.unsure[s.ID] = true
 		}
 	}
-	if doubtful {
-		// Media, but not as stage A labels it if it stays so for a while:
-		// stage A keeps a stream's codec from when it started.
-		cut.doubt = append(cut.doubt, doubt{start: p.Start, end: p.End, data: data})
-		cut.doubtSize += len(data)
-		// One piece alone may be long or big by itself.
-		if len(cut.doubt) > 1 && (p.End-cut.doubt[0].start >= maxDoubt || cut.doubtSize > maxSample) {
-			cut.broken, cut.doubt = true, nil
-		}
-		return nil
+	if h.unsure == nil && len(cut.doubt) == 0 {
+		return l.place(h)
 	}
-	if err := l.keepDoubt(); err != nil {
+	cut.doubt = append(cut.doubt, h)
+	cut.doubtLen += p.End - p.Start
+	cut.doubtSize += len(data)
+	if err := l.keepDoubt(false); err != nil {
 		return err
 	}
-	format := fingerprint(streams)
+	// One piece alone may be long or big by itself.
+	if len(cut.doubt) > 1 && (cut.doubtLen >= maxDoubt || cut.doubtSize > maxSample) {
+		cut.broken = true
+		cut.dropDoubt()
+	}
+	return nil
+}
+
+// place hands a piece to the run of its format, which is a new one if the
+// format has changed.
+func (l *loop) place(h held) error {
+	cut, p := l.cut, h.Piece
+	if h.unread {
+		if l.cur == nil {
+			return nil
+		}
+		cut.end = p.End
+		return l.cur.add(h.data)
+	}
+	format := fingerprint(h.streams)
 	if jump := p.Start - cut.end; cut.hls && cut.format != nil && jump > maxJump {
 		// ffmpeg kept a hole: something is missing there.
 		l.endRun()
@@ -383,34 +402,31 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		}
 	}
 	cut.ready, cut.videoReady = true, false
-	for _, s := range streams {
+	for _, s := range h.streams {
 		cut.ready = cut.ready && s.HasFormat()
 		cut.videoReady = cut.videoReady || s.Type == "video" && s.HasFormat()
 	}
-	return l.cur.add(data)
+	return l.cur.add(h.data)
 }
 
-// keepDoubt hands the pieces in doubt to the run they're in: what came
-// after them showed the codec hadn't changed. A hole in an HLS stream ends
-// that: what follows it is lost, and the next piece sees the hole.
-func (l *loop) keepDoubt() error {
+// keepDoubt hands on the pieces held back that are no longer in doubt, in
+// order: a later piece showed the formats they lacked. With all, it hands
+// them all on: nothing after them says otherwise.
+func (l *loop) keepDoubt(all bool) error {
 	cut := l.cut
-	held := cut.doubt
-	cut.doubt, cut.doubtSize = nil, 0
-	if l.cur == nil { // its run has ended
-		return nil
-	}
-	for _, d := range held {
-		if cut.hls && d.start-cut.end > maxJump {
-			return nil
-		}
-		cut.end = d.end
-		if err := l.cur.add(d.data); err != nil {
+	for len(cut.doubt) > 0 && (all || len(cut.doubt[0].unsure) == 0) {
+		h := cut.doubt[0]
+		cut.doubt = cut.doubt[1:]
+		cut.doubtLen -= h.End - h.Start
+		cut.doubtSize -= len(h.data)
+		if err := l.place(h); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+func (c *cutting) dropDoubt() { c.doubt, c.doubtLen, c.doubtSize = nil, 0, 0 }
 
 // endCut lets stage A finish, hands on what it still has and clears up. What
 // was collected before it started is cut if it can be.
@@ -440,8 +456,8 @@ func (l *loop) endCut() {
 			l.note(Internal, err)
 		}
 	}
-	if !cut.broken { // nothing after it says otherwise
-		if err := l.keepDoubt(); err != nil {
+	if !cut.broken {
+		if err := l.keepDoubt(true); err != nil {
 			l.note(Internal, err)
 		}
 	}

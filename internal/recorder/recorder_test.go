@@ -544,6 +544,22 @@ func TestPiecesTooShortToTell(t *testing.T) {
 	})
 }
 
+// Two sound tracks that take turns without their formats, as two LATM
+// tracks do: neither codec changed.
+func TestTracksInDoubtInTurn(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		both := format("h264 1280 aac aac", 6*sec)
+		first := format("h264 1280 aac? aac", 500*time.Millisecond)
+		second := format("h264 1280 aac aac?", 500*time.Millisecond)
+		b := newBench(t, dir, 35*sec, steps(times(3, both), first, second, first, second, first, second, first, second, times(2, both)))
+		res := b.run()
+		b.expect(res, Completed, "", "started")
+		if len(b.runner.cutters) != 1 || res.Duration != 34*sec {
+			t.Errorf("stage A started %d times; result %+v", len(b.runner.cutters), res)
+		}
+	})
+}
+
 // Pieces in doubt when the recording ends are kept.
 func TestPiecesInDoubtAtTheEnd(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
