@@ -347,7 +347,7 @@ func (g logger) Noticef(f string, v ...any) {
 		g.log.Debug("events: " + fmt.Sprintf(f, v...))
 	}
 }
-func (g logger) Warnf(f string, v ...any)  { g.log.Warn("events: " + fmt.Sprintf(f, v...)) }
+func (g logger) Warnf(f string, v ...any) { g.log.Warn("events: " + fmt.Sprintf(f, v...)) }
 func (g logger) Fatalf(f string, v ...any) {
 	msg := fmt.Sprintf(f, v...)
 	g.log.Error("events: " + msg)
