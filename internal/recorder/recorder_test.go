@@ -544,6 +544,18 @@ func TestPiecesTooShortToTell(t *testing.T) {
 	})
 }
 
+// Pieces in doubt when the recording ends are kept.
+func TestPiecesInDoubtAtTheEnd(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 33*sec, steps(times(5, media(6*sec)), format("h264 ?", sec), times(3, media(6*sec))))
+		res := b.run()
+		b.expect(res, Completed, "", "started")
+		if res.Duration != 31*sec {
+			t.Errorf("result %+v", res)
+		}
+	})
+}
+
 // A stream's packets without its format for a while: its codec changed, and
 // stage A starts again.
 func TestCodecChangesOnTheSameStream(t *testing.T) {

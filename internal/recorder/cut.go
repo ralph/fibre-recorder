@@ -347,8 +347,8 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		// stage A keeps a stream's codec from when it started.
 		cut.doubt = append(cut.doubt, doubt{start: p.Start, end: p.End, data: data})
 		cut.doubtSize += len(data)
-		long := len(cut.doubt) > 1 && p.End-cut.doubt[0].start >= maxDoubt // one piece may be long by itself
-		if long || cut.doubtSize > maxSample {
+		// One piece alone may be long or big by itself.
+		if len(cut.doubt) > 1 && (p.End-cut.doubt[0].start >= maxDoubt || cut.doubtSize > maxSample) {
 			cut.broken, cut.doubt = true, nil
 		}
 		return nil
@@ -391,15 +391,20 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 }
 
 // keepDoubt hands the pieces in doubt to the run they're in: what came
-// after them showed the codec hadn't changed.
+// after them showed the codec hadn't changed. A hole in an HLS stream ends
+// that: what follows it is lost, and the next piece sees the hole.
 func (l *loop) keepDoubt() error {
-	held := l.cut.doubt
-	l.cut.doubt, l.cut.doubtSize = nil, 0
+	cut := l.cut
+	held := cut.doubt
+	cut.doubt, cut.doubtSize = nil, 0
 	if l.cur == nil { // its run has ended
 		return nil
 	}
 	for _, d := range held {
-		l.cut.end = d.end
+		if cut.hls && d.start-cut.end > maxJump {
+			return nil
+		}
+		cut.end = d.end
 		if err := l.cur.add(d.data); err != nil {
 			return err
 		}
