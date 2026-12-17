@@ -2,10 +2,13 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -200,5 +203,110 @@ func TestRotateNeverDeletesTheNewSnapshot(t *testing.T) {
 func TestNextDueWithAFutureSnapshot(t *testing.T) {
 	if d := NextDue(t0.Add(30*Interval), t0); d != 0 {
 		t.Errorf("newest snapshot is dated in the future: got %v, want 0", d)
+	}
+}
+
+type fakeEvents struct{ err error }
+
+func (f fakeEvents) Snapshot(_ context.Context, w io.Writer) error {
+	if f.err != nil {
+		return f.err
+	}
+	_, err := io.WriteString(w, "events")
+	return err
+}
+
+type failingDB struct{}
+
+func (failingDB) Snapshot(context.Context, string) error { return errors.New("disk full") }
+
+func TestBothWritesAPair(t *testing.T) {
+	dir := t.TempDir()
+	made := make(chan string, 1)
+	dest := filepath.Join(dir, Name(t0))
+	if err := (&Both{DB: fileSnapshotter{made}, Events: fakeEvents{}}).Snapshot(t.Context(), dest); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "fibre-recorder-20261213T030000Z.events")); err != nil || string(b) != "events" {
+		t.Fatalf("events snapshot: %q, %v", b, err)
+	}
+	if _, err := os.Stat(dest); err != nil {
+		t.Fatal(err)
+	}
+	// The same second again: both are there already, and stay.
+	err := (&Both{DB: fileSnapshotter{made}, Events: fakeEvents{}}).Snapshot(t.Context(), dest)
+	if !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("again: %v", err)
+	}
+	if _, err := os.Stat(EventsPath(dest)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBothLeavesNothingWhenOneFails(t *testing.T) {
+	for name, b := range map[string]*Both{
+		"events":   {DB: fileSnapshotter{make(chan string, 1)}, Events: fakeEvents{errors.New("no stream")}},
+		"database": {DB: failingDB{}, Events: fakeEvents{}},
+	} {
+		dir := t.TempDir()
+		if err := b.Snapshot(t.Context(), filepath.Join(dir, Name(t0))); err == nil {
+			t.Errorf("%s failed, but Snapshot didn't", name)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("%s failed, and %v is left", name, entries)
+		}
+	}
+}
+
+func TestRotateTakesTheEventsAlong(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 3 {
+		n := Name(t0.Add(time.Duration(i) * Interval))
+		touch(t, dir, n)
+		touch(t, dir, filepath.Base(EventsPath(n)))
+	}
+	// A crash once left an event log's snapshot without its database's.
+	touch(t, dir, filepath.Base(EventsPath(Name(t0.Add(-Interval)))))
+	if err := Rotate(dir, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	want := []string{"fibre-recorder-20261215T030000Z.db", "fibre-recorder-20261215T030000Z.events"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestRotateTakesTheEventsOfAFutureSnapshotAlong(t *testing.T) {
+	dir := t.TempDir()
+	// A clock that was once ahead left a newer-looking pair.
+	for _, n := range []string{Name(t0), Name(t0.Add(30 * Interval))} {
+		touch(t, dir, n)
+		touch(t, dir, filepath.Base(EventsPath(n)))
+	}
+	if err := Rotate(dir, 1, Name(t0)); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Errorf("left %v, want only the pair just written", entries)
+	}
+}
+
+func TestBothReplacesALoneEventsSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, Name(t0))
+	if err := os.WriteFile(EventsPath(dest), []byte("left by a crash"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Both{DB: fileSnapshotter{make(chan string, 1)}, Events: fakeEvents{}}).Snapshot(t.Context(), dest); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(EventsPath(dest)); string(b) != "events" {
+		t.Errorf("events snapshot %q", b)
 	}
 }

@@ -232,9 +232,13 @@ An event log is meant to be kept; some of this data is not:
   took 52 ms with `always` and 0.14 ms without.
 - **Limits:** without them the server may use 75 % of the memory and of the free disk. The recorder sets
   `JetStreamMaxMemory` and `JetStreamMaxStore`.
-- **Backups:** today a daily copy of the database in `<data>/backups`, seven kept. Then a daily snapshot of the
-  stream and the buckets, the same way, through JetStream's snapshot API (`jsm.go`; the archive format of server
-  2.15). Copying the folder while the server runs isn't safe.
+- **Backups** (step 2, decision 45): the daily copy of the database in `<data>/backups` gets a partner with the same
+  time stamp, `fibre-recorder-<time>.events`: every stream, the buckets too, through JetStream's snapshot API (the
+  archive format of server 2.15), spoken with `nats.go`. Copying the folder while the server runs isn't safe.
+  `fibre-recorder restore` puts a pair back.
+- **Commands next to the server** (`backup`, from step 3 `busy`, from step 4 `pair`) can't open the event log as
+  they open the database: it lives in the server's process. They ask the server through a Unix socket in the data
+  folder, `fibre-recorder.sock` (decision 45).
 - **One server per data folder:** the existing lock stays and now matters more: JetStream doesn't lock its folder.
 - **Debugging:** without SQL, the stream is read with the `nats` CLI. A flag such as `--debug-nats 127.0.0.1:4222`
   could open a local listener for that; off by default.
@@ -276,7 +280,8 @@ Each step is one pull request, as usual.
    ([`../research/2026-12-17-nats-spike.md`](../research/2026-12-17-nats-spike.md)).
 1. `internal/events`: the embedded server, the stream, append with the expected sequence, the message envelope, the
    projection runner, the `storage.sync` setting, and the server in the app and in `/readyz`.
-2. Backups of the stream (a snapshot next to the database's, also in `backup.sh`'s archive), with the first events.
+2. Backups of the stream: a snapshot next to the database's, also in `backup.sh`'s archive; `fibre-recorder restore`;
+   the control socket for `fibre-recorder backup` (decision 45).
 3. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor. The recording tables go.
 4. People, devices, playlist memberships; the `secrets` and `idempotency` buckets.
 5. `GET /api/v1/events`; then Fibre Tuner uses it.

@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -24,6 +24,7 @@ import (
 	"fibre-recorder/internal/buildinfo"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/control"
 	"fibre-recorder/internal/discovery"
 	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/events"
@@ -92,7 +93,7 @@ func Serve(ctx context.Context, o Options) error {
 	if err := folder("recordings", cfg.Paths.Recordings, 0o755, log); err != nil {
 		return err
 	}
-	unlock, err := fsutil.Lock(filepath.Join(cfg.Paths.Data, "server.lock"))
+	unlock, err := fsutil.Lock(cfg.LockPath())
 	switch {
 	case errors.Is(err, fsutil.ErrLocked):
 		return fmt.Errorf("another server is running with the data folder %s", cfg.Paths.Data)
@@ -139,13 +140,25 @@ func Serve(ctx context.Context, o Options) error {
 	current.Store(&cfg)
 
 	ctx, cancel := context.WithCancel(ctx)
-	backupDone := make(chan struct{})
-	go func() {
-		defer close(backupDone)
-		backup.Run(ctx, clock.Real{}, st, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)
-	}()
-	// Runs before the deferred st.Close: no snapshot may outlive the database.
-	defer func() { cancel(); <-backupDone }()
+	snapshots := &backup.Both{DB: st, Events: evlog}
+	var snapshotters sync.WaitGroup
+	snapshotters.Go(func() {
+		backup.Run(ctx, clock.Real{}, snapshots, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)
+	})
+	// Commands next to the server, such as `fibre-recorder backup`, come in
+	// here. Without the socket, they don't reach the server, but it runs.
+	if ln, err := control.Listen(cfg.SocketPath()); err != nil {
+		log.Warn("commands such as backup can't reach the server", "err", err)
+	} else {
+		snapshotters.Go(func() {
+			control.Serve(ctx, ln, control.Handlers{Backup: func(ctx context.Context) (string, error) {
+				return backup.Once(ctx, clock.Real{}, snapshots, cfg.BackupDir(), current.Load().Backup.Keep)
+			}}, log)
+		})
+	}
+	// Runs before the deferred Closes: no snapshot may outlive the database
+	// or the event log.
+	defer func() { cancel(); snapshotters.Wait() }()
 
 	// One egress client for every fetch: it holds the connection pools.
 	fetcher := egress.New(egress.Options{
