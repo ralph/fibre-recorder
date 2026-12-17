@@ -3,6 +3,9 @@ package events
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -122,4 +125,51 @@ func tarOf(t *testing.T, files map[string]string) []byte {
 	}
 	tw.Close()
 	return buf.Bytes()
+}
+
+// More than the server sends before it waits for an answer (8 MiB), in
+// chunks that don't compress: the flow control is used.
+func TestSnapshotOfMoreThanAWindow(t *testing.T) {
+	ctx := t.Context()
+	l := open(t, t.TempDir())
+	noise := make([]byte, 3<<10)
+	var last uint64
+	for i := range 3500 {
+		rand.Read(noise)
+		data, _ := json.Marshal(map[string]string{"noise": base64.StdEncoding.EncodeToString(noise)})
+		r := fmt.Sprintf("r%04d", i)
+		seq, err := l.Append(ctx, last, commit("c"+r, Event{Topic: "recording", ID: r, Kind: "booked", Data: data}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = seq
+	}
+	var buf bytes.Buffer
+	if err := l.Snapshot(ctx, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if n := tarSize(t, buf.Bytes(), "RECORDER.arc.s2"); n < 9<<20 {
+		t.Fatalf("the stream's archive has %d bytes: too few to need flow control", n)
+	}
+	r := open(t, t.TempDir())
+	if err := r.Restore(ctx, bytes.NewReader(buf.Bytes())); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastSeq(t, r); got != last {
+		t.Fatalf("restored up to %d, want %d", got, last)
+	}
+}
+
+func tarSize(t *testing.T, data []byte, name string) int64 {
+	t.Helper()
+	tr := tar.NewReader(bytes.NewReader(data))
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if h.Name == name {
+			return h.Size
+		}
+	}
 }

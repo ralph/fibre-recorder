@@ -76,6 +76,11 @@ type Log struct {
 
 	mu        sync.Mutex
 	followers []*Follower
+
+	// purging keeps Forget and Snapshot apart: a snapshot copies the stream
+	// message by message, and a purge meanwhile could leave a recording in
+	// it only in part.
+	purging sync.Mutex
 }
 
 // Event is one thing that happened to one thing: a recording, a person, a
@@ -308,6 +313,8 @@ func (l *Log) Forget(ctx context.Context, topic, id string) error {
 			return err
 		}
 	}
+	l.purging.Lock()
+	defer l.purging.Unlock()
 	return l.stream.Purge(ctx, jetstream.WithPurgeSubject(subject(topic, id, ">")))
 }
 

@@ -40,6 +40,11 @@ if [ "$(docker inspect --format '{{.State.Running}}' "$container")" = true ]; th
 	snapshot=$(docker exec "$container" fibre-recorder backup) || log "no snapshot now, so the newest daily one"
 	snapshot=${snapshot##*/}
 fi
+if [ -z "$snapshot" ]; then # the newest complete pair, else the newest database alone (from before the event log)
+	for f in "$data"/backups/fibre-recorder-*.db; do
+		[ -e "$f" ] && [ -e "${f%.db}.events" ] && snapshot=${f##*/}
+	done
+fi
 if [ -z "$snapshot" ]; then
 	for f in "$data"/backups/fibre-recorder-*.db; do
 		[ -e "$f" ] && snapshot=${f##*/}

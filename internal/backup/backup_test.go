@@ -280,3 +280,33 @@ func TestRotateTakesTheEventsAlong(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+func TestRotateTakesTheEventsOfAFutureSnapshotAlong(t *testing.T) {
+	dir := t.TempDir()
+	// A clock that was once ahead left a newer-looking pair.
+	for _, n := range []string{Name(t0), Name(t0.Add(30 * Interval))} {
+		touch(t, dir, n)
+		touch(t, dir, filepath.Base(EventsPath(n)))
+	}
+	if err := Rotate(dir, 1, Name(t0)); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Errorf("left %v, want only the pair just written", entries)
+	}
+}
+
+func TestBothReplacesALoneEventsSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, Name(t0))
+	if err := os.WriteFile(EventsPath(dest), []byte("left by a crash"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Both{DB: fileSnapshotter{make(chan string, 1)}, Events: fakeEvents{}}).Snapshot(t.Context(), dest); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(EventsPath(dest)); string(b) != "events" {
+		t.Errorf("events snapshot %q", b)
+	}
+}

@@ -89,16 +89,22 @@ func Serve(ctx context.Context, ln net.Listener, h Handlers, log *slog.Logger) {
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	// A snapshot that is being taken ends before the database and the
 	// event log close.
+	shutdown := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(shutdown)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		if srv.Shutdown(ctx) != nil {
 			srv.Close()
 		}
 	})
-	defer stop()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("control socket", "err", err)
+	}
+	// Serve returns as soon as the socket closes; Shutdown, once the
+	// requests have ended.
+	if !stop() {
+		<-shutdown
 	}
 }
 

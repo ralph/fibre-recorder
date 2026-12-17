@@ -57,7 +57,11 @@ docker compose stop
 code=$(docker inspect --format '{{.State.ExitCode}}' fibre-recorder-test)
 [ "$code" = 0 ] || fail "exit code $code after a stop"
 [ -e config/fibre-recorder.sock ] && fail "the socket stayed"
+# Only what is in the archive: its pair, no live database or event log.
+rm -rf config/backups config/events config/fibre-recorder.db*
+tar -xzf "$archive" config/backups
 docker compose run --rm -T fibre-recorder restore "${snapshot##*/}" | grep -q '^restored ' || fail "restore"
+[ -d config/events ] || fail "restore made no event log"
 docker compose up --detach --wait --wait-timeout 90 || fail "no start after a restore"
 docker compose stop
 

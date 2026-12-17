@@ -84,3 +84,24 @@ func SyncFolder(dir string) {
 		d.Close()
 	}
 }
+
+// SyncTree brings every file and folder under dir to the disk.
+func SyncTree(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && !d.Type().IsRegular() {
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		err = f.Sync()
+		if d.IsDir() {
+			err = nil // not every file system syncs a folder
+		}
+		return errors.Join(err, f.Close())
+	})
+}

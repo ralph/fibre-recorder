@@ -64,6 +64,8 @@ func (l *Log) request(ctx context.Context, subject string, body any, v interface
 
 // Snapshot writes every stream of the log to w, while it takes events.
 func (l *Log) Snapshot(ctx context.Context, w io.Writer) error {
+	l.purging.Lock()
+	defer l.purging.Unlock()
 	tw := tar.NewWriter(w)
 	names := l.js.StreamNames(ctx)
 	for name := range names.Name() {

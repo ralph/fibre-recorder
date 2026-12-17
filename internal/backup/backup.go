@@ -54,15 +54,19 @@ type Events interface {
 type Both struct {
 	DB     Snapshotter
 	Events Events
-	mu     sync.Mutex // one pair at a time: a second one in the same second finds the first complete
 }
 
 // Snapshot writes the database's snapshot to dest and the event log's next
 // to it (EventsPath).
 func (b *Both) Snapshot(ctx context.Context, dest string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	if _, err := os.Lstat(dest); err == nil {
+		return &fs.PathError{Op: "create", Path: dest, Err: fs.ErrExist}
+	}
 	events := EventsPath(dest)
+	// One without its database is what a crash left: it goes.
+	if err := os.Remove(events); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	var buf bytes.Buffer // a few MB for years of recordings
 	if err := b.Events.Snapshot(ctx, &buf); err != nil {
 		return err
@@ -153,6 +157,9 @@ func Rotate(dir string, keep int, protect string) error {
 		if err := os.Remove(filepath.Join(dir, n)); err != nil {
 			return err
 		}
+		if err := os.Remove(EventsPath(filepath.Join(dir, n))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 		excess--
 	}
 	if len(kept) == 0 {
@@ -163,7 +170,7 @@ func Rotate(dir string, keep int, protect string) error {
 		if n >= oldest {
 			break
 		}
-		if err := os.Remove(filepath.Join(dir, n)); err != nil {
+		if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -180,6 +187,11 @@ func NextDue(newest, now time.Time) time.Duration {
 
 // Once takes a snapshot now and, if keep > 0, rotates. It returns the path.
 func Once(ctx context.Context, clk clock.Clock, s Snapshotter, dir string, keep int) (string, error) {
+	// One at a time in a process, rotation included: the daily snapshot and
+	// one asked for through the socket may meet. A second one in the same
+	// second finds the first complete.
+	onceMu.Lock()
+	defer onceMu.Unlock()
 	dest := filepath.Join(dir, Name(clk.Now()))
 	if err := s.Snapshot(ctx, dest); errors.Is(err, fs.ErrExist) {
 		return dest, nil // taken this second already, e.g. by the server and `fibre-recorder backup` at once
@@ -193,6 +205,8 @@ func Once(ctx context.Context, clk clock.Clock, s Snapshotter, dir string, keep 
 	}
 	return dest, nil
 }
+
+var onceMu sync.Mutex
 
 // Run takes a snapshot whenever the newest one is a day old, until ctx ends.
 // keep is read before each snapshot, so a config reload takes effect; while

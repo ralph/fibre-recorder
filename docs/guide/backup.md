@@ -36,7 +36,7 @@ The recordings are ordinary files. If you want to keep them, back them up as wel
    Without Docker: `fibre-recorder restore …`, as the user the recorder runs as (on Linux `sudo -u fibre-recorder fibre-recorder restore …`).
 3. Start the recorder: `docker compose up -d`.
 
-Recordings made after that copy are still there as files, but the recorder doesn't know them any more. If the restore fails, everything stays as it was.
+Recordings made after that copy are still there as files, but the recorder doesn't know them any more. If the restore fails, everything stays as it was. If it was interrupted, say by a power cut, the next one says so: what was there before is in `fibre-recorder.db.old` and `events.old` in the data folder.
 
 **From an archive of `backup.sh`:** it has `compose.yaml` and the data folder, with one copy instead of the database and the event log. Stop the recorder, unpack the archive in the folder with `compose.yaml` (`tar -xzf fibre-recorder-….tar.gz`), give the data folder back to the user the recorder runs as (`chown -R 1026:100 config`, with your numbers), then go on with step 2, with the copy from the archive.
 

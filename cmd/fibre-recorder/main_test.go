@@ -156,6 +156,17 @@ func TestRestoreCommand(t *testing.T) {
 	if code, _, _ := runCmd(t, append(append([]string{"restore"}, flags...), "fibre-recorder-19700101T000000Z.db")...); code != 1 {
 		t.Errorf("restore of a snapshot that isn't there: exit %d", code)
 	}
+	if code, _, errOut := runCmd(t, append(append([]string{"restore"}, flags...), db)...); code != 1 || !strings.Contains(errOut, "the database itself") {
+		t.Errorf("restore of the live database: exit %d: %s", code, errOut)
+	}
+	// What an interrupted restore left is looked at first.
+	if err := os.Mkdir(filepath.Join(dir, "events.old"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runCmd(t, append(append([]string{"restore"}, flags...), snapshot)...); code != 1 || !strings.Contains(errOut, "interrupted") {
+		t.Errorf("restore after an interrupted one: exit %d: %s", code, errOut)
+	}
+	os.Remove(filepath.Join(dir, "events.old"))
 	code, out, errOut = runCmd(t, append(append([]string{"restore"}, flags...), snapshot)...)
 	if code != 0 {
 		t.Fatalf("restore: exit %d: %s", code, errOut)

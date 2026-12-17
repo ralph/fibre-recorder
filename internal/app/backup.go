@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/clock"
@@ -71,7 +72,7 @@ func lockStopped(cfg config.Config, locked string) (func(), error) {
 
 // Restore puts a snapshot of the database and the event log in place of
 // both, while the server is stopped. snapshot is a database snapshot, by
-// path or by its name in the backups folder; its event log's snapshot goes
+// its name in the backups folder or by a path with a folder; its event log's snapshot goes
 // with it. A database snapshot without one, such as the copy taken before an
 // update changed the database, leaves the event log as it is. If Restore
 // fails, what was there stays.
@@ -84,8 +85,11 @@ func Restore(ctx context.Context, o Options, snapshot string, out io.Writer) err
 	if !strings.HasSuffix(snapshot, ".db") {
 		snapshot += ".db"
 	}
-	if _, err := os.Stat(snapshot); errors.Is(err, fs.ErrNotExist) && !strings.ContainsRune(snapshot, os.PathSeparator) {
+	if !strings.ContainsRune(snapshot, os.PathSeparator) {
 		snapshot = filepath.Join(cfg.BackupDir(), snapshot)
+	}
+	if same, err := samePath(snapshot, cfg.DatabasePath()); err == nil && same {
+		return errors.New("that is the database itself: name a snapshot in the backups folder")
 	}
 	unlock, err := lockStopped(cfg, "stop the server first")
 	if err != nil {
@@ -93,31 +97,40 @@ func Restore(ctx context.Context, o Options, snapshot string, out io.Writer) err
 	}
 	defer unlock()
 
-	// Is it a database this recorder can open?
+	// What an interrupted restore moved aside stays until somebody looks.
+	live := cfg.DatabasePath()
+	for _, f := range []string{live + ".old", cfg.EventsDir() + ".old"} {
+		if _, err := os.Lstat(f); err == nil {
+			return fmt.Errorf("an earlier restore was interrupted: %s is what was there before it; move it back or delete it, then try again", f)
+		}
+	}
+
+	// A database this recorder can open, copied as SQLite sees it (with
+	// what a -wal file next to it holds), next to the live one.
 	st, err := store.OpenExisting(ctx, snapshot)
 	if err != nil {
 		return err
 	}
-	_, err = st.ServerID(ctx)
-	st.Close()
-	if err != nil {
+	if _, err := st.ServerID(ctx); err != nil {
+		st.Close()
 		return fmt.Errorf("%s: %w", snapshot, err)
 	}
-	db, err := os.ReadFile(snapshot)
+	os.Remove(live + ".restoring")
+	defer os.Remove(live + ".restoring")
+	err = st.Snapshot(ctx, live+".restoring")
+	st.Close()
+	if err == nil {
+		err = fsutil.SyncTree(live + ".restoring")
+	}
 	if err != nil {
-		return err
+		return hint(err)
 	}
 
 	// Everything new goes next to what is there, and then takes its place.
-	live := cfg.DatabasePath()
 	moves := []move{
 		{"", live + "-wal"}, // they belong to the database that goes
 		{"", live + "-shm"},
 		{live + ".restoring", live},
-	}
-	defer os.Remove(live + ".restoring")
-	if err := fsutil.ReplaceDurably(live+".restoring", db, 0o600); err != nil {
-		return hint(err)
 	}
 	restoring := cfg.EventsDir() + ".restoring"
 	if err := os.RemoveAll(restoring); err != nil {
@@ -148,12 +161,31 @@ func restoreEvents(ctx context.Context, cfg config.Config, dir, path string) err
 		return err
 	}
 	defer f.Close()
-	ev, err := events.Open(ctx, events.Options{Dir: dir, Sync: cfg.Storage.Sync.Duration})
+	// Synced once at the end, not message by message: the server gives up
+	// on a restore that stalls for 5 s.
+	ev, err := events.Open(ctx, events.Options{Dir: dir, Sync: time.Hour})
 	if err != nil {
 		return err
 	}
-	defer ev.Close()
-	return ev.Restore(ctx, f)
+	err = ev.Restore(ctx, f)
+	ev.Close()
+	if err != nil {
+		return err
+	}
+	return fsutil.SyncTree(dir)
+}
+
+// samePath says whether a and b are the same file.
+func samePath(a, b string) (bool, error) {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false, err
+	}
+	fb, err := os.Stat(b)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(fa, fb), nil
 }
 
 // move puts next in the place of live. Without next, live only goes.
@@ -161,40 +193,36 @@ type move struct{ next, live string }
 
 // swap makes all moves or none. What was live is moved aside first and
 // deleted only once every move is made; if one fails, the moves made are
-// undone.
+// undone. A crash in between leaves the .old files, and Restore refuses to
+// go on until somebody has looked at them.
 func swap(moves []move) error {
 	type done struct {
 		m             move
 		aside, placed bool
 	}
 	var made []done
-	undo := func() {
+	undo := func(err error) error {
 		for _, d := range slices.Backward(made) {
 			if d.placed {
-				os.Rename(d.m.live, d.m.next)
+				err = errors.Join(err, os.Rename(d.m.live, d.m.next))
 			}
 			if d.aside {
-				os.Rename(d.m.live+".old", d.m.live)
+				err = errors.Join(err, os.Rename(d.m.live+".old", d.m.live))
 			}
 		}
+		return err
 	}
 	for _, m := range moves {
 		d := done{m: m}
-		if err := os.RemoveAll(m.live + ".old"); err != nil {
-			undo()
-			return err
-		}
 		err := os.Rename(m.live, m.live+".old")
 		d.aside = err == nil
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			undo()
-			return err
+			return undo(err)
 		}
 		if m.next != "" {
 			if err := os.Rename(m.next, m.live); err != nil {
 				made = append(made, d)
-				undo()
-				return err
+				return undo(err)
 			}
 			d.placed = true
 		}
