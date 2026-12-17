@@ -126,6 +126,9 @@ func (p *Proxy) Grant(master []byte, header http.Header) (proxyURL string, revok
 // Close stops the proxy and ends every grant.
 func (p *Proxy) Close() error {
 	p.stop()
+	// Serve may not have started yet; then the server doesn't know the
+	// listener, and would only close it once it starts.
+	p.ln.Close()
 	return p.srv.Close()
 }
 

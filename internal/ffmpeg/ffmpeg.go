@@ -46,9 +46,9 @@ type Tools struct {
 	clock           clock.Clock
 }
 
-// MinVersion is the oldest ffmpeg that does what we need: its HLS reader
-// has -extension_picky (also 6.1.2, but not the 6.1.1 of Ubuntu 24.04).
-var MinVersion = [3]int{7, 1, 1}
+// MinVersion is the oldest ffmpeg we support: the image's, which the tests
+// run with (decision 43).
+var MinVersion = [3]int{9, 1, 0}
 
 // Find looks for ffmpeg and ffprobe in the PATH, and checks ffmpeg's version.
 func Find(c clock.Clock) (*Tools, error) {

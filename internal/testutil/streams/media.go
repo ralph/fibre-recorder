@@ -3,6 +3,7 @@ package streams
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -166,8 +167,28 @@ func Frames(t testing.TB, media []byte, args ...string) int {
 // Tracks lists codec and width or channels of each stream in media.
 func Tracks(t testing.TB, media []byte, args ...string) string {
 	t.Helper()
-	out := FFprobe(t, media, append(args, "-show_entries", "stream=codec_name,width,channels", "-of", "default=nw=1:nk=1")...)
-	return strings.Join(strings.Fields(out), " ")
+	// JSON: ffprobe 8.0 lists a programme's streams again under stream=.
+	out := FFprobe(t, media, append(args, "-show_entries", "stream=codec_name,width,channels", "-of", "json")...)
+	var answer struct {
+		Streams []struct {
+			Codec    string `json:"codec_name"`
+			Width    int
+			Channels int
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &answer); err != nil {
+		t.Fatal(err)
+	}
+	var fields []string
+	for _, s := range answer.Streams {
+		fields = append(fields, s.Codec)
+		for _, n := range []int{s.Width, s.Channels} {
+			if n != 0 {
+				fields = append(fields, strconv.Itoa(n))
+			}
+		}
+	}
+	return strings.Join(fields, " ")
 }
 
 // FFprobe runs ffprobe on media and returns its answer.

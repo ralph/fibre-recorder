@@ -85,10 +85,11 @@ sequence numbers, a segment cut short, an added Dolby track) stay as tests of th
    offsets of the index alike (steps 5 and 6, as built).
 7. **The old path stays until the new one has passed the same tests,** then it is deleted. Recordings made before
    keep working; nothing has to be made again.
-8. **ffmpeg 7.1.1 is the oldest supported** (owner, 17 December 2026; it was 6.1). Step 4 needs HLS options that
-   6.1.1 (Ubuntu 24.04's) lacks, and a minimum is simpler than asking ffmpeg what it can do. The recorder checks
-   the version at start. The image keeps Debian's ffmpeg (7.1 with Debian's security updates): FFmpeg 9 would
-   also check HTTPS certificates by default, but the egress proxy does that anyway (step 4).
+8. **ffmpeg 9.1 is the oldest supported** (owner, 17 December 2026; it was 6.1, then briefly 7.1.1). The image
+   is Debian forky with its ffmpeg 9.1, and CI runs the tests with the same one (decision 43). A minimum is
+   simpler than asking ffmpeg what it can do, and older ones behave differently in ways the tests found: 8.0.1
+   lists a programme's streams twice and fails byte-range HLS through the egress proxy. The recorder checks the
+   version at start. FFmpeg 9 also checks HTTPS certificates by default; the egress proxy stays anyway (step 4).
 
 ## Steps
 
@@ -186,8 +187,8 @@ one.
      Anything else ffmpeg asks for (another host, `CONNECT`, an unknown number) is refused, so an address the
      rewrite misses fails closed. The whitelist gap is gone with it.
    - Stage A reads the URL with `-protocol_whitelist http,tcp`, `-rw_timeout 15 s`, `-map 0:u` and
-     `-allowed_segment_extensions ALL -extension_picky 0` (providers name segments `.seg` or not at all; hence
-     ffmpeg 7.1.1, decision 8). Pieces every 0.5 s: every HLS segment starts with a keyframe anyway. ffmpeg's log is redacted to `scheme://host` per address before it's kept; an
+     `-allowed_segment_extensions ALL -extension_picky 0` (providers name segments `.seg` or not at all; hence a
+     minimum, decision 8). Pieces every 0.5 s: every HLS segment starts with a keyframe anyway. ffmpeg's log is redacted to `scheme://host` per address before it's kept; an
      address there ends at white space, since a quote may be part of it.
    - ffmpeg starts three segments from the live edge. The source adds up their durations, and a run starts that
      long before the playlist came. Runs are undated: the window ends by our clock.
