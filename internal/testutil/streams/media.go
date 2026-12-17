@@ -3,6 +3,7 @@ package streams
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -23,12 +24,17 @@ type Media struct {
 	Size  string // default 320x180
 	// Channels of the audio, default 2.
 	Channels int
-	Length   time.Duration
+	// Dolby adds a second audio track in AC-3, a higher tone.
+	Dolby  bool
+	Length time.Duration
 	// Segment is the HLS segment length, default 2 s. Pictures have a
 	// keyframe every second.
 	Segment time.Duration
 	Lead    time.Duration // how much earlier the sound starts
-	FMP4    bool          // HLS segments are fMP4 instead of MPEG-TS
+	// Hole leaves the sound out from Hole[0] to Hole[1], keeping its
+	// timestamps: the pictures go on.
+	Hole [2]time.Duration
+	FMP4 bool // HLS segments are fMP4 instead of MPEG-TS
 	// Packed makes HLS segments packed audio (bare AAC with ID3 tags), for
 	// programmes without video.
 	Packed bool
@@ -98,6 +104,20 @@ func (m Media) args() []string {
 	if audio != "none" {
 		in = append(in, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
 		out = append(out, "-c:a", audio, "-ac", strconv.Itoa(cmp.Or(m.Channels, 2)), "-b:a", "128k", "-metadata:s:a:0", "language=deu")
+		if m.Hole[1] > 0 {
+			out = append(out, "-af", fmt.Sprintf("aselect=not(between(t\\,%s\\,%s))", seconds(m.Hole[0]), seconds(m.Hole[1])))
+		}
+	}
+	if m.Dolby {
+		in = append(in, "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000")
+		n := 0
+		for _, a := range in {
+			if a == "-i" {
+				out = append(out, "-map", strconv.Itoa(n))
+				n++
+			}
+		}
+		out = append(out, "-c:a:1", "ac3", "-ac:a:1", "2", "-metadata:s:a:1", "language=eng")
 	}
 	return append(append(in, out...), "-t", seconds(m.Length))
 }
@@ -109,6 +129,18 @@ func seconds(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), '
 func ffmpeg(t testing.TB, args ...string) []byte {
 	t.Helper()
 	return run(t, "ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, args...)...)
+}
+
+// Last is the time of the last packet of the streams sel picks ("v", "a").
+func Last(t testing.TB, media []byte, sel string) time.Duration {
+	t.Helper()
+	var last float64
+	for _, f := range strings.Fields(FFprobe(t, media, "-select_streams", sel, "-show_entries", "packet=pts_time", "-of", "csv=p=0")) {
+		if v, err := strconv.ParseFloat(strings.Trim(f, ","), 64); err == nil {
+			last = max(last, v)
+		}
+	}
+	return time.Duration(last * float64(time.Second))
 }
 
 // Frames decodes media and returns how many pictures its first video has.
@@ -129,8 +161,28 @@ func Frames(t testing.TB, media []byte, args ...string) int {
 // Tracks lists codec and width or channels of each stream in media.
 func Tracks(t testing.TB, media []byte, args ...string) string {
 	t.Helper()
-	out := FFprobe(t, media, append(args, "-show_entries", "stream=codec_name,width,channels", "-of", "default=nw=1:nk=1")...)
-	return strings.Join(strings.Fields(out), " ")
+	// JSON: ffprobe 8.0 lists a programme's streams again under stream=.
+	out := FFprobe(t, media, append(args, "-show_entries", "stream=codec_name,width,channels", "-of", "json")...)
+	var answer struct {
+		Streams []struct {
+			Codec    string `json:"codec_name"`
+			Width    int
+			Channels int
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &answer); err != nil {
+		t.Fatal(err)
+	}
+	var fields []string
+	for _, s := range answer.Streams {
+		fields = append(fields, s.Codec)
+		for _, n := range []int{s.Width, s.Channels} {
+			if n != 0 {
+				fields = append(fields, strconv.Itoa(n))
+			}
+		}
+	}
+	return strings.Join(fields, " ")
 }
 
 // FFprobe runs ffprobe on media and returns its answer.

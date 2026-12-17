@@ -97,6 +97,11 @@ func (f *fakeRunner) Start(dir string, inputs []ffmpeg.Format, _ []ffmpeg.Track)
 	return p, nil
 }
 
+// Cut isn't faked: the fakes have no MPEG-TS that Probe takes.
+func (f *fakeRunner) Cut(string, ffmpeg.CutStreams) (ffmpeg.Cutter, error) {
+	return nil, errors.New("no cutting in fakes")
+}
+
 type fakeProcess struct {
 	dir  string
 	slow time.Duration

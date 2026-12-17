@@ -60,6 +60,14 @@ type Segment struct {
 
 // Process is a running ffmpeg that writes segments to a folder.
 type Process interface {
+	Pipe
+	// Segments are the segments finished so far. They're only ever added
+	// to. Not safe for concurrent use.
+	Segments() ([]Segment, error)
+}
+
+// Pipe is an ffmpeg process that reads its input from pipes.
+type Pipe interface {
 	// Write hands over input. It copies nothing: don't change data later.
 	Write(input int, data []byte) error
 	// Finish ends the input. ffmpeg writes what it still has, within 15 s.
@@ -69,9 +77,6 @@ type Process interface {
 	// was because of Finish and nothing went wrong.
 	Done() <-chan struct{}
 	Err() error
-	// Segments are the segments finished so far. They're only ever added
-	// to. Not safe for concurrent use.
-	Segments() ([]Segment, error)
 }
 
 type process struct {
@@ -92,9 +97,23 @@ type process struct {
 
 // Start records tracks from inputs to segments in dir, which must exist.
 func (t *Tools) Start(dir string, inputs []Format, tracks []Track) (Process, error) {
+	p, err := t.start(dir, len(inputs), args(inputs, tracks), nil)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// start runs ffmpeg in dir with inputs pipes: pipe:0, then pipe:3 and on.
+// What it logs goes through log, if that isn't nil, which passes on what
+// is worth keeping for an error.
+func (t *Tools) start(dir string, inputs int, args []string, log func(keep io.Writer) io.Writer) (*process, error) {
 	p := &process{clock: t.clock, dir: dir, finished: make(chan struct{}), done: make(chan struct{})}
-	p.cmd = exec.Command(t.ffmpeg, args(inputs, tracks)...)
+	p.cmd = exec.Command(t.ffmpeg, args...)
 	p.cmd.Dir, p.cmd.Env, p.cmd.Stderr = dir, t.env, &p.stderr
+	if log != nil {
+		p.cmd.Stderr = log(&p.stderr)
+	}
 	// Its own process group: a Ctrl-C in our terminal mustn't reach it, and
 	// what it starts goes with it.
 	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

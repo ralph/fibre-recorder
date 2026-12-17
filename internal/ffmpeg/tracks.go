@@ -76,7 +76,7 @@ func Tracks(inputs [][]Stream, programme []int) (tracks []Track, skipped []Skipp
 				why = WhyKind
 			case input == 0 && len(inputs) > 1:
 				why = WhyTwice
-			case s.SampleRate == 0 || s.Channels == 0:
+			case !s.HasFormat():
 				why = WhySilent
 			}
 			if why != "" {
@@ -95,7 +95,20 @@ func Tracks(inputs [][]Stream, programme []int) (tracks []Track, skipped []Skipp
 	return tracks, skipped, nil
 }
 
-func usableVideo(s Stream) bool { return s.Type == "video" && !s.Cover && s.Width > 0 && s.Height > 0 }
+func usableVideo(s Stream) bool { return s.Type == "video" && s.HasFormat() }
+
+// HasFormat reports whether ffprobe knows the format of an audio or video
+// stream: the size of a picture (that isn't a cover), the rate and channels
+// of sound.
+func (s Stream) HasFormat() bool {
+	switch s.Type {
+	case "video":
+		return !s.Cover && s.Width > 0 && s.Height > 0
+	case "audio":
+		return s.SampleRate > 0 && s.Channels > 0
+	}
+	return false
+}
 
 func belongs(s Stream, programme []int) bool {
 	return programme == nil || slices.Contains(programme, s.ID)

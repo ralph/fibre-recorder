@@ -34,19 +34,38 @@ jobs:
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
       - run: go vet ./...
       - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
-      - name: ffmpeg for the synthetic test streams
-        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ffmpeg
-      - run: go test -race ./...
-      - name: Everything that can happen to a recording, three steps deep
-        run: go test ./internal/scheduler -run TestExplore
-        env:
-          FIBRE_EXPLORE: "3"
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: OpenAPI lint
         run: npx --yes @redocly/cli@2.91.0 lint api/openapi.yaml
         env:
           REDOCLY_TELEMETRY: "off"
           REDOCLY_SUPPRESS_UPDATE_NOTICE: "true"
+
+  # The tests run with the image's ffmpeg (decision 43).
+  go-test:
+    runs-on: ubuntu-latest
+    container: debian:forky-slim
+    env:
+      GOFLAGS: -buildvcs=false # no git in the container
+    steps:
+      - name: ffmpeg, and a C compiler for -race
+        run: apt-get update -q && apt-get install -qy --no-install-recommends ca-certificates ffmpeg gcc libc6-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - run: ffmpeg -version | head -1
+      # The recorder's live tests replay streams faster than real time and
+      # need the machine to themselves: with the other packages encoding
+      # test media at the same time, ffmpeg falls behind and the recorder
+      # drops input, as it must live.
+      - run: go test -race $(go list ./... | grep -v /internal/recorder$)
+      - run: go test -race ./internal/recorder
+      - name: Everything that can happen to a recording, three steps deep
+        run: go test ./internal/scheduler -run TestExplore
+        env:
+          FIBRE_EXPLORE: "3"
 
   image:
     strategy:

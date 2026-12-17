@@ -62,8 +62,10 @@ type loop struct {
 	feed     *feed
 	left     *read            // what the last connection still had for us
 	audio    bool             // the separate audio came too late for this run
-	split    *mpegts.Splitter // of the connection; nil for fMP4
-	opened   time.Time        // when split began
+	split    *mpegts.Splitter // of the connection, for MPEG-TS with separate audio
+	cut      *cutting         // of the connection, for any other MPEG-TS
+	cuts     int              // how many there were
+	opened   time.Time        // when split or cut began
 	retry    <-chan time.Time
 	failures int
 
@@ -116,6 +118,9 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 		}
 		if err == nil {
 			before, err = Reconcile(job.Dir)
+		}
+		if err == nil {
+			err = os.RemoveAll(filepath.Join(job.Dir, runsDir, cutDir)) // left by a crash
 		}
 		if err == nil {
 			break
@@ -171,8 +176,12 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 			l.broken(Internal, l.cur.proc.Err())
 		case <-timer:
 			timer = l.Clock.After(tick)
+			if err := l.stageA(); err != nil {
+				l.broken(Internal, err)
+				break
+			}
 			l.startRun()
-			if l.split != nil && l.cur == nil && l.Clock.Now().Sub(l.opened) >= keyframeTime {
+			if (l.split != nil || l.cut != nil) && l.cur == nil && l.Clock.Now().Sub(l.opened) >= keyframeTime {
 				l.broken(Internal, fmt.Errorf("%w: no keyframe", ffmpeg.ErrNoMedia))
 			}
 			if l.update() {
@@ -343,11 +352,15 @@ func (l *loop) chunk(c read) error {
 			l.newRun(c, 0, nil)
 		}
 		err = l.cur.add(source.Main, c.Init, c.Data)
-	} else {
+	} else if c.info.SeparateAudio {
+		// Until ffmpeg reads HLS itself (step 4 of the ffmpeg-first plan):
+		// pieces would start at zero, and the audio wouldn't fit them.
 		if l.split == nil {
 			l.split, l.opened = &mpegts.Splitter{}, l.Clock.Now()
 		}
 		err = l.parts(c, l.split.Push(c.Data))
+	} else {
+		err = l.cutChunk(c)
 	}
 	if err == nil {
 		l.startRun()
@@ -395,9 +408,14 @@ func offsetIn(data, part []byte) time.Duration {
 
 // newRun begins a run with the media at an offset in c.
 func (l *loop) newRun(c read, offset time.Duration, programme []int) {
-	offset = min(offset, c.Duration)
+	l.begin(c, min(offset, c.Duration), programme)
+}
+
+// begin begins a run with media that starts at an offset in c: a segment
+// comes once it's over.
+func (l *loop) begin(c read, offset time.Duration, programme []int) {
 	dated := l.dated && !c.Time.IsZero()
-	start := c.at.Add(offset - c.Duration - c.Behind) // a segment comes once it's over
+	start := c.at.Add(offset - c.Duration - c.Behind)
 	if dated {
 		start = c.Time.Add(offset)
 	}
@@ -415,7 +433,7 @@ func (l *loop) newRun(c read, offset time.Duration, programme []int) {
 
 // startRun starts ffmpeg once it's clear what there is to record.
 func (l *loop) startRun() {
-	if l.cur == nil || l.cur.proc != nil || !l.cur.ready(l.Clock.Now(), l.split) {
+	if l.cur == nil || l.cur.proc != nil || !l.cur.ready(l.Clock.Now(), l.formats()) {
 		return
 	}
 	if err := l.launch(); err != nil {
@@ -423,6 +441,18 @@ func (l *loop) startRun() {
 	} else if l.split != nil {
 		l.cur.settle(l.split)
 	}
+}
+
+// formats is what tells the current run whether its tracks have shown their
+// format: nil for fMP4.
+func (l *loop) formats() formats {
+	switch {
+	case l.split != nil:
+		return l.split
+	case l.cut != nil:
+		return l.cut
+	}
+	return nil
 }
 
 // launch starts ffmpeg for the current run, which is gone if that fails.
@@ -450,7 +480,7 @@ func (l *loop) launch() error {
 			l.once(AudioConverted, describeStream(t.Stream))
 		}
 	}
-	for _, s := range r.skipped {
+	for _, s := range slices.Concat(r.left, r.skipped) {
 		d := describeStream(s.Stream)
 		d["why"] = s.Why
 		l.once(TrackSkipped, d)
@@ -468,6 +498,7 @@ func (l *loop) endStream() {
 		}
 		l.split = nil
 	}
+	l.endCut()
 	l.endRun()
 }
 
