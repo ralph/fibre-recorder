@@ -41,6 +41,11 @@ type Media struct {
 	// Packed makes HLS segments packed audio (bare AAC with ID3 tags), for
 	// programmes without video.
 	Packed bool
+	// LATM puts AAC in MPEG-TS as DVB broadcasts do, which tells its format
+	// only every 20 frames.
+	LATM bool
+	// GOP is the pictures from one keyframe to the next, default 25.
+	GOP int
 }
 
 // TS is the programme as one MPEG-TS stream.
@@ -96,7 +101,7 @@ func (m Media) args() []string {
 	var in, out []string
 	if video != "none" {
 		in = append(in, "-itsoffset", seconds(m.Lead), "-f", "lavfi", "-i", "testsrc2=rate=25:size="+cmp.Or(m.Size, "320x180"))
-		out = append(out, "-c:v", video, "-pix_fmt", "yuv420p", "-g", "25")
+		out = append(out, "-c:v", video, "-pix_fmt", "yuv420p", "-g", strconv.Itoa(cmp.Or(m.GOP, 25)))
 		switch video {
 		case "libx264":
 			out = append(out, "-preset", "ultrafast", "-sc_threshold", "0")
@@ -110,6 +115,9 @@ func (m Media) args() []string {
 	if audio != "none" {
 		in = append(in, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
 		out = append(out, "-c:a", audio, "-ac", strconv.Itoa(cmp.Or(m.Channels, 2)), "-b:a", "128k", "-metadata:s:a:0", "language=deu")
+		if m.LATM {
+			out = append(out, "-mpegts_flags", "latm")
+		}
 		if m.Hole[1] > 0 {
 			out = append(out, "-af", fmt.Sprintf("aselect=not(between(t\\,%s\\,%s))", seconds(m.Hole[0]), seconds(m.Hole[1])))
 		}

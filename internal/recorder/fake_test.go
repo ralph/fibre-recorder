@@ -78,9 +78,17 @@ type fakeRunner struct {
 }
 
 func (f *fakeRunner) Probe(_ ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error) {
-	s := ffmpeg.Stream{Type: "video", Height: 720, TimeBase: "1/90000"}
+	s := ffmpeg.Stream{Type: "video", Height: 720, TimeBase: "1/90000", Packets: 1}
 	format, _, _ := strings.Cut(string(parts[0]), ";")
-	if _, err := fmt.Sscan(format, &s.Codec, &s.Width); err != nil {
+	var width string
+	if _, err := fmt.Sscan(format, &s.Codec, &width); err != nil {
+		return nil, ffmpeg.ErrNoMedia
+	}
+	if width == "?" { // packets, but ffprobe can't tell their format
+		s.Height = 0
+		return []ffmpeg.Stream{s}, nil
+	}
+	if _, err := fmt.Sscan(width, &s.Width); err != nil {
 		return nil, ffmpeg.ErrNoMedia
 	}
 	return []ffmpeg.Stream{s}, nil

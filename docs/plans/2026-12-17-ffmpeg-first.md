@@ -126,6 +126,10 @@ one.
    - Stage A keeps each stream's codec from when it started. After a codec change on the same PID (MP2 to AAC,
      H.264 to HEVC) its pieces hold the new media labelled with the old codec: ffprobe finds packets but no format.
      Go then starts stage A again; what it still had is lost, and the gap before the next run is unknown.
+     Packets without a format aren't always a change: LATM sound (AAC as DVB broadcasts it) tells its format only
+     every so many frames, and a short piece may hold none of them. Go holds such pieces back until a later one
+     shows the format, and hands them on then. Only after two pieces and 2 s without it does it count the codec
+     as changed (`maxDoubt`). Before, a public LATM channel lost 28 s in 15 minutes this way, without a warning.
    - A stream Go's probe didn't have shows in stage A's log: in its list of the input's streams (ffmpeg's own probe
      may reach further), or later as "New audio stream". Go then lets stage A finish and starts it again with the
      next chunk; the gap is unknown.

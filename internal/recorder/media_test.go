@@ -326,6 +326,30 @@ func TestLiveSoundHole(t *testing.T) {
 	}
 }
 
+// TestLiveLATM records sound that most pieces don't tell the format of: a
+// keyframe every 0.2 s, and LATM's format every 20 frames, 0.43 s. It's one
+// run all the same, without a gap.
+func TestLiveLATM(t *testing.T) {
+	t.Parallel()
+	s := streams.NewServer(t)
+	data := streams.Media{Length: 16 * time.Second, LATM: true, GOP: 5}.TS(t)
+	if tracks := streams.Tracks(t, data); tracks != "h264 320 aac_latm 2" {
+		t.Fatalf("the stream has %s", tracks)
+	}
+	s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 80, Interval: 50 * time.Millisecond})
+	dir, res, events := captureLive(t, s, "/ch1", 6*time.Second)
+	if res.Outcome != Completed || !slices.Contains(events, AudioConverted) {
+		t.Errorf("result %+v, events %v", res, events)
+	}
+	runs, err := LoadRuns(dir)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("%d runs, %v", len(runs), err)
+	}
+	if _, tracks := probeRun(t, runs[0]); tracks != "h264 320 aac 2" {
+		t.Errorf("tracks %s", tracks)
+	}
+}
+
 func TestLiveRadio(t *testing.T) {
 	t.Parallel()
 	s := streams.NewServer(t)
