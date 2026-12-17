@@ -108,7 +108,9 @@ paths:
 
         Ids are stream positions. With `Last-Event-ID`, the server sends the
         current state of each recording that changed since, oldest change
-        first; only the last event of such a batch carries an id. A comment
+        first; only the last event of such a batch carries an id. When
+        nothing changed for this caller, a line with only an id moves its
+        last id on without an event. A comment
         comes every 25 seconds. A running recording's duration and bytes
         aren't events: poll the recording while it records. The channel ends
         when the server stops or the device is revoked; reconnect then

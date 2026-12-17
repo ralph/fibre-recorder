@@ -45,7 +45,7 @@ func (f *fixture) listen(t *testing.T, token, lastID string) <-chan sse {
 			field, value, _ := strings.Cut(sc.Text(), ": ")
 			switch field {
 			case "":
-				if e.kind != "" {
+				if e.kind != "" || e.id != "" { // an id alone is kind ""
 					out <- e
 				}
 				e = sse{}
@@ -165,10 +165,14 @@ func TestEventChannelSeparate(t *testing.T) {
 	bens := f.listen(t, ben, "")
 	until(t, bens, func(e sse) bool { return e.kind == "reset" })
 	adas := f.book(t, ada, channel, "2026-12-14T21:00:00Z")
+	// Not hers to Ben: his id moves on, without an event.
+	if e := until(t, bens, func(sse) bool { return true }); e.kind != "" || e.id == "" {
+		t.Errorf("Ben got %+v", e)
+	}
 	f.do("DELETE", "/api/v1/recordings/"+adas, ada, "")
 	his := f.book(t, ben, channel, "2026-12-14T22:00:00Z")
-	if got := until(t, bens, func(sse) bool { return true }); !about("recording", his)(got) {
-		t.Errorf("Ben first got %+v", got)
+	if got := until(t, bens, func(e sse) bool { return e.kind != "" }); !about("recording", his)(got) {
+		t.Errorf("Ben's first event: %+v", got)
 	}
 }
 

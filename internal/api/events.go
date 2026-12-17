@@ -84,6 +84,9 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accel-Buffering", "no") // proxies like nginx would hold events back
 	w.WriteHeader(http.StatusOK)
 	ch := &channel{w: w, rc: http.NewResponseController(w)}
+	// The connection may serve other requests after this one, and the
+	// server only resets write deadlines with a WriteTimeout.
+	defer ch.rc.SetWriteDeadline(time.Time{})
 	ch.printf("retry: 3000\n\n")
 	pos, err := strconv.ParseUint(r.Header.Get("Last-Event-ID"), 10, 64)
 	if err != nil {
@@ -95,14 +98,17 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 		changed := s.Recordings.Changed() // before Changes, so no change falls in between
 		shown, upTo, ok, err := s.Recordings.Changes(ctx, c.Person.ID, pos)
 		if err != nil {
-			if ctx.Err() == nil {
-				s.internalError(w, r, err) // the headers are out: it only logs
+			if ctx.Err() == nil { // the headers are out: only the log hears of it
+				s.Log.Error("event channel failed", "err", err)
 			}
 			return
 		}
 		if !ok { // load the list now; what changes after it comes here
 			ch.printf("id: %d\n", upTo)
 			ch.event("reset", struct{}{})
+		}
+		if ok && len(shown) == 0 && upTo != pos {
+			ch.printf("id: %d\n\n", upTo) // moves the client on without an event
 		}
 		for i, rec := range shown {
 			if i == len(shown)-1 { // only the batch's last event moves the client on
