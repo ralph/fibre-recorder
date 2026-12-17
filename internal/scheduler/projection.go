@@ -46,22 +46,18 @@ func newProjection() *projection {
 func (p *projection) apply(c events.Commit) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	// For the feed: which recording changed (a commit is about one thing),
-	// and whose it was before or after, so that somebody who leaves it
-	// hears that too. Under p.mu, so that who reads a change sees it.
-	changed, who := "", []string(nil)
+	// For the feed: which recording changed (a commit is about one thing,
+	// events.Commit.check), and whose it was before or after, so that
+	// somebody who leaves it hears that too. Under p.mu, so that who reads
+	// a change sees it.
+	changed := ""
 	if c.Events[0].Topic == topic {
 		changed = c.Events[0].ID
 	}
+	var before []string
 	if r := p.recs[changed]; r != nil {
-		who = slices.Clone(r.people)
+		before = slices.Clone(r.people)
 	}
-	defer func() {
-		if r := p.recs[changed]; r != nil {
-			who = append(who, r.people...)
-		}
-		p.feed.note(c.Seq, changed, who)
-	}()
 	for _, ev := range c.Events {
 		if ev.Topic != topic {
 			continue
@@ -94,6 +90,17 @@ func (p *projection) apply(c events.Commit) error {
 			p.history[ev.ID] = append(p.history[ev.ID], *seen)
 		}
 	}
+	p.feed.note(c.Seq, changed, func() []string {
+		who := before
+		if r := p.recs[changed]; r != nil {
+			for _, person := range r.people {
+				if !slices.Contains(who, person) {
+					who = append(who, person)
+				}
+			}
+		}
+		return who
+	})
 	return nil
 }
 

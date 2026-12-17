@@ -47,6 +47,7 @@ type fixture struct {
 	events *events.Log
 	stream *events.Writer
 	done   chan struct{} // closed: the server stops
+	srv    *server
 	rec    *scheduler.Scheduler
 }
 
@@ -100,9 +101,8 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	if err := f.stream.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	f.rec.StartFeed()
 	f.lib.Recordings = f.rec
-	f.h = NewHandler(Deps{
+	f.srv, f.h = newHandler(Deps{
 		DB:         st,
 		Events:     fakeDB{},
 		Auth:       f.auth,

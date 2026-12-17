@@ -100,17 +100,20 @@ func ended(t *testing.T, events <-chan sse) {
 	}
 }
 
+// book books a recording on channel from start to 23:00 and returns its id.
+func (f *fixture) book(t *testing.T, token, channel, start string) string {
+	t.Helper()
+	rec := f.do("POST", "/api/v1/recordings", token, `{"channel_id":"`+channel+`","title":"News","start_at":"`+start+`","end_at":"2026-12-14T23:00:00Z"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	return decode[recordingResp](t, rec.Body.String()).ID
+}
+
 func TestEventChannel(t *testing.T) {
 	f := newFixture(t, nil)
 	_, channel, _ := f.withChannels(t)
-	book := func(start string) string {
-		t.Helper()
-		rec := f.do("POST", "/api/v1/recordings", f.admin, `{"channel_id":"`+channel+`","title":"News","start_at":"`+start+`","end_at":"2026-12-14T23:00:00Z"}`)
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("%d %s", rec.Code, rec.Body)
-		}
-		return decode[recordingResp](t, rec.Body.String()).ID
-	}
+	book := func(start string) string { return f.book(t, f.admin, channel, start) }
 
 	// Without an id: reset first, then what changes.
 	events := f.listen(t, f.admin, "")
@@ -161,38 +164,28 @@ func TestEventChannelSeparate(t *testing.T) {
 	}
 	bens := f.listen(t, ben, "")
 	until(t, bens, func(e sse) bool { return e.kind == "reset" })
-	book := func(who, start string) string {
-		rec := f.do("POST", "/api/v1/recordings", who, `{"channel_id":"`+channel+`","title":"Secret","start_at":"`+start+`","end_at":"2026-12-14T23:00:00Z"}`)
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("%d %s", rec.Code, rec.Body)
-		}
-		return decode[recordingResp](t, rec.Body.String()).ID
-	}
-	adas := book(ada, "2026-12-14T21:00:00Z")
+	adas := f.book(t, ada, channel, "2026-12-14T21:00:00Z")
 	f.do("DELETE", "/api/v1/recordings/"+adas, ada, "")
-	his := book(ben, "2026-12-14T22:00:00Z")
+	his := f.book(t, ben, channel, "2026-12-14T22:00:00Z")
 	if got := until(t, bens, func(sse) bool { return true }); !about("recording", his)(got) {
 		t.Errorf("Ben first got %+v", got)
 	}
 }
 
-// A revoked device's channel ends.
+// A revoked device's channel ends at once.
 func TestEventChannelRevoked(t *testing.T) {
 	f := newFixture(t, nil)
 	d, token := f.pair(t, "Ada")
-	_, channel, _ := f.withChannels(t)
 	events := f.listen(t, token, "")
 	until(t, events, func(e sse) bool { return e.kind == "reset" })
 	if rec := f.do("DELETE", "/api/v1/devices/"+d.ID, f.admin, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	f.do("POST", "/api/v1/recordings", f.admin, `{"channel_id":"`+channel+`","title":"News","start_at":"2026-12-14T21:00:00Z","end_at":"2026-12-14T22:00:00Z"}`)
 	ended(t, events)
 }
 
 func TestEventChannelLimit(t *testing.T) {
 	f := newFixture(t, nil)
-	channels.Add(MaxChannels)
-	defer channels.Add(-MaxChannels)
+	f.srv.channels.n = MaxChannels
 	wantProblem(t, f.do("GET", "/api/v1/events", f.admin, ""), http.StatusConflict, "limit_reached")
 }

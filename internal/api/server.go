@@ -37,8 +37,9 @@ type Deps struct {
 
 type server struct {
 	Deps
-	proxies atomic.Pointer[proxySet] // trusted_proxies parsed for the current settings
-	local   atomic.Pointer[localSet] // LocalNetworks, looked at now and then
+	proxies  atomic.Pointer[proxySet] // trusted_proxies parsed for the current settings
+	local    atomic.Pointer[localSet] // LocalNetworks, looked at now and then
+	channels channels                 // the open event channels
 }
 
 // access is who may call a route. NewHandler applies it, so a route can't
@@ -94,6 +95,11 @@ func (s *server) routes() []route {
 
 // NewHandler returns the server's routes behind the exposure gate.
 func NewHandler(d Deps) http.Handler {
+	_, h := newHandler(d)
+	return h
+}
+
+func newHandler(d Deps) (*server, http.Handler) {
 	s := &server{Deps: d}
 	mux := http.NewServeMux()
 	for _, r := range s.routes() {
@@ -109,5 +115,5 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound, codeNotFound, "no such API path")
 	})
-	return s.gate(mux)
+	return s, s.gate(mux)
 }

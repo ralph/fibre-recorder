@@ -221,7 +221,6 @@ func Serve(ctx context.Context, o Options) error {
 	if err := stream.Start(following); err != nil {
 		return fmt.Errorf("the people and recordings can't be read: %w", err)
 	}
-	rec.StartFeed() // for the event channel: what changes from now on (decision 48)
 	if err := firstPairingCode(cfg, devices, log); err != nil {
 		return err
 	}

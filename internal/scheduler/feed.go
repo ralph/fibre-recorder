@@ -1,6 +1,9 @@
 package scheduler
 
 import (
+	"cmp"
+	"context"
+	"errors"
 	"slices"
 	"sync"
 )
@@ -11,73 +14,96 @@ const feedSize = 1024
 // feed is which recordings changed lately, by stream position, for the
 // event channel (decision 48).
 type feed struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// open is set by the first Changes: what came before, as the stream was
+	// read at the start, isn't a change, and every id a client got is from
+	// later. One from before is from before a restart, and gets a reset.
 	open    bool
 	pos     uint64   // the last commit applied, whatever it was about
 	from    uint64   // every change after this one is in changes
-	changes []change // oldest first, at most feedSize
+	changes []change // by seq, at most feedSize
 	wake    chan struct{}
 }
 
 type change struct {
 	seq    uint64
 	id     string
-	people []string // whose it was then
+	people []string // whose it was before or after
 }
 
 func newFeed() *feed { return &feed{wake: make(chan struct{})} }
 
 // note takes a commit: its position, and the recording it changed ("" for
-// one about something else) and whose it was then.
-func (f *feed) note(seq uint64, id string, people []string) {
+// one about something else) and whose it was, while the feed is open.
+func (f *feed) note(seq uint64, id string, people func() []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pos = seq
 	if !f.open || id == "" {
 		return
 	}
-	f.changes = append(f.changes, change{seq, id, people})
+	f.changes = append(f.changes, change{seq, id, people()})
 	if len(f.changes) > feedSize {
 		f.from = f.changes[0].seq
-		f.changes = slices.Delete(f.changes, 0, 1)
+		f.changes = f.changes[1:] // append copies it now and then
 	}
 	close(f.wake)
 	f.wake = make(chan struct{})
 }
 
-// StartFeed has the recordings note their changes from now on, for Changes:
-// once the stream has started (events.Writer.Start). What came before isn't a
-// change: a client that knew it gets a reset (decision 48c).
-func (s *Scheduler) StartFeed() {
-	f := s.proj.feed
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.open, f.from = true, f.pos
+// Shown is a recording that changed: as somebody sees it now, or nil if
+// it's gone for them.
+type Shown struct {
+	ID        string
+	Recording *Recording
 }
 
 // Changes returns the recordings that changed after the stream position
 // after and that somebody may have seen meanwhile, oldest change first, and
-// the position they're as new as. One that they may not see now is gone for
-// them. With ok false, the feed can't tell, as after is from before it
-// started, too old, or from the future; upTo is where it is now.
-func (s *Scheduler) Changes(by string, after uint64) (ids []string, upTo uint64, ok bool) {
+// the position they're as new as. With ok false, the feed can't tell, as
+// after is from before it opened, too old, or from the future; upTo is
+// where it is now.
+func (s *Scheduler) Changes(ctx context.Context, by string, after uint64) (changes []Shown, upTo uint64, ok bool, err error) {
+	ids, upTo, ok := s.changed(by, after)
+	now := s.now()
+	for _, id := range ids {
+		r, err := s.loadFor(ctx, now, by, id)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			changes = append(changes, Shown{ID: id})
+		case err != nil:
+			return nil, 0, false, err
+		default:
+			changes = append(changes, Shown{id, s.observe(r)})
+		}
+	}
+	return changes, upTo, ok, nil
+}
+
+// changed returns the ids for Changes.
+func (s *Scheduler) changed(by string, after uint64) (ids []string, upTo uint64, ok bool) {
+	all := !s.separate(by)
 	f := s.proj.feed
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.open || after < f.from || after > f.pos {
+	if !f.open {
+		f.open, f.from = true, f.pos
+	}
+	if after < f.from || after > f.pos {
 		return nil, f.pos, false
 	}
-	all := !s.separate(by)
-	last := map[string]int{}    // its newest change, by index
-	theirs := map[string]bool{} // whether it was theirs at a change
-	for i, c := range f.changes {
-		if c.seq > after {
-			last[c.id] = i
-			theirs[c.id] = theirs[c.id] || all || slices.Contains(c.people, by)
-		}
+	first, _ := slices.BinarySearchFunc(f.changes, after+1, func(c change, seq uint64) int { return cmp.Compare(c.seq, seq) })
+	since := f.changes[first:]
+	type seen struct {
+		last   int  // its newest change
+		theirs bool // whether it was theirs at a change
 	}
-	for i, c := range f.changes {
-		if c.seq > after && last[c.id] == i && theirs[c.id] {
+	byID := map[string]seen{}
+	for i, c := range since {
+		byID[c.id] = seen{i, byID[c.id].theirs || all || slices.Contains(c.people, by)}
+	}
+	for i, c := range since {
+		if v := byID[c.id]; v.last == i && v.theirs {
 			ids = append(ids, c.id)
 		}
 	}

@@ -1,15 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
-	"sync/atomic"
+	"sync"
 	"time"
-
-	"fibre-recorder/internal/scheduler"
 )
 
 // The event channel (decision 48).
@@ -23,107 +22,142 @@ const (
 	writeTimeout = 30 * time.Second
 )
 
-// channels counts the open event channels.
-var channels atomic.Int64
+// channels are the open event channels, by device ("" for the admin), so
+// that a revocation ends them.
+type channels struct {
+	mu   sync.Mutex
+	n    int
+	ends map[string]map[*context.CancelFunc]bool
+}
+
+// open counts a channel in, if there's room. end ends it.
+func (cs *channels) open(device string, end *context.CancelFunc) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.n >= MaxChannels {
+		return false
+	}
+	cs.n++
+	if cs.ends == nil {
+		cs.ends = map[string]map[*context.CancelFunc]bool{}
+	}
+	if cs.ends[device] == nil {
+		cs.ends[device] = map[*context.CancelFunc]bool{}
+	}
+	cs.ends[device][end] = true
+	return true
+}
+
+func (cs *channels) close(device string, end *context.CancelFunc) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.n--
+	delete(cs.ends[device], end)
+	if len(cs.ends[device]) == 0 {
+		delete(cs.ends, device)
+	}
+}
+
+// endDevice ends a revoked device's channels.
+func (cs *channels) endDevice(device string) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	for end := range cs.ends[device] {
+		(*end)()
+	}
+}
 
 // events is GET /api/v1/events: each recording that changes, as this
 // caller may see it, as server-sent events (decision 48).
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
-	if n := channels.Add(1); n > MaxChannels {
-		channels.Add(-1)
+	c := caller(r)
+	ctx, end := context.WithCancel(r.Context())
+	defer end()
+	if !s.channels.open(c.DeviceID, &end) {
 		problem(w, http.StatusConflict, codeLimitReached, fmt.Sprintf("%d event channels are open already", MaxChannels))
 		return
 	}
-	defer channels.Add(-1)
-	rc := http.NewResponseController(w)
+	defer s.channels.close(c.DeviceID, &end)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no") // proxies like nginx would hold events back
 	w.WriteHeader(http.StatusOK)
-	c := caller(r)
-	ch := &channel{w: w, rc: rc}
+	ch := &channel{w: w, rc: http.NewResponseController(w)}
 	ch.printf("retry: 3000\n\n")
 	pos, err := strconv.ParseUint(r.Header.Get("Last-Event-ID"), 10, 64)
-	resume := err == nil
+	if err != nil {
+		pos = math.MaxUint64 // from the future: a reset
+	}
 	tick := time.NewTicker(keepAlive)
 	defer tick.Stop()
-	for ch.err == nil {
+	for {
 		changed := s.Recordings.Changed() // before Changes, so no change falls in between
-		ids, upTo, ok := s.Recordings.Changes(c.Person.ID, pos)
-		switch {
-		case !ok || !resume:
-			// Load the list now; what changes after it comes here.
-			ch.event("reset", &upTo, struct{}{})
-			resume = true
-		case len(ids) > 0:
-			for i, id := range ids {
-				var seq *uint64 // only the batch's last event moves the client on
-				if i == len(ids)-1 {
-					seq = &upTo
-				}
-				rec, _, err := s.Recordings.Get(r.Context(), c.Person.ID, id)
-				switch {
-				case errors.Is(err, scheduler.ErrNotFound):
-					ch.event("recording_removed", seq, map[string]string{"id": id})
-				case err != nil:
-					if r.Context().Err() == nil {
-						s.internalError(w, r, err) // the headers are out: it only logs
-					}
-					return
-				default:
-					ch.event("recording", seq, toRecordingJSON(rec))
-				}
+		shown, upTo, ok, err := s.Recordings.Changes(ctx, c.Person.ID, pos)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.internalError(w, r, err) // the headers are out: it only logs
+			}
+			return
+		}
+		if !ok { // load the list now; what changes after it comes here
+			ch.printf("id: %d\n", upTo)
+			ch.event("reset", struct{}{})
+		}
+		for i, rec := range shown {
+			if i == len(shown)-1 { // only the batch's last event moves the client on
+				ch.printf("id: %d\n", upTo)
+			}
+			if rec.Recording == nil {
+				ch.event("recording_removed", map[string]string{"id": rec.ID})
+			} else {
+				ch.event("recording", toRecordingJSON(rec.Recording))
 			}
 		}
 		pos = upTo
-		ch.flush()
+		if ch.flush(); ch.err != nil {
+			return
+		}
 		select {
 		case <-changed:
 		case <-tick.C:
 			ch.printf(": keep-alive\n\n")
-			ch.flush()
-		case <-r.Context().Done():
+		case <-ctx.Done(): // the client went, or the device was revoked
 			return
 		case <-s.Done:
 			return
-		}
-		if c.DeviceID != "" && !s.Auth.Active(c.DeviceID) {
-			return // revoked meanwhile
 		}
 	}
 }
 
 // channel writes server-sent events, until one fails.
 type channel struct {
-	w   http.ResponseWriter
-	rc  *http.ResponseController
-	err error
+	w       http.ResponseWriter
+	rc      *http.ResponseController
+	written bool // since the last flush
+	err     error
 }
 
 func (c *channel) printf(format string, a ...any) {
 	if c.err == nil {
 		c.rc.SetWriteDeadline(time.Now().Add(writeTimeout)) // not supported in tests
 		_, c.err = fmt.Fprintf(c.w, format, a...)
+		c.written = true
 	}
 }
 
-// event writes one event; without an id, the client's last id stays.
-func (c *channel) event(kind string, id *uint64, v any) {
+func (c *channel) event(kind string, v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
 		c.err = err
 		return
 	}
-	if id != nil {
-		c.printf("id: %d\n", *id)
-	}
 	c.printf("event: %s\ndata: %s\n\n", kind, data)
 }
 
 func (c *channel) flush() {
-	if c.err == nil {
+	if c.err == nil && c.written {
 		c.rc.SetWriteDeadline(time.Now().Add(writeTimeout))
-		c.err = c.rc.Flush()
+		c.err, c.written = c.rc.Flush(), false
 	}
 }
