@@ -24,7 +24,8 @@ type Follower struct {
 // Follow hands every commit, from the first on, to apply, and then each new
 // one, until ctx ends, the log closes, or apply returns an error. It returns
 // once apply has had everything that was in the stream when Follow was
-// called. Nothing may write to the stream before it returns.
+// called. Nothing may write to the stream before it returns: start the writer
+// after Follow, or it decides on a state that isn't complete yet.
 //
 // apply runs on one goroutine and must not block for long: writers wait for
 // it (Wait).

@@ -32,9 +32,10 @@ func (s *Sync) UnmarshalText(b []byte) error {
 		return nil
 	}
 	var d Duration
-	// 0 would mean "always" without saying so.
-	if err := d.UnmarshalText(b); err != nil || d.Duration <= 0 {
-		return fmt.Errorf(`invalid sync %q: use "always" or a value like 30s or 2m`, b)
+	// 0 would mean "always" without saying so; less than a second would
+	// keep the disks busy.
+	if err := d.UnmarshalText(b); err != nil || d.Duration < time.Second {
+		return fmt.Errorf(`invalid sync %q: use "always" or a value of at least 1s, like 2m`, b)
 	}
 	s.Duration = d.Duration
 	return nil

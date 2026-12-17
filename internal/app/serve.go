@@ -108,7 +108,11 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	defer st.Close()
 
-	// The event log (decision 44). Nothing writes to it yet.
+	// The event log (decision 44). Nothing writes to it yet. Its folder is
+	// made here, so that a wrong owner gets the hint.
+	if err := os.MkdirAll(cfg.EventsDir(), 0o700); err != nil {
+		return fmt.Errorf("events folder: %w", hint(err))
+	}
 	evlog, err := events.Open(ctx, events.Options{Dir: cfg.EventsDir(), Sync: cfg.Storage.Sync.Duration, Log: log})
 	if err != nil {
 		return hint(err)
