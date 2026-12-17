@@ -438,7 +438,8 @@ func (s *Scheduler) Update(ctx context.Context, by, id string, c Change) (r *Rec
 		default:
 			return fmt.Errorf("%w: the recording is over", ErrState)
 		}
-		if next.Title == r.Title && next.Start.Equal(r.Start) && next.End.Equal(r.End) && next.PaddingBefore == r.PaddingBefore && next.PaddingAfter == r.PaddingAfter {
+		same := next.Start.Equal(r.Start) && next.End.Equal(r.End) && next.PaddingBefore == r.PaddingBefore && next.PaddingAfter == r.PaddingAfter
+		if same && next.Title == r.Title {
 			return nil
 		}
 		if err := s.check(next, u.now); err != nil {
@@ -450,7 +451,7 @@ func (s *Scheduler) Update(ctx context.Context, by, id string, c Change) (r *Rec
 				return err
 			}
 		}
-		if next.Start.Equal(r.Start) && next.End.Equal(r.End) && next.PaddingBefore == r.PaddingBefore && next.PaddingAfter == r.PaddingAfter {
+		if same {
 			return nil
 		}
 		delete(before, r.ID)
@@ -578,24 +579,25 @@ type Filter struct {
 func (s *Scheduler) List(ctx context.Context, by string, f Filter, after string, limit int) ([]*Recording, error) {
 	now := s.now()
 	mine := f.Mine || s.separate(by)
-	rs := s.proj.list(func(r *Recording) bool {
-		return r.ID > after && (f.Channel == "" || r.ChannelID == f.Channel) && (!mine || r.wantedBy(by))
-	})
-	var page []*Recording
-	for _, r := range rs {
-		if len(page) == limit {
-			break
+	if f.Channel != "" { // its playlist may be gone, and the recordings have no channel any more
+		var exists bool
+		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) > 0 FROM channels WHERE id = ?`, f.Channel).Scan(&exists); err != nil || !exists {
+			return nil, err
 		}
+	}
+	page := s.proj.list(func(r *Recording) bool {
+		if r.ID <= after || f.Channel != "" && r.ChannelID != f.Channel || mine && !r.wantedBy(by) {
+			return false
+		}
+		seen := *r // lapse only for the status
+		seen.lapse(now)
+		return len(f.Statuses) == 0 || slices.Contains(f.Statuses, seen.Status())
+	}, limit)
+	for _, r := range page {
 		r.lapse(now)
-		if len(f.Statuses) == 0 || slices.Contains(f.Statuses, r.Status()) {
-			page = append(page, r)
-		}
 	}
 	if err := s.enrich(ctx, page, true); err != nil {
 		return nil, err
-	}
-	if f.Channel != "" { // its playlist may be gone
-		page = slices.DeleteFunc(page, func(r *Recording) bool { return r.ChannelID != f.Channel })
 	}
 	for _, r := range page {
 		s.view(r, by)

@@ -2,9 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"fibre-recorder/internal/library"
+	"fibre-recorder/internal/store"
 )
 
 // BusyAhead is how soon a recording has to start to keep an update waiting.
@@ -27,26 +29,26 @@ func (s *Scheduler) Busy(ctx context.Context) ([]*Recording, error) {
 			}
 		}
 	}
-	return busy, s.enrich(ctx, busy, false)
+	return busy, nil
 }
 
 // Hold runs f while nobody can book, with the recordings that are scheduled
-// or record on a playlist's channels: for library.Delete.
-func (s *Scheduler) Hold(ctx context.Context, f func(claims func(playlist string) ([]library.Claim, error)) error) error {
+// or record on a playlist's channels: for library.Delete. It writes nothing
+// itself, so it takes only the writers' lock, not a unit.
+func (s *Scheduler) Hold(ctx context.Context, playlist string, f func(claims []library.Claim) error) error {
 	s.writing.Lock()
 	defer s.writing.Unlock()
-	return f(func(playlist string) ([]library.Claim, error) {
-		now := s.now()
-		open := s.proj.open()
-		if err := s.enrich(ctx, open, false); err != nil {
-			return nil, err
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM channels WHERE playlist_id = ?`, playlist)
+	channels, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { return id, row.Scan(&id) })
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	var claims []library.Claim
+	for _, r := range s.proj.open() {
+		if r.lapse(now); r.claims() && slices.Contains(channels, r.ChannelID) {
+			claims = append(claims, library.Claim{ID: r.ID, People: r.people})
 		}
-		var claims []library.Claim
-		for _, r := range open {
-			if r.lapse(now); r.claims() && r.playlist == playlist {
-				claims = append(claims, library.Claim{ID: r.ID, People: r.people})
-			}
-		}
-		return claims, nil
-	})
+	}
+	return f(claims)
 }

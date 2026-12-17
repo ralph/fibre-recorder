@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,6 @@ import (
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/store"
 
-	"github.com/google/uuid"
 	"github.com/nats-io/nats-server/v2/server/ats"
 )
 
@@ -516,33 +516,19 @@ func (b *bench) delete(id string) error {
 	return err
 }
 
-// happen writes a recording's events on the stream as if the scheduler had
-// decided them, and waits until it knows.
+// happen has the scheduler decide on a recording's events, as if it had
+// come to them itself.
 func (b *bench) happen(r *Recording, es ...event) {
 	b.Helper()
-	c := events.Commit{ID: uuid.Must(uuid.NewV7()).String(), By: byRecorder, At: b.s.now()}
-	for _, e := range es {
-		data, err := encode(e)
-		if err != nil {
-			b.Fatal(err)
+	err := b.s.write(b.Context(), byRecorder, func(u *unit) error {
+		r, err := u.get(r.ID)
+		for _, e := range es {
+			err = cmp.Or(err, u.emit(r, e))
 		}
-		c.Events = append(c.Events, events.Event{Topic: topic, ID: r.ID, Kind: e.kind(), Data: data})
-	}
-	for {
-		last, err := b.ev.Last(b.Context())
-		if err == nil {
-			_, err = b.ev.Append(b.Context(), last, c)
-		}
-		if errors.Is(err, events.ErrConflict) {
-			continue // the scheduler wrote meanwhile
-		}
-		if err == nil {
-			err = b.s.Sync(b.Context())
-		}
-		if err != nil {
-			b.Fatal(err)
-		}
-		return
+		return err
+	})
+	if err != nil {
+		b.Fatal(err)
 	}
 }
 

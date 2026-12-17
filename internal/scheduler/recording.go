@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
 	"time"
 
 	"fibre-recorder/internal/auth"
@@ -141,46 +140,39 @@ func (s *Scheduler) enrich(ctx context.Context, rs []*Recording, names bool) err
 		return nil
 	}
 	type source struct {
-		playlist, source string
-		limit            int
+		id, playlist, source string
+		limit                int
+	}
+	var ids []string
+	for _, r := range rs {
+		ids = append(ids, r.ChannelID)
+	}
+	in, args := store.In(ids)
+	rows, err := s.DB.QueryContext(ctx, `SELECT c.id, c.playlist_id, `+sourceColumns+` FROM channels c WHERE c.id IN `+in, args...)
+	sources, err := store.Collect(rows, err, func(row store.Scanner) (c source, err error) {
+		return c, row.Scan(&c.id, &c.playlist, &c.source, &c.limit)
+	})
+	if err != nil {
+		return err
 	}
 	channels := map[string]source{}
-	var ids []any
-	for _, r := range rs {
-		if r.ChannelID != "" {
-			ids = append(ids, r.ChannelID)
-		}
-	}
-	if len(ids) > 0 {
-		rows, err := s.DB.QueryContext(ctx, `SELECT c.id, c.playlist_id, `+sourceColumns+` FROM channels c WHERE c.id IN (?`+strings.Repeat(`, ?`, len(ids)-1)+`)`, ids...)
-		if _, err := store.Collect(rows, err, func(row store.Scanner) (struct{}, error) {
-			var id string
-			var c source
-			err := row.Scan(&id, &c.playlist, &c.source, &c.limit)
-			channels[id] = c
-			return struct{}{}, err
-		}); err != nil {
-			return err
-		}
+	for _, c := range sources {
+		channels[c.id] = c
 	}
 	who := map[string]string{}
 	if names {
-		var ids []any
+		var ids []string
 		for _, r := range rs {
-			for _, p := range r.people {
-				ids = append(ids, p)
-			}
+			ids = append(ids, r.people...)
 		}
-		if len(ids) > 0 {
-			rows, err := s.DB.QueryContext(ctx, `SELECT id, name FROM people WHERE id IN (?`+strings.Repeat(`, ?`, len(ids)-1)+`)`, ids...)
-			if _, err := store.Collect(rows, err, func(row store.Scanner) (struct{}, error) {
-				var id, name string
-				err := row.Scan(&id, &name)
-				who[id] = name
-				return struct{}{}, err
-			}); err != nil {
-				return err
-			}
+		in, args := store.In(ids)
+		rows, err := s.DB.QueryContext(ctx, `SELECT id, name FROM people WHERE id IN `+in, args...)
+		people, err := store.Collect(rows, err, func(row store.Scanner) (p [2]string, err error) { return p, row.Scan(&p[0], &p[1]) })
+		if err != nil {
+			return err
+		}
+		for _, p := range people {
+			who[p[0]] = p[1]
 		}
 	}
 	for _, r := range rs {

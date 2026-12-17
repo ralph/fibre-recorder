@@ -80,7 +80,6 @@ type Scheduler struct {
 	capture     func(ctx context.Context, j recorder.Job) capture
 	statusEvery time.Duration // how often a capture's progress is looked at
 	append      func(ctx context.Context, last uint64, c events.Commit) (uint64, error)
-	wrote       func() // after each unit
 }
 
 // capture is a *recorder.Capture.
@@ -161,13 +160,22 @@ func (s *Scheduler) poke() {
 
 // pass does everything that's due and returns when there's more to do.
 func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
-	now := s.now()
-	next := now.Add(lookEvery)
+	open, now, err := s.decide(ctx)
+	if err != nil {
+		return now.Add(lookEvery), err
+	}
+	return s.act(ctx, open, now), nil
+}
+
+// decide is the part of a pass that writes: it follows the guide, plans, and
+// starts what is due. It returns the recordings that aren't done, as they
+// are now.
+func (s *Scheduler) decide(ctx context.Context) (open []*Recording, now time.Time, err error) {
+	now = s.now()
 	guide := s.Library.GuideChanges()
 	moved := !s.followed || guide != s.guide
 	s.followed = true
-	var open []*Recording
-	err := s.write(ctx, byRecorder, func(u *unit) (err error) {
+	err = s.write(ctx, byRecorder, func(u *unit) (err error) {
 		now = u.now
 		if open, err = u.all(); err != nil {
 			return err
@@ -188,13 +196,20 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 	})
 	if err != nil {
 		s.followed = false
-		return next, err
+		return nil, now, err
 	}
 	s.guide = guide
+	return open, now, nil
+}
+
+// act is the part of a pass that works on what decide left: it purges what
+// was deleted, runs the jobs, and freshens guides. It returns when to look
+// again.
+func (s *Scheduler) act(ctx context.Context, open []*Recording, now time.Time) time.Time {
 	s.purge(ctx)
-	next = s.work(ctx, open, now, next)
+	next := s.work(ctx, open, now, now.Add(lookEvery))
 	s.freshenGuides(ctx, open, now)
-	return next, nil
+	return next
 }
 
 // purge takes what deleted recordings left off the stream.
@@ -268,7 +283,7 @@ func (s *Scheduler) work(ctx context.Context, open []*Recording, now, next time.
 func (s *Scheduler) replan(u *unit, recs []*Recording) (map[string][]*Recording, error) {
 	copies := make([]*Recording, len(recs))
 	for i, r := range recs {
-		copies[i] = r.clone()
+		copies[i] = r.clone() // they may go to clients, in a ConflictError
 	}
 	blocked := plan(copies, s.Config().Recording.MaxConcurrent, u.now)
 	for i, r := range recs {
@@ -282,7 +297,7 @@ func (s *Scheduler) replan(u *unit, recs []*Recording) (map[string][]*Recording,
 				return nil, err
 			}
 		}
-		if r.State == StateRecording && !u.now.Before(r.EffectiveEnd) {
+		if r.over(u.now) {
 			if err := u.emit(r, ended{}); err != nil { // it has to make room at once
 				return nil, err
 			}

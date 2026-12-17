@@ -65,11 +65,17 @@ var steps = map[step]struct {
 // can reports whether a step is possible now.
 func (r *Recording) can(s step) bool { return slices.Contains(steps[s].from, r.State) }
 
+// over reports whether a recording's time is over while it records: it ends
+// with the next unit that reads it (unit.take, replan).
+func (r *Recording) over(now time.Time) bool {
+	return r.State == StateRecording && !now.Before(r.EffectiveEnd)
+}
+
 // lapse shows a recording whose time is over as ending, before its event
-// says so (unit.take): StateRecording always means that its time is on. Only
-// for what clients read.
+// says so: StateRecording always means that its time is on. Only for what
+// clients read.
 func (r *Recording) lapse(now time.Time) {
-	if r.State == StateRecording && !now.Before(r.EffectiveEnd) {
+	if r.over(now) {
 		r.State = steps[stepEnd].to
 	}
 }

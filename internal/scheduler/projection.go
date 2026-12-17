@@ -114,24 +114,31 @@ func (p *projection) get(id string) *Recording {
 	return nil
 }
 
-// list returns copies of the recordings that match, in the order they were
-// booked.
-func (p *projection) list(match func(r *Recording) bool) []*Recording {
+// list returns copies of the first limit recordings that match, in the
+// order they were booked; with a limit below 0, all of them. match mustn't
+// change them.
+func (p *projection) list(match func(r *Recording) bool, limit int) []*Recording {
 	p.mu.RLock()
+	defer p.mu.RUnlock()
 	var rs []*Recording
 	for _, r := range p.recs {
 		if match(r) {
-			rs = append(rs, r.clone())
+			rs = append(rs, r)
 		}
 	}
-	p.mu.RUnlock()
 	slices.SortFunc(rs, func(a, b *Recording) int { return strings.Compare(a.ID, b.ID) })
+	if limit >= 0 && len(rs) > limit {
+		rs = rs[:limit]
+	}
+	for i, r := range rs {
+		rs[i] = r.clone()
+	}
 	return rs
 }
 
 // open returns copies of the recordings with something left to do.
 func (p *projection) open() []*Recording {
-	return p.list(func(r *Recording) bool { return r.State != StateDone })
+	return p.list(func(r *Recording) bool { return r.State != StateDone }, -1)
 }
 
 // events returns what clients see of a recording's history.

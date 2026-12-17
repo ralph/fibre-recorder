@@ -82,8 +82,8 @@ func newFixture(t *testing.T) *fixture {
 // fakeRecordings are the recordings that need a playlist's channels.
 type fakeRecordings struct{ claims map[string][]Claim }
 
-func (r *fakeRecordings) Hold(_ context.Context, f func(claims func(playlist string) ([]Claim, error)) error) error {
-	return f(func(playlist string) ([]Claim, error) { return r.claims[playlist], nil })
+func (r *fakeRecordings) Hold(_ context.Context, playlist string, f func(claims []Claim) error) error {
+	return f(r.claims[playlist])
 }
 
 // claim has a recording need a playlist's channels.

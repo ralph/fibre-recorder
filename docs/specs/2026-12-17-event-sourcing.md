@@ -143,7 +143,7 @@ From today's steps and event kinds (spec §4, §5):
 | `wanted` / `unwanted` | `recording_people` | another person books the same programme (decision 34d), or leaves it |
 | `changed` | `changed` | padding and times |
 | `renamed` | | title |
-| `moved_by_guide`, `guide_ambiguous` | same | old and new times, where the guide has the programme |
+| `moved_by_guide`, `guide_seen` | `moved_by_guide`; `guide_seen` shows as `guide_ambiguous` when the guide has the programme twice | old and new times, where the guide has the programme, whether it's ambiguous |
 | `planned` | effective window, `conflict` | effective window after padding gives way, and the neighbours; only when it changes |
 | `blocked`, `unblocked` | steps `block`, `unblock` | the recordings in the way |
 | `began` | step `start` | whether it waited, its folder. Not `started`: that is the recorder's, when media come |

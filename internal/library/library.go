@@ -68,9 +68,9 @@ type Library struct {
 
 // Recordings is the scheduler, for Delete.
 type Recordings interface {
-	// Hold runs f while nobody can book. claims returns the recordings that
-	// are scheduled or record on a playlist's channels.
-	Hold(ctx context.Context, f func(claims func(playlist string) ([]Claim, error)) error) error
+	// Hold runs f while nobody can book, with the recordings that are
+	// scheduled or record on a playlist's channels.
+	Hold(ctx context.Context, playlist string, f func(claims []Claim) error) error
 }
 
 // Claim is a recording that needs a channel, and whose it is.
@@ -523,7 +523,7 @@ func (e *InUseError) Error() string {
 // deletes it, it's gone with its channels and guide. Finished recordings
 // stay.
 func (l *Library) Delete(ctx context.Context, by, id string) error {
-	del := func(claims func(playlist string) ([]Claim, error)) error {
+	del := func(claims []Claim) error {
 		return l.tx(ctx, func(tx *sql.Tx) error {
 			if _, err := holder(ctx, tx, by, id); err != nil {
 				return err
@@ -534,13 +534,10 @@ func (l *Library) Delete(ctx context.Context, by, id string) error {
 					return err
 				}
 			}
-			all, err := claims(id)
-			if err != nil {
-				return err
+			if used, ok := inUse(claims, by, others, l.cfg().Recording.Separate); ok {
+				return &InUseError{used}
 			}
-			if used := inUse(all, by, others, l.cfg().Recording.Separate); used != nil {
-				return &InUseError{slices.DeleteFunc(used, func(id string) bool { return id == "" })}
-			}
+			var err error
 			if others {
 				_, err = tx.ExecContext(ctx, `DELETE FROM playlist_people WHERE playlist_id = ? AND person_id = ?`, id, by)
 			} else {
@@ -550,31 +547,29 @@ func (l *Library) Delete(ctx context.Context, by, id string) error {
 		})
 	}
 	if l.Recordings == nil {
-		return del(func(string) ([]Claim, error) { return nil, nil })
+		return del(nil)
 	}
-	return l.Recordings.Hold(ctx, del)
+	return l.Recordings.Hold(ctx, id, del)
 }
 
-// inUse returns the recordings that keep somebody from deleting a playlist,
-// "" for those that aren't for them to see, or nil. Those of others can go
-// on if the playlist does. So can one that others want, too, if it's shared:
-// then nobody can leave it to them. With separate recordings, which ones of
-// others are in the way stays a secret.
-func inUse(claims []Claim, by string, others, separate bool) []string {
-	var used []string
+// inUse reports whether recordings keep somebody from deleting a playlist,
+// and which of them they may see. Those of others can go on if the playlist
+// does. So can one that others want, too, if it's shared: then nobody can
+// leave it to them. With separate recordings, which ones of others are in
+// the way stays a secret.
+func inUse(claims []Claim, by string, others, separate bool) (used []string, ok bool) {
 	for _, c := range claims {
 		mine := slices.Contains(c.People, by)
 		theirs := slices.ContainsFunc(c.People, func(p string) bool { return p != by })
 		if others && !(mine && (separate || !theirs)) {
 			continue
 		}
+		ok = true
 		if !separate || by == auth.Admin || mine {
 			used = append(used, c.ID)
-		} else {
-			used = append(used, "")
 		}
 	}
-	return used
+	return used, ok
 }
 
 // RequestRefresh makes one of somebody's playlists and its guide due now.

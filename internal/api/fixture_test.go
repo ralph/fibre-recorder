@@ -3,9 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -30,6 +28,8 @@ import (
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/scheduler"
 	"fibre-recorder/internal/store"
+
+	"github.com/google/uuid"
 )
 
 // lanClient is a private address: the default exposure "lan" lets it in.
@@ -46,7 +46,6 @@ type fixture struct {
 	logs   bytes.Buffer
 	lib    *library.Library
 	net    fakeNet
-	db     *sql.DB
 	events *events.Log
 	rec    *scheduler.Scheduler
 }
@@ -79,7 +78,6 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	}
 	raw, _ := os.ReadFile(tokenFile)
 	f := &fixture{admin: strings.TrimSpace(string(raw)), clk: clock.NewFake(t0), cfg: config.Defaults("linux", "")}
-	f.db = st.DB()
 	f.cfg.Paths.Recordings = dir
 	f.cfg.Name = "Test Recorder"
 	if change != nil {
@@ -169,7 +167,7 @@ func (f *fixture) pair(t *testing.T, person string) (auth.Device, string) {
 // scheduler had: it doesn't run here.
 func (f *fixture) happen(t *testing.T, id string, kindsAndData ...string) {
 	t.Helper()
-	c := events.Commit{ID: fmt.Sprintf("test-%d", time.Now().UnixNano()), By: "recorder", At: f.clk.Now()}
+	c := events.Commit{ID: uuid.Must(uuid.NewV7()).String(), By: "recorder", At: f.clk.Now()}
 	for i := 0; i < len(kindsAndData); i += 2 {
 		c.Events = append(c.Events, events.Event{Topic: "recording", ID: id, Kind: kindsAndData[i], Data: json.RawMessage(kindsAndData[i+1])})
 	}

@@ -31,9 +31,9 @@ func (s *Scheduler) follow(u *unit, r *Recording) error {
 	}
 	if ambiguous {
 		if r.ambiguous {
-			return nil // once is enough, until it's clear again
+			return nil
 		}
-		return u.emit(r, guideAmbiguous{})
+		return u.emit(r, guideSeen{Ambiguous: true})
 	}
 	if best == nil || !best.End.After(u.now) {
 		return nil
@@ -44,10 +44,10 @@ func (s *Scheduler) follow(u *unit, r *Recording) error {
 	}
 	end = earlier(end, start.Add(s.Config().Recording.MaxDuration.Duration))
 	if start.Equal(r.Start) && end.Equal(r.End) || running && !end.After(r.End) {
-		if best.Start.Equal(r.GuideStart) {
+		if best.Start.Equal(r.GuideStart) && !r.ambiguous {
 			return nil
 		}
-		return u.emit(r, guideSeen{best.Start})
+		return u.emit(r, guideSeen{GuideStart: best.Start})
 	}
 	s.Log.Info("a recording moves with the guide", "recording", r.ID, "start", start, "end", end)
 	return u.emit(r, movedByGuide{From: window{r.Start, r.End}, To: window{start, end}, GuideStart: best.Start})

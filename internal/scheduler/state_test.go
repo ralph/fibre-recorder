@@ -387,17 +387,14 @@ func TestDeleteWhileStarting(t *testing.T) {
 		if b.s, err = New(b.Context(), b.s.Options); err != nil {
 			b.Fatal(err)
 		}
-		writes := 0
-		b.s.wrote = func() {
-			if writes++; writes == 1 { // pass has read it, and goes on afterwards
-				if err := b.delete(r.ID); err != nil {
-					b.Error(err)
-				}
-			}
-		}
-		if _, err := b.s.pass(b.Context()); err != nil {
+		open, now, err := b.s.decide(b.Context())
+		if err != nil {
 			b.Fatal(err)
 		}
+		if err := b.delete(r.ID); err != nil { // pass has read it, and goes on afterwards
+			b.Error(err)
+		}
+		b.s.act(b.Context(), open, now)
 		if _, _, err := b.s.Get(b.Context(), auth.Admin, r.ID); !errors.Is(err, ErrNotFound) {
 			b.Error(err)
 		}

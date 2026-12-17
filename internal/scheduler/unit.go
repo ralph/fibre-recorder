@@ -30,7 +30,6 @@ type unit struct {
 	by  string
 
 	recs    map[string]*Recording // the copies, by id
-	open    []*Recording          // all that aren't done, once asked for
 	commits map[string]*events.Commit
 	order   []string // of the commits
 }
@@ -39,14 +38,6 @@ type unit struct {
 // the projection has it. Units run one at a time. If f fails, nothing is
 // written.
 func (s *Scheduler) write(ctx context.Context, by string, f func(u *unit) error) error {
-	err := s.writeLocked(ctx, by, f)
-	if s.wrote != nil {
-		s.wrote()
-	}
-	return err
-}
-
-func (s *Scheduler) writeLocked(ctx context.Context, by string, f func(u *unit) error) error {
 	s.writing.Lock()
 	defer s.writing.Unlock()
 	u := &unit{s: s, ctx: ctx, now: s.now(), by: by, recs: map[string]*Recording{}, commits: map[string]*events.Commit{}}
@@ -89,9 +80,6 @@ func (u *unit) get(id string) (*Recording, error) {
 // all returns the recordings that aren't done, in the order they were
 // booked.
 func (u *unit) all() ([]*Recording, error) {
-	if u.open != nil {
-		return u.open, nil
-	}
 	var fresh []*Recording
 	for _, r := range u.s.proj.open() {
 		if u.recs[r.ID] == nil {
@@ -111,7 +99,6 @@ func (u *unit) all() ([]*Recording, error) {
 		}
 	}
 	slices.SortFunc(open, func(a, b *Recording) int { return strings.Compare(a.ID, b.ID) })
-	u.open = open
 	return open, nil
 }
 
@@ -119,7 +106,7 @@ func (u *unit) all() ([]*Recording, error) {
 // ends now (spec §5).
 func (u *unit) take(r *Recording) {
 	u.recs[r.ID] = r
-	if r.State == StateRecording && !u.now.Before(r.EffectiveEnd) {
+	if r.over(u.now) {
 		u.emit(r, ended{})
 	}
 }
@@ -127,9 +114,6 @@ func (u *unit) take(r *Recording) {
 // add adds a recording that is booked now. Its first event makes it.
 func (u *unit) add(r *Recording, b booked) {
 	u.recs[r.ID] = r
-	if u.open != nil {
-		u.open = append(u.open, r)
-	}
 	u.emit(r, b)
 }
 
@@ -140,8 +124,8 @@ func (u *unit) emit(r *Recording, e event) error {
 	if s, ok := e.(stepper); ok && !r.can(s.step()) {
 		return fmt.Errorf("%w: %s while %s", ErrState, s.step(), r.State)
 	}
-	if n, ok := e.(noted); ok && r.told >= maxEvents && !slices.Contains(uncapped, n.Kind) {
-		return nil // it wouldn't be told
+	if _, ok := e.(noted); ok && r.told >= maxEvents {
+		return nil // what the recorder says over and over stops here
 	}
 	data, err := encode(e)
 	if err != nil {

@@ -25,8 +25,12 @@ const topic = "recording"
 // event is one of a recording's events.
 type event interface {
 	kind() string
-	// apply changes a recording as the event says. It must not fail, and do
-	// the same each time: it runs again on every start.
+}
+
+// applier is an event that changes a recording's fields. apply must not
+// fail, and must do the same each time: it runs again on every start.
+type applier interface {
+	event
 	apply(r *Recording, at time.Time)
 }
 
@@ -115,8 +119,7 @@ type lateStart struct {
 	Seconds int `json:"seconds"`
 }
 
-func (lateStart) kind() string                { return "late_start" }
-func (lateStart) apply(*Recording, time.Time) {}
+func (lateStart) kind() string { return "late_start" }
 func (e lateStart) show() (recorder.EventKind, map[string]any, bool) {
 	return EventLateStart, map[string]any{"seconds": e.Seconds}, true
 }
@@ -166,22 +169,24 @@ func (e movedByGuide) show() (recorder.EventKind, map[string]any, bool) {
 	return EventMovedByGuide, map[string]any{"from": e.From, "to": e.To}, true
 }
 
-// guideSeen is where the guide has the programme now, when the recording's
-// times stay.
+// guideSeen is what the guide says of the programme now, when the
+// recording's times stay: where it has it, or that it has it twice, equally
+// close. It's written when that changes, so an ambiguous guide is told once
+// until it's clear again.
 type guideSeen struct {
-	GuideStart time.Time `json:"guide_start"`
+	GuideStart time.Time `json:"guide_start,omitzero"`
+	Ambiguous  bool      `json:"ambiguous,omitempty"`
 }
 
-func (guideSeen) kind() string                      { return "guide_seen" }
-func (e guideSeen) apply(r *Recording, _ time.Time) { r.GuideStart = e.GuideStart }
-
-// guideAmbiguous is a guide that has the programme twice, equally close.
-type guideAmbiguous struct{}
-
-func (guideAmbiguous) kind() string                    { return "guide_ambiguous" }
-func (guideAmbiguous) apply(r *Recording, _ time.Time) { r.ambiguous = true }
-func (guideAmbiguous) show() (recorder.EventKind, map[string]any, bool) {
-	return EventGuideAmbiguous, nil, true
+func (guideSeen) kind() string { return "guide_seen" }
+func (e guideSeen) apply(r *Recording, _ time.Time) {
+	if !e.Ambiguous {
+		r.GuideStart = e.GuideStart
+	}
+	r.ambiguous = e.Ambiguous
+}
+func (e guideSeen) show() (recorder.EventKind, map[string]any, bool) {
+	return EventGuideAmbiguous, nil, e.Ambiguous
 }
 
 // planned is a new window, after padding gave way to neighbours. Rivals took
@@ -204,18 +209,16 @@ type blocked struct {
 	Recordings []string `json:"recordings"`
 }
 
-func (blocked) kind() string                { return "blocked" }
-func (blocked) step() step                  { return stepBlock }
-func (blocked) apply(*Recording, time.Time) {}
+func (blocked) kind() string { return "blocked" }
+func (blocked) step() step   { return stepBlock }
 func (e blocked) show() (recorder.EventKind, map[string]any, bool) {
 	return EventConflict, map[string]any{"recordings": e.Recordings}, true
 }
 
 type unblocked struct{}
 
-func (unblocked) kind() string                { return "unblocked" }
-func (unblocked) step() step                  { return stepUnblock }
-func (unblocked) apply(*Recording, time.Time) {}
+func (unblocked) kind() string { return "unblocked" }
+func (unblocked) step() step   { return stepUnblock }
 
 // began is a recording whose time is on. Not "started": that's the
 // recorder's, once media come.
@@ -233,9 +236,8 @@ func (e began) apply(r *Recording, at time.Time) {
 // ended is a recording whose time is over.
 type ended struct{}
 
-func (ended) kind() string                { return "ended" }
-func (ended) step() step                  { return stepEnd }
-func (ended) apply(*Recording, time.Time) {}
+func (ended) kind() string { return "ended" }
+func (ended) step() step   { return stepEnd }
 
 // stopped is a recording that the user ended early.
 type stopped struct{}
@@ -267,6 +269,11 @@ type captured struct {
 	ApplePlayable bool              `json:"apple_playable,omitempty"`
 	Duration      time.Duration     `json:"duration"`
 	Bytes         int64             `json:"bytes"`
+}
+
+// capturedFrom tells how a capture ended, with the media a recording has.
+func capturedFrom(r *Recording, o recorder.Outcome, reasons []recorder.Reason) captured {
+	return captured{Outcome: o, Reasons: reasons, Tracks: r.Tracks, ApplePlayable: r.ApplePlayable, Duration: r.Duration, Bytes: r.Bytes}
 }
 
 func (captured) kind() string { return "captured" }
@@ -319,9 +326,8 @@ func (e made) apply(r *Recording, _ time.Time) {
 // tidied is a recording with nothing left to do.
 type tidied struct{}
 
-func (tidied) kind() string                { return "tidied" }
-func (tidied) step() step                  { return stepTidy }
-func (tidied) apply(*Recording, time.Time) {}
+func (tidied) kind() string { return "tidied" }
+func (tidied) step() step   { return stepTidy }
 
 // failed is a recording with nothing to play.
 type failed struct {
@@ -358,16 +364,14 @@ func (cancelled) show() (recorder.EventKind, map[string]any, bool) {
 // deleting is a recording whose files are being deleted.
 type deleting struct{}
 
-func (deleting) kind() string                { return "deleting" }
-func (deleting) step() step                  { return stepDelete }
-func (deleting) apply(*Recording, time.Time) {}
+func (deleting) kind() string { return "deleting" }
+func (deleting) step() step   { return stepDelete }
 
 // deleted is a recording whose files are gone. The projection forgets it, and
 // then the stream.
 type deleted struct{}
 
-func (deleted) kind() string                { return "deleted" }
-func (deleted) apply(*Recording, time.Time) {}
+func (deleted) kind() string { return "deleted" }
 
 // noted is one of the recorder's events, as it told it: gaps, reconnections,
 // and the like. Kinds that this build doesn't know are taken as these.
@@ -376,8 +380,7 @@ type noted struct {
 	Detail map[string]any
 }
 
-func (e noted) kind() string              { return string(e.Kind) }
-func (noted) apply(*Recording, time.Time) {}
+func (e noted) kind() string { return string(e.Kind) }
 func (e noted) show() (recorder.EventKind, map[string]any, bool) {
 	return e.Kind, e.Detail, true
 }
@@ -400,7 +403,7 @@ func reader[E event]() (string, func(json.RawMessage) (event, error)) {
 var kinds = func() map[string]func(json.RawMessage) (event, error) {
 	m := map[string]func(json.RawMessage) (event, error){}
 	for _, r := range []func() (string, func(json.RawMessage) (event, error)){reader[booked], reader[wanted], reader[unwanted],
-		reader[lateStart], reader[changed], reader[renamed], reader[movedByGuide], reader[guideSeen], reader[guideAmbiguous],
+		reader[lateStart], reader[changed], reader[renamed], reader[movedByGuide], reader[guideSeen],
 		reader[planned], reader[blocked], reader[unblocked], reader[began], reader[ended], reader[stopped], reader[media],
 		reader[captured], reader[finished], reader[deferred], reader[made], reader[tidied], reader[failed], reader[cancelled],
 		reader[deleting], reader[deleted]} {
@@ -440,12 +443,11 @@ func decode(kind string, data json.RawMessage) (event, error) {
 	return e, nil
 }
 
-// maxEvents is how many events of its history a recording keeps. A stream
-// that breaks all night would fill it with the same thing over and over.
+// maxEvents is how many events of its history a recording gets before what
+// the recorder says is no longer written (emit). A stream that breaks all
+// night would fill it with the same thing over and over. The scheduler's own
+// events, how it ended among them, are few, and always written.
 const maxEvents = 500
-
-// uncapped are those that are always told: how it ended.
-var uncapped = []recorder.EventKind{EventStopped, EventCancelled, EventMP4Pending, EventFinished, EventFailed}
 
 // take applies an event to a recording: its step first, if it has one. It
 // returns what clients see of it, if anything.
@@ -453,14 +455,16 @@ func take(r *Recording, e event, at time.Time) (seen *Event) {
 	if s, ok := e.(stepper); ok {
 		r.State = steps[s.step()].to
 	}
-	e.apply(r, at)
+	if a, ok := e.(applier); ok {
+		a.apply(r, at)
+	}
 	r.UpdatedAt = at
 	sh, ok := e.(shower)
 	if !ok {
 		return nil
 	}
 	kind, detail, ok := sh.show()
-	if !ok || r.told >= maxEvents && !slices.Contains(uncapped, kind) {
+	if !ok {
 		return nil
 	}
 	r.told++

@@ -155,6 +155,8 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (don
 		if over {
 			res = c.Result()
 			status = res.Status
+		} else if len(batch) == 0 && !r.newMedia(status) {
+			continue // nothing to store
 		}
 		ok := s.update(ctx, r, func(u *unit, r *Recording) error {
 			for _, e := range batch {
@@ -191,10 +193,16 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (don
 // progress takes over the tracks there are so far, if they changed. How long
 // it is, and how big, isn't stored until it's over.
 func (r *Recording) progress(u *unit, s recorder.Status) error {
-	if s.Tracks == nil || slices.Equal(s.Tracks, r.Tracks) && s.ApplePlayable == r.ApplePlayable {
+	if !r.newMedia(s) {
 		return nil
 	}
 	return u.emit(r, media{s.Tracks, s.ApplePlayable})
+}
+
+// newMedia reports whether a capture has other tracks than a recording
+// knows of.
+func (r *Recording) newMedia(s recorder.Status) bool {
+	return s.Tracks != nil && (!slices.Equal(s.Tracks, r.Tracks) || s.ApplePlayable != r.ApplePlayable)
 }
 
 // captured stores how a capture ended.
@@ -222,10 +230,8 @@ func (s *Scheduler) captured(u *unit, r *Recording, res recorder.Result) error {
 	if late := r.EffectiveEnd.Sub(res.End); !stopped && late > 0 && res.Missing+late > s.Config().Recording.GapTolerance.Duration && !slices.Contains(reasons, recorder.Gaps) {
 		reasons = append(reasons, recorder.Gaps)
 	}
-	e := captured{Outcome: r.Outcome, Reasons: r.Reasons, Tracks: r.Tracks, ApplePlayable: r.ApplePlayable, Duration: r.Duration, Bytes: r.Bytes}
-	if st := res.Status; st.Tracks != nil {
-		e.Tracks, e.ApplePlayable, e.Duration, e.Bytes = st.Tracks, st.ApplePlayable, st.Duration, st.Bytes
-	}
+	r.live(res.Status)
+	e := capturedFrom(r, r.Outcome, r.Reasons)
 	// After a restart the runs are judged again, but they don't tell
 	// everything: why it ended, for one.
 	if r.Outcome != recorder.Partial {
@@ -259,8 +265,7 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 		}
 		// The stream is an older copy: the files know more.
 		return s.update(ctx, r, func(u *unit, r *Recording) error {
-			return u.emit(r, captured{Outcome: info.Outcome, Reasons: info.Reasons, Tracks: r.Tracks, ApplePlayable: r.ApplePlayable,
-				Duration: r.Duration, Bytes: r.Bytes})
+			return u.emit(r, capturedFrom(r, info.Outcome, info.Reasons))
 		})
 	}
 	if r.PlaybackAvailable() { // there was media, so there has to be a folder

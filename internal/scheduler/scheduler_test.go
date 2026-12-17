@@ -72,12 +72,22 @@ func TestQuiet(t *testing.T) {
 			}
 			return n
 		}
+		written := func() uint64 {
+			last, err := b.ev.Last(b.Context())
+			if err != nil {
+				b.Fatal(err)
+			}
+			return last
+		}
 		before, _ := os.Stat(filepath.Join(b.dir, "fr.db-wal"))
-		n := changes()
+		n, seq := changes(), written()
 		b.goTo("03:00")
 		after, _ := os.Stat(filepath.Join(b.dir, "fr.db-wal"))
 		if before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || changes() != n {
 			b.Error("the database was written")
+		}
+		if written() != seq {
+			b.Error("the stream was written")
 		}
 	})
 }
