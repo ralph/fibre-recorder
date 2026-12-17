@@ -2,7 +2,6 @@ package ffmpeg
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -106,17 +105,15 @@ func TestPiecesAsTheyCome(t *testing.T) {
 		t.Fatal(err)
 	}
 	// While the stream goes on, every piece but the last is listed.
-	deadline := time.Now().Add(10 * time.Second)
 	var pieces []Piece
-	for len(pieces) < 3 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-		if pieces, err = c.Pieces(); err != nil {
+	wait(t, "three pieces", func() bool {
+		more, err := c.Pieces()
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if len(pieces) < 3 {
-		t.Fatalf("%d pieces listed", len(pieces))
-	}
+		pieces = append(pieces, more...)
+		return len(pieces) >= 3
+	})
 	for _, p := range pieces {
 		if fi, err := os.Stat(filepath.Join(dir, p.Name)); err != nil || fi.Size() == 0 {
 			t.Errorf("%s: %v", p.Name, err)
@@ -177,23 +174,8 @@ func TestCutSomeStreams(t *testing.T) {
 
 func TestCutNoticesANewStream(t *testing.T) {
 	tools := tools(t)
-	gen := func(seconds, offset string, ac3 bool) []byte {
-		args := []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
-			"-f", "lavfi", "-i", "sine=sample_rate=48000", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
-			"-t", seconds, "-map", "0", "-map", "1"}
-		if ac3 {
-			args = append(args, "-map", "2", "-c:a:1", "ac3")
-		}
-		args = append(args, "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p", "-c:a:0", "aac",
-			"-output_ts_offset", offset, "-f", "mpegts", "pipe:1")
-		out, err := exec.Command("ffmpeg", args...).Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
 	// The Dolby track comes after the 5 s ffmpeg looks at when it starts.
-	ts := slices.Concat(gen("8", "0", false), gen("3", "8", true))
+	ts := slices.Concat(streams.Media{Length: 8 * time.Second}.TS(t), streams.Media{Length: 3 * time.Second, Dolby: true}.TS(t))
 	dir := t.TempDir()
 	c, err := tools.Cut(dir, av, true, 0)
 	if err != nil {

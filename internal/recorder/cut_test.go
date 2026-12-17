@@ -1,6 +1,7 @@
 package recorder
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -9,75 +10,88 @@ import (
 )
 
 func TestPickStreams(t *testing.T) {
-	video := ffmpeg.Stream{Type: "video", ID: 256, Codec: "h264", Width: 320, Programme: 1}
-	aac := ffmpeg.Stream{Type: "audio", ID: 257, Codec: "aac", SampleRate: 48000, Channels: 2, Programme: 1}
-	silent := ffmpeg.Stream{Type: "audio", ID: 258, Codec: "ac3", Programme: 1}
-	other := ffmpeg.Stream{Type: "video", ID: 300, Codec: "h264", Width: 320, Programme: 2}
+	video := ffmpeg.Stream{Type: "video", ID: 256, Codec: "h264", Width: 320, Height: 180, Programme: 1}
+	aac := ffmpeg.Stream{Index: 1, Type: "audio", ID: 257, Codec: "aac", SampleRate: 48000, Channels: 2, Programme: 1}
+	silent := ffmpeg.Stream{Index: 2, Type: "audio", ID: 258, Codec: "ac3", Programme: 1}
+	other := ffmpeg.Stream{Index: 3, Type: "video", ID: 300, Codec: "h264", Width: 320, Height: 180, Programme: 2}
 	blind := ffmpeg.Stream{Type: "video", ID: 256, Codec: "h264", Programme: 1}
-	text := ffmpeg.Stream{Type: "subtitle", ID: 259, Codec: "dvb_teletext", Programme: 1}
+	text := ffmpeg.Stream{Index: 4, Type: "subtitle", ID: 259, Codec: "dvb_teletext", Programme: 1}
 	for _, c := range []struct {
 		name    string
 		streams []ffmpeg.Stream
 		waited  time.Duration
 		now     bool
 		ids     []int
-		video   bool
 		ok      bool
 	}{
-		{"all there", []ffmpeg.Stream{video, aac, text, other}, 0, false, []int{256, 257}, true, true},
-		{"waits for silence", []ffmpeg.Stream{video, aac, silent}, time.Second, false, nil, false, false},
-		{"goes without it", []ffmpeg.Stream{video, aac, silent}, silentAfter, false, []int{256, 257}, true, true},
-		{"no picture yet", []ffmpeg.Stream{blind, aac}, giveUp, false, nil, false, false},
-		{"not even now", []ffmpeg.Stream{blind, aac}, 0, true, nil, false, false},
-		{"radio", []ffmpeg.Stream{aac, silent}, giveUp, false, []int{257}, false, true},
-		{"radio now", []ffmpeg.Stream{aac, silent}, 0, true, []int{257}, false, true},
-		{"nothing", []ffmpeg.Stream{text}, giveUp, true, nil, false, false},
+		{"all there", []ffmpeg.Stream{video, aac, text, other}, 0, false, []int{256, 257}, true},
+		{"waits for silence", []ffmpeg.Stream{video, aac, silent}, time.Second, false, nil, false},
+		{"goes without it", []ffmpeg.Stream{video, aac, silent}, silentAfter, false, []int{256, 257}, true},
+		{"no picture yet", []ffmpeg.Stream{blind, aac}, giveUp, false, nil, false},
+		{"not even now", []ffmpeg.Stream{blind, aac}, 0, true, nil, false},
+		{"radio", []ffmpeg.Stream{aac, silent}, giveUp, false, []int{257}, true},
+		{"radio now", []ffmpeg.Stream{aac, silent}, 0, true, []int{257}, true},
+		{"nothing", []ffmpeg.Stream{text}, giveUp, true, nil, false},
 	} {
-		ids, video, ok := pickStreams(c.streams, c.waited, c.now)
-		if ok != c.ok || ok && (!slices.Equal(ids, c.ids) || video != c.video) {
-			t.Errorf("%s: %v %v %v", c.name, ids, video, ok)
+		tracks, _, ok := pickStreams(c.streams, c.waited, c.now)
+		var ids []int
+		for _, t := range tracks {
+			ids = append(ids, t.ID)
 		}
+		if ok != c.ok || ok && !slices.Equal(ids, c.ids) {
+			t.Errorf("%s: %v %v", c.name, ids, ok)
+		}
+	}
+	// What it leaves out is told about.
+	if _, left, _ := pickStreams([]ffmpeg.Stream{video, aac, text, other}, 0, false); len(left) != 2 {
+		t.Errorf("left out %+v", left)
 	}
 }
 
 func TestChanged(t *testing.T) {
+	type f = map[int]string
 	for _, c := range []struct {
-		old, now []string
-		started  bool
+		old, now f
+		ignored  map[int]bool
 		want     bool
 	}{
-		{[]string{"v", "a"}, []string{"v", "a"}, true, false},
-		{[]string{"v", "a"}, []string{"v", "a6"}, true, true},
-		{[]string{"v", "a"}, []string{"v", ""}, true, false},  // not in this piece
-		{[]string{"v", ""}, []string{"v", "a"}, false, false}, // what the run waits for
-		{[]string{"v", ""}, []string{"v", "a"}, true, true},   // was silent
-		{[]string{"v", "-"}, []string{"v", "-"}, true, false}, // converted
-		{[]string{"v", "a"}, []string{"v", "a", "d"}, true, true},
+		{f{1: "v", 2: "a"}, f{1: "v", 2: "a"}, nil, false},
+		{f{1: "v", 2: "a"}, f{1: "v", 2: "a6"}, nil, true},
+		{f{1: "v", 2: "a"}, f{1: "v", 2: ""}, nil, false}, // not in this piece
+		{f{1: "v", 2: ""}, f{1: "v", 2: "a"}, nil, false}, // nor before
+		{f{1: "v", 2: "a"}, f{1: "v", 2: "m"}, map[int]bool{2: true}, false},
+		{f{1: "v", 2: "a"}, f{1: "v", 2: "a", 3: "d"}, nil, true},
+		{f{1: "v", 2: "a"}, f{1: "v", 3: "a"}, nil, true},
 	} {
-		if got := changed(c.old, c.now, c.started); got != c.want {
-			t.Errorf("changed(%q, %q, %v) = %v", c.old, c.now, c.started, got)
+		if got := changed(c.old, c.now, c.ignored); got != c.want {
+			t.Errorf("changed(%v, %v, %v) = %v", c.old, c.now, c.ignored, got)
 		}
-	}
-	if got := merge([]string{"v", "a"}, []string{"v", ""}); !slices.Equal(got, []string{"v", "a"}) {
-		t.Errorf("merge: %q", got)
 	}
 }
 
 func TestFingerprint(t *testing.T) {
 	h264 := ffmpeg.Stream{Type: "video", ID: 256, Codec: "h264", Width: 320, Height: 180, Config: "sps 1"}
 	mp2 := ffmpeg.Stream{Type: "audio", ID: 257, Codec: "mp2", SampleRate: 48000, Channels: 2}
-	a := fingerprint([]ffmpeg.Stream{h264, mp2}, nil)
+	a := fingerprint([]ffmpeg.Stream{h264, mp2})
 	h264.Config = "sps 2" // H.264's PPS go along in the media
-	if b := fingerprint([]ffmpeg.Stream{h264, mp2}, nil); !slices.Equal(a, b) {
-		t.Errorf("%q, then %q", a, b)
+	if b := fingerprint([]ffmpeg.Stream{h264, mp2}); !maps.Equal(a, b) {
+		t.Errorf("%v, then %v", a, b)
 	}
 	mp2.Channels = 1
-	if b := fingerprint([]ffmpeg.Stream{h264, mp2}, nil); slices.Equal(a, b) {
+	if b := fingerprint([]ffmpeg.Stream{h264, mp2}); maps.Equal(a, b) {
 		t.Error("other channels, same fingerprint")
 	}
-	// A converted track doesn't count once the run has started.
-	r := &run{proc: &fakeProcess{}, tracks: []ffmpeg.Track{{Stream: mp2, Convert: true}}}
-	if b := fingerprint([]ffmpeg.Stream{h264, mp2}, r); b[1] != "-" {
-		t.Errorf("converted: %q", b)
+	if b := fingerprint([]ffmpeg.Stream{h264, {Type: "audio", ID: 257}}); b[257] != "" {
+		t.Errorf("silent: %v", b)
+	}
+}
+
+func TestIgnored(t *testing.T) {
+	r := &run{
+		tracks:  []ffmpeg.Track{{Stream: ffmpeg.Stream{ID: 1}}, {Stream: ffmpeg.Stream{ID: 2}, Convert: true}},
+		skipped: []ffmpeg.Skipped{{Stream: ffmpeg.Stream{ID: 3}, Why: ffmpeg.WhySilent}, {Stream: ffmpeg.Stream{ID: 4}, Why: ffmpeg.WhySecond}},
+	}
+	if got := r.ignored(); !maps.Equal(got, map[int]bool{2: true, 4: true}) {
+		t.Errorf("%v", got)
 	}
 }

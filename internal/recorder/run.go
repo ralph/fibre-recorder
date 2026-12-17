@@ -45,14 +45,11 @@ type lead struct {
 type run struct {
 	Run
 	lead      lead
-	since     time.Time   // when its first media came
-	info      source.Info // of the stream it comes from
-	programme []int       // the PIDs that belong to it; nil: all
-	inputs    [2]input    // by source.Track
-	// cut: its media comes in pieces from stage A. shown: the last one
-	// showed the format of every audio and video stream, video: of the
-	// video.
-	cut, shown, videoShown bool
+	since     time.Time        // when its first media came
+	info      source.Info      // of the stream it comes from
+	programme []int            // the PIDs that belong to it; nil: all
+	inputs    [2]input         // by source.Track
+	left      []ffmpeg.Skipped // what stage A left out of its pieces
 
 	proc     ffmpeg.Process // nil: still collecting, or from before a restart
 	tracks   []ffmpeg.Track
@@ -60,6 +57,24 @@ type run struct {
 	steady   bool // it went on for a while before it broke
 	finished bool // proc is gone, and all it wrote is known
 	tries    int  // to find that out
+}
+
+// hold keeps data back.
+func (in *input) hold(data []byte) {
+	in.sample, in.size = append(in.sample, data), in.size+len(data)
+}
+
+// take returns what was held back, and lets go of it.
+func (in *input) take() [][]byte {
+	sample := in.sample
+	in.sample, in.size = nil, 0
+	return sample
+}
+
+// formats is where a run learns whether its tracks have shown their format.
+type formats interface {
+	Ready() bool      // all of them
+	VideoReady() bool // the video
 }
 
 // add hands media to the run.
@@ -77,21 +92,19 @@ func (r *run) add(track source.Track, init, data []byte) error {
 			in.format, in.sample = ffmpeg.MP4, [][]byte{init}
 		}
 	}
-	in.sample, in.size = append(in.sample, data), in.size+len(data)
+	in.hold(data)
 	return nil
 }
 
 // ready reports whether the run can start. split is where its media comes
 // through, nil for fMP4.
-func (r *run) ready(now time.Time, split *mpegts.Splitter) bool {
+func (r *run) ready(now time.Time, split formats) bool {
 	waited := now.Sub(r.since)
 	switch {
 	case waited >= giveUp, r.inputs[source.Main].size+r.inputs[source.Audio].size >= maxSample:
 		return true
 	case r.info.SeparateAudio && r.inputs[source.Audio].format == "":
 		return false
-	case r.cut: // pieces come whole
-		return r.shown || r.videoShown && waited >= silentAfter
 	case split == nil:
 		return true
 	}
@@ -126,9 +139,7 @@ func (r *run) start(runner Runner) error {
 	}
 	r.proc = proc
 	for i := range r.inputs {
-		sample := r.inputs[i].sample
-		r.inputs[i].sample = nil
-		for _, b := range sample {
+		for _, b := range r.inputs[i].take() {
 			if err := r.proc.Write(i, b); err != nil {
 				return err
 			}
@@ -139,23 +150,35 @@ func (r *run) start(runner Runner) error {
 
 // settle tells split how the run is recorded.
 func (r *run) settle(split *mpegts.Splitter) {
-	var copied, ignored []int
+	ignored := r.ignored()
+	var copied, out []int
 	for _, t := range r.tracks {
-		if t.Input != int(source.Main) {
-			continue
-		}
-		if t.Convert {
-			ignored = append(ignored, t.ID)
-		} else {
+		if t.Input == int(source.Main) && !ignored[t.ID] {
 			copied = append(copied, t.ID)
+		}
+	}
+	for id := range ignored {
+		out = append(out, id)
+	}
+	split.Settle(copied, out)
+}
+
+// ignored are the IDs of the main input's streams whose format may change
+// without a new run (spec §6.3): those converted, and those left out for
+// another reason than being silent.
+func (r *run) ignored() map[int]bool {
+	ignored := map[int]bool{}
+	for _, t := range r.tracks {
+		if t.Input == int(source.Main) && t.Convert {
+			ignored[t.ID] = true
 		}
 	}
 	for _, s := range r.skipped {
 		if s.Input == int(source.Main) && s.Why != ffmpeg.WhySilent {
-			ignored = append(ignored, s.ID)
+			ignored[s.ID] = true
 		}
 	}
-	split.Settle(copied, ignored)
+	return ignored
 }
 
 // deaf reports whether the run had to start without the separate audio.

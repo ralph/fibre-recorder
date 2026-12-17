@@ -433,16 +433,26 @@ func (l *loop) begin(c read, offset time.Duration, programme []int) {
 
 // startRun starts ffmpeg once it's clear what there is to record.
 func (l *loop) startRun() {
-	if l.cur == nil || l.cur.proc != nil || !l.cur.ready(l.Clock.Now(), l.split) {
+	if l.cur == nil || l.cur.proc != nil || !l.cur.ready(l.Clock.Now(), l.formats()) {
 		return
 	}
 	if err := l.launch(); err != nil {
 		l.broken(Internal, err)
 	} else if l.split != nil {
 		l.cur.settle(l.split)
-	} else {
-		l.settleCut()
 	}
+}
+
+// formats is what tells the current run whether its tracks have shown their
+// format: nil for fMP4.
+func (l *loop) formats() formats {
+	switch {
+	case l.split != nil:
+		return l.split
+	case l.cut != nil:
+		return l.cut
+	}
+	return nil
 }
 
 // launch starts ffmpeg for the current run, which is gone if that fails.
@@ -470,7 +480,7 @@ func (l *loop) launch() error {
 			l.once(AudioConverted, describeStream(t.Stream))
 		}
 	}
-	for _, s := range r.skipped {
+	for _, s := range slices.Concat(r.left, r.skipped) {
 		d := describeStream(s.Stream)
 		d["why"] = s.Why
 		l.once(TrackSkipped, d)

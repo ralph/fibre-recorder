@@ -60,6 +60,14 @@ type Segment struct {
 
 // Process is a running ffmpeg that writes segments to a folder.
 type Process interface {
+	Pipe
+	// Segments are the segments finished so far. They're only ever added
+	// to. Not safe for concurrent use.
+	Segments() ([]Segment, error)
+}
+
+// Pipe is an ffmpeg process that reads its input from pipes.
+type Pipe interface {
 	// Write hands over input. It copies nothing: don't change data later.
 	Write(input int, data []byte) error
 	// Finish ends the input. ffmpeg writes what it still has, within 15 s.
@@ -69,9 +77,6 @@ type Process interface {
 	// was because of Finish and nothing went wrong.
 	Done() <-chan struct{}
 	Err() error
-	// Segments are the segments finished so far. They're only ever added
-	// to. Not safe for concurrent use.
-	Segments() ([]Segment, error)
 }
 
 type process struct {

@@ -48,6 +48,13 @@ func captureLive(t *testing.T, s *streams.Server, path string, window time.Durat
 // channels per track.
 func probeRun(t *testing.T, r Run) (frames int, tracks string) {
 	t.Helper()
+	media := runMedia(t, r)
+	return streams.Frames(t, media), streams.Tracks(t, media)
+}
+
+// runMedia is a run's init section and segments, in one piece.
+func runMedia(t *testing.T, r Run) []byte {
+	t.Helper()
 	media, err := os.ReadFile(filepath.Join(r.Dir, ffmpeg.InitFile))
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +66,7 @@ func probeRun(t *testing.T, r Run) (frames int, tracks string) {
 		}
 		media = append(media, b...)
 	}
-	return streams.Frames(t, media), streams.Tracks(t, media)
+	return media
 }
 
 // firstTimes is when the video and the audio of a run start, in seconds. It
@@ -177,18 +184,7 @@ func TestLiveHLSWithSeparateAudio(t *testing.T) {
 func decodeErrors(t *testing.T, r Run) int {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "run.mp4")
-	media, err := os.ReadFile(filepath.Join(r.Dir, ffmpeg.InitFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range r.Segments {
-		b, err := os.ReadFile(filepath.Join(r.Dir, s.Name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		media = append(media, b...)
-	}
-	if err := os.WriteFile(file, media, 0o600); err != nil {
+	if err := os.WriteFile(file, runMedia(t, r), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out, _ := exec.Command("ffmpeg", "-hide_banner", "-v", "error", "-i", file, "-map", "0:a", "-f", "null", "-").CombinedOutput()

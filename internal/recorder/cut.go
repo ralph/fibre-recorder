@@ -1,7 +1,6 @@
 package recorder
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -15,42 +14,52 @@ import (
 	"fibre-recorder/internal/source"
 )
 
-// cutDir holds stage A's pieces, below runsDir. They only live until a run
-// has them.
-const cutDir = "cut"
+const (
+	// cutDir holds stage A's pieces, below runsDir. They only live until a
+	// run has them.
+	cutDir = "cut"
+	// probeSize is how much of a stream ffprobe looks at, at most (its
+	// -probesize): the answer won't change after that.
+	probeSize = 5_000_000
+)
 
 // cutting is the first ffmpeg stage for one stream of MPEG-TS (decision
 // 42h): ffmpeg cuts it into pieces that each start at a keyframe, ffprobe
 // tells each piece's format, and each piece goes to the run of its format.
 // Go only compares ffprobe's answers.
 type cutting struct {
-	dir    string
-	proc   ffmpeg.Cutter // nil while the start of the stream is collected
-	sample [][]byte      // until then
-	size   int
-	first  read // the first chunk: the pieces' times count from it
-	taken  int  // pieces handed on
+	dir   string
+	proc  ffmpeg.Cutter // nil while the start of the stream is collected
+	held  input         // until then
+	first read          // the first chunk: the pieces' times count from it
 
-	streams []ffmpeg.Stream // of the last piece
-	format  []string        // of the current run's pieces, by stream
+	// The probe of the start of the stream, and how much it looked at.
+	start  []ffmpeg.Stream
+	probed int
+	left   []ffmpeg.Skipped // what stage A leaves out
+
+	format            map[int]string // of the current run, by stream ID
+	ready, videoReady bool           // the last piece showed every track's format, the video's
 }
+
+// Ready and VideoReady tell a run whether it can start, as the splitter does.
+func (c *cutting) Ready() bool      { return c.ready }
+func (c *cutting) VideoReady() bool { return c.videoReady }
 
 // cutChunk takes MPEG-TS for stage A.
 func (l *loop) cutChunk(c read) error {
 	if l.cut == nil {
-		l.cuts++
 		dir := filepath.Join(l.job.Dir, runsDir, cutDir, strconv.Itoa(l.cuts))
 		if err := os.MkdirAll(dir, dirMode); err != nil {
 			return err
 		}
+		l.cuts++
 		l.cut, l.opened = &cutting{dir: dir, first: c}, l.Clock.Now()
 	}
 	if l.cut.proc != nil {
 		return l.cut.proc.Write(0, c.Data)
 	}
-	if l.cut.size+len(c.Data) <= maxSample {
-		l.cut.sample, l.cut.size = append(l.cut.sample, c.Data), l.cut.size+len(c.Data)
-	}
+	l.cut.held.hold(c.Data)
 	return nil
 }
 
@@ -76,25 +85,27 @@ func (l *loop) stageA() error {
 // come; if now, with whatever it can.
 func (l *loop) startCut(now bool) error {
 	cut := l.cut
-	if cut == nil || cut.proc != nil || cut.size == 0 {
+	if cut == nil || cut.proc != nil || cut.held.size == 0 {
 		return nil
 	}
-	streams, err := l.Runner.Probe(ffmpeg.TS, cut.sample...)
-	if err != nil {
-		return nil // not yet: the keyframe timeout ends a stream that never makes sense
+	if cut.held.size > cut.probed && cut.probed < probeSize {
+		cut.start, _ = l.Runner.Probe(ffmpeg.TS, cut.held.sample...) // until it can: the keyframe timeout ends a stream that never does
+		cut.probed = cut.held.size
 	}
-	ids, video, ok := pickStreams(streams, l.Clock.Now().Sub(l.opened), now || cut.size >= maxSample)
+	tracks, left, ok := pickStreams(cut.start, l.Clock.Now().Sub(l.opened), now || cut.held.size >= maxSample)
 	if !ok {
 		return nil
 	}
-	proc, err := l.Runner.Cut(cut.dir, ids, video, cut.size)
+	ids := make([]int, len(tracks))
+	for i, t := range tracks {
+		ids[i] = t.ID
+	}
+	proc, err := l.Runner.Cut(cut.dir, ids, tracks[0].Type == "video", min(cut.probed, probeSize))
 	if err != nil {
 		return err
 	}
-	cut.proc = proc
-	sample := cut.sample
-	cut.sample, cut.size = nil, 0
-	for _, b := range sample {
+	cut.proc, cut.left = proc, left
+	for _, b := range cut.held.take() {
 		if err := proc.Write(0, b); err != nil {
 			return err
 		}
@@ -102,44 +113,31 @@ func (l *loop) startCut(now bool) error {
 	return nil
 }
 
-// pickStreams chooses what to record of a transport stream: the audio and
-// video of the programme with the first video, or else with the first
-// audio. ffmpeg can only cut streams that have shown their format, so this
-// waits for all of them as a run does, then goes without those that are
-// still silent. A programme with video doesn't start without it.
-func pickStreams(streams []ffmpeg.Stream, waited time.Duration, now bool) (ids []int, video, ok bool) {
-	media := func(s ffmpeg.Stream) bool { return (s.Type == "video" || s.Type == "audio") && !s.Cover }
-	i := slices.IndexFunc(streams, func(s ffmpeg.Stream) bool { return media(s) && s.Type == "video" })
+// pickStreams chooses what stage A cuts: what ffmpeg.Tracks picks of the
+// programme with the first video, or else with the first audio. ffmpeg can
+// only cut streams whose format it knows, so this waits for all of them as
+// a run does, then goes without those that are still silent.
+func pickStreams(streams []ffmpeg.Stream, waited time.Duration, now bool) (tracks []ffmpeg.Track, left []ffmpeg.Skipped, ok bool) {
+	i := slices.IndexFunc(streams, func(s ffmpeg.Stream) bool { return s.Type == "video" && !s.Cover })
 	if i < 0 {
-		i = slices.IndexFunc(streams, media)
+		i = slices.IndexFunc(streams, func(s ffmpeg.Stream) bool { return s.Type == "audio" })
 	}
 	if i < 0 {
-		return nil, false, false
+		return nil, nil, false
 	}
-	programme, all, announced := streams[i].Programme, true, false
+	var programme []int
 	for _, s := range streams {
-		if !media(s) || s.Programme != programme {
-			continue
+		if s.Programme == streams[i].Programme {
+			programme = append(programme, s.ID)
 		}
-		announced = announced || s.Type == "video"
-		if !hasFormat(s) {
-			all = false
-			continue
-		}
-		ids, video = append(ids, s.ID), video || s.Type == "video"
 	}
-	ok = len(ids) > 0 && video == announced &&
-		(all || video && waited >= silentAfter || waited >= giveUp || now)
-	return ids, video, ok
-}
-
-// hasFormat reports whether ffprobe knows the format of an audio or video
-// stream.
-func hasFormat(s ffmpeg.Stream) bool {
-	if s.Type == "video" {
-		return s.Width > 0
+	tracks, left, err := ffmpeg.Tracks([][]ffmpeg.Stream{streams}, programme)
+	if err != nil {
+		return nil, nil, false
 	}
-	return s.SampleRate > 0 && s.Channels > 0
+	silent := slices.ContainsFunc(left, func(s ffmpeg.Skipped) bool { return s.Why == ffmpeg.WhySilent })
+	video := tracks[0].Type == "video" // Tracks has it first
+	return tracks, left, !silent || video && waited >= silentAfter || waited >= giveUp || now
 }
 
 // takePieces hands on the pieces stage A has finished. It reports whether
@@ -150,11 +148,10 @@ func (l *loop) takePieces() (again bool, err error) {
 		return false, nil
 	}
 	pieces, err := cut.proc.Pieces()
-	for _, p := range pieces[cut.taken:] {
+	for _, p := range pieces {
 		if err := l.piece(p); err != nil {
 			return false, err
 		}
-		cut.taken++
 	}
 	return cut.proc.Grew(), err
 }
@@ -178,36 +175,31 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		}
 		return l.cur.add(source.Main, nil, data)
 	}
-	cut.streams = streams
-	if l.cur != nil && changed(cut.format, fingerprint(streams, l.cur), l.cur.proc != nil) {
-		l.endRun()
-	}
-	if l.cur == nil {
-		l.cutRun(p)
-		cut.format = nil
-	}
-	cut.format = merge(cut.format, fingerprint(streams, l.cur))
-	l.cur.shown, l.cur.videoShown = shown(streams)
-	return l.cur.add(source.Main, nil, data)
-}
-
-// cutRun begins a run with a piece.
-func (l *loop) cutRun(p ffmpeg.Piece) {
-	l.begin(l.cut.first, p.Start, nil)
-	l.cur.cut = true
-}
-
-// settleCut takes the format of the current run anew once it's clear which
-// tracks it records: converted and skipped ones don't count.
-func (l *loop) settleCut() {
-	if l.cut == nil || l.cur == nil {
-		return
-	}
-	for i, f := range fingerprint(l.cut.streams, l.cur) {
-		if f == "-" && i < len(l.cut.format) {
-			l.cut.format[i] = "-"
+	format := fingerprint(streams)
+	if l.cur != nil {
+		var ignored map[int]bool
+		if l.cur.proc != nil {
+			ignored = l.cur.ignored()
+		}
+		if changed(cut.format, format, ignored) {
+			l.endRun()
 		}
 	}
+	if l.cur == nil {
+		l.begin(cut.first, p.Start, nil)
+		l.cur.left, cut.format = cut.left, map[int]string{}
+	}
+	for id, f := range format {
+		if f != "" || cut.format[id] == "" {
+			cut.format[id] = f
+		}
+	}
+	cut.ready, cut.videoReady = true, false
+	for _, s := range streams {
+		cut.ready = cut.ready && s.HasFormat()
+		cut.videoReady = cut.videoReady || s.Type == "video" && s.HasFormat()
+	}
+	return l.cur.add(source.Main, nil, data)
 }
 
 // endCut lets stage A finish, hands on what it still has and clears up. What
@@ -246,25 +238,14 @@ func (l *loop) cutFailed() error {
 	}
 }
 
-// fingerprint describes each stream of a piece, for changed. Tracks the run
-// converts or leaves out (not for being silent) are "-": their changes need
-// no new run (spec §6.3). A stream that hasn't shown its format is "".
-func fingerprint(streams []ffmpeg.Stream, r *run) []string {
-	ignored := map[int]bool{}
-	if r != nil && r.proc != nil {
-		for _, t := range r.tracks {
-			ignored[t.ID] = t.Convert
-		}
-		for _, s := range r.skipped {
-			ignored[s.ID] = s.Why != ffmpeg.WhySilent
-		}
-	}
-	out := make([]string, len(streams))
-	for i, s := range streams {
+// fingerprint describes each stream of a piece, by ID, for changed: "" if
+// it hasn't shown its format.
+func fingerprint(streams []ffmpeg.Stream) map[int]string {
+	out := make(map[int]string, len(streams))
+	for _, s := range streams {
 		switch {
-		case s.Type != "video" && s.Type != "audio", ignored[s.ID]:
-			out[i] = "-"
-		case !hasFormat(s):
+		case !s.HasFormat():
+			out[s.ID] = ""
 		case s.Type == "video":
 			f := []string{s.Codec, s.Profile, strconv.Itoa(s.Level), strconv.Itoa(s.Width), strconv.Itoa(s.Height)}
 			// H.264 PPS stay in the media, and some encoders keep changing
@@ -272,52 +253,31 @@ func fingerprint(streams []ffmpeg.Stream, r *run) []string {
 			if s.Codec != "h264" {
 				f = append(f, s.Config)
 			}
-			out[i] = strings.Join(f, " ")
+			out[s.ID] = strings.Join(f, " ")
 		default:
-			out[i] = fmt.Sprint(s.Codec, " ", s.Profile, " ", s.SampleRate, " ", s.Channels, " ", s.Layout, " ", s.Config)
+			out[s.ID] = fmt.Sprint(s.Codec, " ", s.Profile, " ", s.SampleRate, " ", s.Channels, " ", s.Layout, " ", s.Config)
 		}
 	}
 	return out
 }
 
-// changed reports whether a piece's format needs a new run. A stream that
-// doesn't show its format in the piece tells nothing. One that shows it for
-// the first time is what a run waits for until it starts; after that, it's
-// a track that was silent, and a new run can have it.
-func changed(old, now []string, started bool) bool {
+// changed reports whether a piece's format needs a new run: another set of
+// streams, or another format of a stream. One that doesn't show its format
+// in the piece, or didn't before, tells nothing; nor does one the run
+// ignores (spec §6.3).
+func changed(old, now map[int]string, ignored map[int]bool) bool {
 	if len(old) != len(now) {
 		return true
 	}
-	for i := range old {
-		if now[i] != "" && now[i] != old[i] && (started || old[i] != "") {
+	for id, f := range now {
+		o, ok := old[id]
+		switch {
+		case !ok:
+			return true
+		case f == "" || o == "" || ignored[id]:
+		case f != o:
 			return true
 		}
 	}
 	return false
-}
-
-// merge is what is known of the run's format after a piece: what it shows,
-// and what pieces before showed.
-func merge(old, now []string) []string {
-	if len(old) != len(now) {
-		return now
-	}
-	out := slices.Clone(now)
-	for i := range out {
-		out[i] = cmp.Or(out[i], old[i])
-	}
-	return out
-}
-
-// shown reports whether every audio and video stream of a piece has shown
-// its format, and whether the video has.
-func shown(streams []ffmpeg.Stream) (all, video bool) {
-	all = true
-	for _, s := range streams {
-		if (s.Type == "video" || s.Type == "audio") && !s.Cover {
-			all = all && hasFormat(s)
-			video = video || s.Type == "video" && hasFormat(s)
-		}
-	}
-	return all, video
 }

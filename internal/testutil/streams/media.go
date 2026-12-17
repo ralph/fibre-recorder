@@ -103,8 +103,12 @@ func (m Media) args() []string {
 	}
 	if m.Dolby {
 		in = append(in, "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000")
-		for i := range strings.Count(strings.Join(in, " "), "-i ") {
-			out = append(out, "-map", strconv.Itoa(i))
+		n := 0
+		for _, a := range in {
+			if a == "-i" {
+				out = append(out, "-map", strconv.Itoa(n))
+				n++
+			}
 		}
 		out = append(out, "-c:a:1", "ac3", "-ac:a:1", "2", "-metadata:s:a:1", "language=eng")
 	}

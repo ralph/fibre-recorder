@@ -62,7 +62,7 @@ func (t *Tools) Probe(format Format, parts ...[]byte) ([]Stream, error) {
 	}
 	out, err := t.run(ctx, t.ffprobe, "", io.MultiReader(readers...), "-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "pipe", "-f", string(format),
-		"-show_data_hash", "sha256", "-show_programs", "-show_streams", "-of", "json", "-i", "pipe:0")
+		"-show_data_hash", "sha256", "-show_entries", "program=program_id:program_stream=index", "-show_streams", "-of", "json", "-i", "pipe:0")
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.Exited() {
 		return nil, fmt.Errorf("%w: %w", ErrNoMedia, err)
 	}

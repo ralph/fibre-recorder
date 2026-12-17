@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,15 +26,11 @@ type Piece struct {
 // Cutter is the first of two ffmpeg stages (decision 42h): it cuts an
 // MPEG-TS stream, without touching the media, into pieces that each start
 // at a keyframe, so that a format change can only come at the start of
-// one. Write, Finish, Done and Err are those of a Process; Write takes
-// input 0 only.
+// one. It has one input.
 type Cutter interface {
-	Write(input int, data []byte) error
-	Finish()
-	Done() <-chan struct{}
-	Err() error
-	// Pieces are the pieces finished so far. They're only ever added to:
-	// ffmpeg lists a piece once it's complete. Not safe for concurrent use.
+	Pipe
+	// Pieces are the pieces finished since the last call: ffmpeg lists a
+	// piece once it's complete. Not safe for concurrent use.
 	Pieces() ([]Piece, error)
 	// Grew reports whether a stream has turned up that wasn't there when
 	// ffmpeg started: it leaves that out, so cutting has to start again to
@@ -43,17 +40,16 @@ type Cutter interface {
 
 type cutter struct {
 	*process
-	grew   newStreams
-	size   int64 // of the list, as far as read
-	pieces []Piece
+	grew newStreams
+	read int64 // of the list
 }
 
 // Cut starts cutting the streams with these IDs (PIDs) into pieces in dir,
 // which must exist. ffmpeg needs to know the format of each: others are
 // left out. probed is how many bytes from the start of the stream ffprobe
 // found those formats in (0: unknown). ffmpeg looks at no more before it
-// starts: further on, the stream may already have changed. The pieces' timestamps start at zero and run on across a jump
-// in the stream's (ffmpeg closes any of more than a second); their streams
+// starts: further on, the stream may already have changed. The pieces'
+// timestamps start at zero and run on across a jump in the stream's (ffmpeg closes any of more than a second); their streams
 // get PIDs of ffmpeg's. Without video, every audio frame would be a
 // keyframe: then a piece is about a second.
 func (t *Tools) Cut(dir string, ids []int, video bool, probed int) (Cutter, error) {
@@ -113,24 +109,29 @@ func (n *newStreams) Write(b []byte) (int, error) {
 }
 
 func (c *cutter) Pieces() ([]Piece, error) {
-	b, err := os.ReadFile(filepath.Join(c.dir, pieceList))
+	f, err := os.Open(filepath.Join(c.dir, pieceList))
 	if errors.Is(err, os.ErrNotExist) {
-		return c.pieces, nil // none yet
+		return nil, nil // none yet
 	}
-	if err != nil || int64(len(b)) == c.size {
-		return c.pieces, err
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.NewSectionReader(f, c.read, 1<<30))
+	if err != nil {
+		return nil, err
 	}
 	// ffmpeg appends: a line without its end is still being written.
-	done := b[:bytes.LastIndexByte(b, '\n')+1]
-	for line := range strings.Lines(string(done[c.size:])) {
+	var pieces []Piece
+	for line := range strings.Lines(string(b[:bytes.LastIndexByte(b, '\n')+1])) {
 		p, err := parsePiece(strings.TrimSpace(line))
 		if err != nil {
-			return c.pieces, err
+			return pieces, err
 		}
-		c.pieces = append(c.pieces, p)
+		pieces = append(pieces, p)
+		c.read += int64(len(line))
 	}
-	c.size = int64(len(done))
-	return c.pieces, nil
+	return pieces, nil
 }
 
 func parsePiece(line string) (Piece, error) {
