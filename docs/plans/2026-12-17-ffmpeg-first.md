@@ -74,7 +74,9 @@ sequence numbers, a segment cut short, an added Dolby track) stay as tests of th
      ffmpeg per run writes fMP4 from them. Two ffmpeg stages, no media in Go. Prototyped on 17 December
      ([`research/2026-12-17-format-changes.md`](../research/2026-12-17-format-changes.md)): Go tells pieces apart by
      comparing ffprobe's answer for each; picture changes split cleanly, an audio change one picture group late, as
-     the spec accepts today.
+     the spec accepts today. **Decided: two stages** (owner, 17 December 2026), not one ffmpeg with a looser spec:
+     with one ffmpeg, an AAC channel change makes all audio after it undecodable until the run ends (measured both
+     ways, stereo and 5.1; AC-3 decoded fine, on AVPlayer untested).
 5. **Packed AAC goes to ffmpeg's HLS demuxer** (supersedes decision 38): it reads the ID3 timestamps itself. Codex
    checked it with ffprobe 9.1: correct for normal segments, wrong first timestamp for very short ones unless
    `-seg_format_options` probes less. Decision 38's cases become acceptance tests.

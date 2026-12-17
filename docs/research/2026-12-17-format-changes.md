@@ -53,6 +53,21 @@ effect at the next one".
 - About one piece (a picture group) more delay before a segment is listed.
 - Two ffmpeg processes per recording.
 
+## One ffmpeg instead, for comparison
+
+[`one.sh`](2026-12-17-format-changes/one.sh): 4 s with one channel layout, then 4 s with another, one ffmpeg into one
+run.
+
+| Audio | Change | Frames | Decoded |
+|---|---|---|---|
+| AAC | stereo → 5.1 | 378 | 189: none after the change |
+| AAC | 5.1 → stereo | 378 | 189: none after the change |
+| AC-3 | 2.0 → 5.1 | 252 | 252 |
+| AC-3 | 5.1 → 2.0 | 252 | 252 |
+
+AAC after the change can't be decoded with the init's configuration, until the run ends. AC-3 frames describe
+themselves; whether AVPlayer goes by them or by the init wasn't tried.
+
 ## Not tried yet
 
 An added audio track (a new PID in the PMT) and HEVC; a source that changes format while stage A runs over hours;
