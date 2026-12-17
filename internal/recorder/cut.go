@@ -85,7 +85,8 @@ type cutting struct {
 	// doubt holds the pieces with a stream's packets but not its format:
 	// too few of them for ffprobe to tell, or a changed codec. What comes
 	// after them shows which.
-	doubt []doubt
+	doubt     []doubt
+	doubtSize int // their bytes
 
 	format            map[int]string // of the current run, by stream ID
 	ready, videoReady bool           // the last piece showed every track's format, the video's
@@ -332,19 +333,25 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		cut.end = p.End
 		return l.cur.add(data)
 	}
+	doubtful := false
 	for _, s := range streams {
 		switch {
 		case s.HasFormat():
 			cut.good[s.ID] = true
 		case s.Packets > 0 && cut.good[s.ID]:
-			// Media, but not as stage A labels it if it stays so for a while:
-			// stage A keeps a stream's codec from when it started.
-			cut.doubt = append(cut.doubt, doubt{start: p.Start, end: p.End, data: data})
-			if len(cut.doubt) > 1 && p.End-cut.doubt[0].start >= maxDoubt {
-				cut.broken = true
-			}
-			return nil
+			doubtful = true
 		}
+	}
+	if doubtful {
+		// Media, but not as stage A labels it if it stays so for a while:
+		// stage A keeps a stream's codec from when it started.
+		cut.doubt = append(cut.doubt, doubt{start: p.Start, end: p.End, data: data})
+		cut.doubtSize += len(data)
+		long := len(cut.doubt) > 1 && p.End-cut.doubt[0].start >= maxDoubt // one piece may be long by itself
+		if long || cut.doubtSize > maxSample {
+			cut.broken, cut.doubt = true, nil
+		}
+		return nil
 	}
 	if err := l.keepDoubt(); err != nil {
 		return err
@@ -387,11 +394,11 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 // after them showed the codec hadn't changed.
 func (l *loop) keepDoubt() error {
 	held := l.cut.doubt
-	l.cut.doubt = nil
+	l.cut.doubt, l.cut.doubtSize = nil, 0
+	if l.cur == nil { // its run has ended
+		return nil
+	}
 	for _, d := range held {
-		if l.cur == nil {
-			return nil
-		}
 		l.cut.end = d.end
 		if err := l.cur.add(d.data); err != nil {
 			return err
