@@ -56,7 +56,11 @@ const probeTime = 10 * time.Second
 // Probe describes the streams in the start of some media, which may come in
 // parts. The error wraps ErrNoMedia if ffprobe can't make sense of it.
 func (t *Tools) Probe(format Format, parts ...[]byte) ([]Stream, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTime)
+	return t.probe(context.Background(), format, parts...)
+}
+
+func (t *Tools) probe(ctx context.Context, format Format, parts ...[]byte) ([]Stream, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeTime)
 	defer cancel()
 	readers := make([]io.Reader, len(parts))
 	for i, p := range parts {

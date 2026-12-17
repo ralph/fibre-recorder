@@ -3,7 +3,6 @@ package ffmpeg
 import (
 	"bufio"
 	"bytes"
-	"container/heap"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -11,24 +10,23 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"slices"
-	"strconv"
-	"strings"
-	"syscall"
 	"time"
 )
 
 // Layout is how the media of a fragmented MP4 file lies in it, as ffprobe
 // tells it: what finalize checks, and what its byte-range index needs.
 type Layout struct {
-	// Init is the size of the init section (ftyp and moov), which is at the
-	// start of the file. Measure leaves it 0.
-	Init      int64
+	Init      int64 // the size of the init section (ftyp and moov), at the start
+	Streams   []Stream
 	Fragments []Fragment
-	Samples   int64         // pictures and audio frames
-	End       time.Duration // of the last one, in decode time
-	Streams   []Stream      // as the init section tells them
+	Media
+}
+
+// Media is how much media there is.
+type Media struct {
+	Samples int64         // pictures and audio frames
+	End     time.Duration // of the last one, in decode time
 }
 
 // Fragment is a piece of a file that can be decoded on its own, given the
@@ -57,12 +55,11 @@ func (t *Tools) Layout(ctx context.Context, path string) (Layout, error) {
 	if _, err := f.ReadAt(init, 0); err != nil {
 		return Layout{}, err
 	}
-	streams, err := t.Probe(MP4, init)
+	streams, err := t.probe(ctx, MP4, init)
 	if err != nil {
 		return Layout{}, err
 	}
 	l, err := t.layout(ctx, "file:"+path, nil, size, streams)
-	l.Streams = streams
 	if err == nil && len(l.Fragments) == 0 {
 		err = errors.New("there are no fragments in the file")
 	}
@@ -71,10 +68,10 @@ func (t *Tools) Layout(ctx context.Context, path string) (Layout, error) {
 
 // Measure counts the samples of a run, given its init section and its
 // segments in order, and tells when the last one ends.
-func (t *Tools) Measure(ctx context.Context, init []byte, segments []string) (Layout, error) {
-	streams, err := t.Probe(MP4, init)
+func (t *Tools) Measure(ctx context.Context, init []byte, segments []string) (Media, error) {
+	streams, err := t.probe(ctx, MP4, init)
 	if err != nil {
-		return Layout{}, err
+		return Media{}, err
 	}
 	in := &files{names: segments}
 	defer in.Close()
@@ -82,7 +79,7 @@ func (t *Tools) Measure(ctx context.Context, init []byte, segments []string) (La
 	if err == nil && l.Samples == 0 {
 		err = errors.New("there is no media in it")
 	}
-	return l, err
+	return l.Media, err
 }
 
 // initSize reads where the ftyp and moov boxes at the start of a file end.
@@ -110,37 +107,43 @@ const reorder = 1 << 14
 // fragments: the samples of one fragment lie one after the other in its
 // mdat box, and its moof box lies between it and the last one.
 func (t *Tools) layout(ctx context.Context, input string, stdin io.Reader, init int64, streams []Stream) (Layout, error) {
-	lead := -1
-	timeBase := map[int][2]int64{}
-	for _, s := range streams {
-		var num, den int64
-		if _, err := fmt.Sscanf(s.TimeBase, "%d/%d", &num, &den); err != nil || num <= 0 || den <= 0 {
-			return Layout{}, fmt.Errorf("stream %d has the time base %q", s.Index, s.TimeBase)
-		}
-		timeBase[s.Index] = [2]int64{num, den}
-		if lead < 0 || s.Type == "video" && !isVideo(streams, lead) {
-			lead = s.Index
-		}
-	}
-	if lead < 0 {
+	if len(streams) == 0 {
 		return Layout{}, errors.New("there are no tracks in the file")
 	}
-	b := builder{l: Layout{Init: init}, pending: init, chunk: -1, lead: lead, timeBase: timeBase}
+	lead := streams[0].Index // the video, or the first track without one
+	for _, s := range streams {
+		if s.Type == "video" {
+			lead = s.Index
+			break
+		}
+	}
+	var timeBase [][2]int64 // by stream; {0, 0}: none
+	for _, s := range streams {
+		var num, den int64
+		if _, err := fmt.Sscanf(s.TimeBase, "%d/%d", &num, &den); err != nil || num <= 0 || den <= 0 || s.Index < 0 {
+			return Layout{}, fmt.Errorf("stream %d has the time base %q", s.Index, s.TimeBase)
+		}
+		if s.Index >= len(timeBase) {
+			timeBase = slices.Grow(timeBase, s.Index+1-len(timeBase))[:s.Index+1]
+		}
+		timeBase[s.Index] = [2]int64{num, den}
+	}
+	b := builder{l: Layout{Init: init, Streams: streams}, pending: init, chunk: -1, lead: lead, timeBase: timeBase}
 	var queue byPlace
-	err := t.each(ctx, stdin, func(line string) error {
+	err := t.each(ctx, stdin, func(line []byte) error {
 		p, err := parsePacket(line)
 		if err != nil {
 			return err
 		}
-		heap.Push(&queue, p)
-		if queue.Len() > reorder {
-			return b.add(heap.Pop(&queue).(packet))
+		queue.push(p)
+		if len(queue) > reorder {
+			return b.add(queue.pop())
 		}
 		return nil
 	}, "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file,pipe", "-f", string(MP4),
 		"-show_entries", "packet=stream_index,dts,duration,size,pos", "-of", "compact=nk=0", "-i", input)
-	for err == nil && queue.Len() > 0 {
-		err = b.add(heap.Pop(&queue).(packet))
+	for err == nil && len(queue) > 0 {
+		err = b.add(queue.pop())
 	}
 	if err != nil {
 		return Layout{}, err
@@ -148,24 +151,12 @@ func (t *Tools) layout(ctx context.Context, input string, stdin io.Reader, init 
 	return b.finish()
 }
 
-func isVideo(streams []Stream, index int) bool {
-	for _, s := range streams {
-		if s.Index == index {
-			return s.Type == "video"
-		}
-	}
-	return false
-}
-
 // each runs ffprobe and hands each line it writes to line.
-func (t *Tools) each(ctx context.Context, stdin io.Reader, line func(string) error, args ...string) error {
+// The line is only good during the call.
+func (t *Tools) each(ctx context.Context, stdin io.Reader, line func([]byte) error, args ...string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var stderr tail
-	cmd := exec.CommandContext(ctx, t.ffprobe, args...)
-	cmd.Env, cmd.Stdin, cmd.Stderr = t.env, stdin, &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // as in Start
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd, stderr := t.command(ctx, t.ffprobe, "", stdin, args...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -174,24 +165,20 @@ func (t *Tools) each(ctx context.Context, stdin io.Reader, line func(string) err
 		return fmt.Errorf("ffprobe: %w", err)
 	}
 	s := bufio.NewScanner(out)
-	var failed error
-	for failed == nil && s.Scan() {
-		failed = line(s.Text())
+	var stop error
+	for stop == nil && s.Scan() {
+		stop = line(s.Bytes())
 	}
-	if failed == nil {
-		failed = s.Err()
+	if stop == nil {
+		stop = s.Err()
 	}
-	if failed != nil {
+	if stop != nil {
 		cancel()
 	}
-	err = cmd.Wait()
-	if failed != nil {
-		return failed
+	if err := cmd.Wait(); stop == nil && err != nil {
+		return failed(ctx, t.ffprobe, err, stderr)
 	}
-	if err != nil {
-		return fmt.Errorf("ffprobe: %w: %s", context.Cause(ctx), &stderr)
-	}
-	return nil
+	return stop
 }
 
 type packet struct {
@@ -202,20 +189,22 @@ type packet struct {
 
 // parsePacket reads a line like
 // "packet|stream_index=0|dts=0|duration=512|size=9028|pos=2575".
-func parsePacket(line string) (packet, error) {
-	fields := strings.Split(line, "|")
-	if len(fields) == 0 || fields[0] != "packet" {
+func parsePacket(line []byte) (packet, error) {
+	rest, ok := bytes.CutPrefix(line, []byte("packet|"))
+	if !ok {
 		return packet{}, fmt.Errorf("ffprobe wrote %q", line)
 	}
 	var p packet
 	var got int
-	for _, f := range fields[1:] {
-		k, v, _ := strings.Cut(f, "=")
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
+	for len(rest) > 0 {
+		var f []byte
+		f, rest, _ = bytes.Cut(rest, []byte("|"))
+		k, v, _ := bytes.Cut(f, []byte("="))
+		n, ok := number(v)
+		if !ok {
 			return packet{}, fmt.Errorf("ffprobe wrote %q", line)
 		}
-		switch k {
+		switch string(k) {
 		case "stream_index":
 			p.stream = int(n)
 		case "dts":
@@ -231,24 +220,73 @@ func parsePacket(line string) (packet, error) {
 		}
 		got++
 	}
-	if got != 5 || p.size < 0 || p.pos < 0 || p.duration < 0 {
+	if got != 5 || p.stream < 0 || p.size < 0 || p.pos < 0 || p.duration < 0 {
 		return packet{}, fmt.Errorf("ffprobe wrote %q", line)
 	}
 	return p, nil
 }
 
-// byPlace is a heap of packets by where they are in the file.
+// number reads a decimal integer without making a string of it.
+func number(b []byte) (int64, bool) {
+	neg := len(b) > 0 && b[0] == '-'
+	if neg {
+		b = b[1:]
+	}
+	if len(b) == 0 || len(b) > 18 {
+		return 0, false
+	}
+	var n int64
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	if neg {
+		n = -n
+	}
+	return n, true
+}
+
+// byPlace is a heap of packets by where they are in the file: a typed one,
+// so a packet isn't put in an interface twice on its way through.
 type byPlace []packet
 
-func (q byPlace) Len() int           { return len(q) }
-func (q byPlace) Less(i, j int) bool { return q[i].pos < q[j].pos }
-func (q byPlace) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
-func (q *byPlace) Push(x any)        { *q = append(*q, x.(packet)) }
-func (q *byPlace) Pop() any {
-	old := *q
-	p := old[len(old)-1]
-	*q = old[:len(old)-1]
-	return p
+func (q *byPlace) push(p packet) {
+	*q = append(*q, p)
+	h := *q
+	for i := len(h) - 1; i > 0; {
+		up := (i - 1) / 2
+		if h[up].pos <= h[i].pos {
+			break
+		}
+		h[up], h[i] = h[i], h[up]
+		i = up
+	}
+}
+
+func (q *byPlace) pop() packet {
+	h := *q
+	top := h[0]
+	n := len(h) - 1
+	h[0] = h[n]
+	h = h[:n]
+	for i := 0; ; {
+		least, l, r := i, 2*i+1, 2*i+2
+		if l < n && h[l].pos < h[least].pos {
+			least = l
+		}
+		if r < n && h[r].pos < h[least].pos {
+			least = r
+		}
+		if least == i {
+			break
+		}
+		h[i], h[least] = h[least], h[i]
+		i = least
+	}
+	*q = h
+	return top
 }
 
 // builder puts packets together into fragments, in the order they lie in.
@@ -259,12 +297,15 @@ type builder struct {
 	hasLead  bool  // the current one has a sample of the lead track
 	start    time.Duration
 	lead     int
-	timeBase map[int][2]int64
+	timeBase [][2]int64
 }
 
 func (b *builder) add(p packet) error {
-	tb, ok := b.timeBase[p.stream]
-	if !ok {
+	var tb [2]int64
+	if p.stream < len(b.timeBase) {
+		tb = b.timeBase[p.stream]
+	}
+	if tb[1] == 0 {
 		return fmt.Errorf("a packet of stream %d, which isn't in the file", p.stream)
 	}
 	if b.chunk >= 0 && p.pos < b.chunk {

@@ -53,7 +53,7 @@ var (
 // Tools is ffmpeg: *ffmpeg.Tools.
 type Tools interface {
 	Join(ctx context.Context, dir string, runs []ffmpeg.Run, video bool, out string) error
-	Measure(ctx context.Context, init []byte, segments []string) (ffmpeg.Layout, error)
+	Measure(ctx context.Context, init []byte, segments []string) (ffmpeg.Media, error)
 	Layout(ctx context.Context, path string) (ffmpeg.Layout, error)
 	Thumbnail(ctx context.Context, video string, at time.Duration, out string) error
 }
@@ -306,16 +306,16 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 		return part, layout, err
 	}
 
-	fi, err := os.Stat(filepath.Join(work, name))
+	path := filepath.Join(work, name)
+	fi, err := os.Stat(path)
 	if err != nil {
 		return part, layout, err
 	}
-	if layout, err = f.Tools.Layout(ctx, filepath.Join(work, name)); err != nil {
+	if layout, err = f.Tools.Layout(ctx, path); err != nil {
 		return part, layout, err
 	}
-	streams := layout.Streams
-	if !slices.EqualFunc(tracks, streams, func(t recorder.Track, s ffmpeg.Stream) bool { return t.Type == s.Type && t.Codec == s.Codec }) {
-		return part, layout, fmt.Errorf("the file's tracks aren't the recorded ones: %+v", streams)
+	if !slices.EqualFunc(tracks, layout.Streams, func(t recorder.Track, s ffmpeg.Stream) bool { return t.Type == s.Type && t.Codec == s.Codec }) {
+		return part, layout, fmt.Errorf("the file's tracks aren't the recorded ones: %+v", layout.Streams)
 	}
 	if missing := samples - layout.Samples; missing > 0 {
 		return part, layout, fmt.Errorf("%d of %d pictures and audio frames are missing in the file", missing, samples)

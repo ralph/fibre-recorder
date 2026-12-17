@@ -18,16 +18,28 @@ import (
 // run runs a program to its end in dir ("": ours) and returns what it
 // writes to stdout. It's killed if ctx ends.
 func (t *Tools) run(ctx context.Context, path, dir string, stdin io.Reader, args ...string) ([]byte, error) {
-	var stderr tail
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stderr = dir, t.env, stdin, &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // as in Start
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd, stderr := t.command(ctx, path, dir, stdin, args...)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w: %s", filepath.Base(path), cmp.Or(context.Cause(ctx), err), &stderr)
+		return nil, failed(ctx, path, err, stderr)
 	}
 	return out, nil
+}
+
+// command is a program that runs to its end, in its own process group as in
+// Start, and is killed with it if ctx ends.
+func (t *Tools) command(ctx context.Context, path, dir string, stdin io.Reader, args ...string) (*exec.Cmd, *tail) {
+	stderr := new(tail)
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stderr = dir, t.env, stdin, stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	return cmd, stderr
+}
+
+// failed tells why a command ended badly: ctx's end, or its own.
+func failed(ctx context.Context, path string, err error, stderr *tail) error {
+	return fmt.Errorf("%s: %w: %s", filepath.Base(path), cmp.Or(context.Cause(ctx), err), stderr)
 }
 
 // Run is the media of a run.

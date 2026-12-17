@@ -9,7 +9,7 @@ import (
 )
 
 func TestParsePacket(t *testing.T) {
-	p, err := parsePacket("packet|stream_index=1|dts=1024|duration=1024|size=371|pos=5000")
+	p, err := parsePacket([]byte("packet|stream_index=1|dts=1024|duration=1024|size=371|pos=5000"))
 	if err != nil || p != (packet{stream: 1, dts: 1024, duration: 1024, size: 371, pos: 5000}) {
 		t.Errorf("%+v, %v", p, err)
 	}
@@ -19,7 +19,7 @@ func TestParsePacket(t *testing.T) {
 		"packet|stream_index=0|dts=0|duration=1|size=1", // no pos
 		"packet|stream_index=0|dts=0|duration=1|size=1|pos=-1",
 	} {
-		if _, err := parsePacket(bad); err == nil {
+		if _, err := parsePacket([]byte(bad)); err == nil {
 			t.Errorf("%q: no error", bad)
 		}
 	}
@@ -30,7 +30,7 @@ func TestParsePacket(t *testing.T) {
 // the lead track are the rest of the last fragment's sound.
 func TestBuilder(t *testing.T) {
 	b := builder{l: Layout{Init: 100}, pending: 100, chunk: -1, lead: 0,
-		timeBase: map[int][2]int64{0: {1, 90000}, 1: {1, 48000}}}
+		timeBase: [][2]int64{{1, 90000}, {1, 48000}}}
 	for _, p := range []packet{
 		// sound before the first picture, in a fragment of its own
 		{stream: 1, dts: 0, duration: 1024, size: 10, pos: 150},
@@ -65,7 +65,7 @@ func TestBuilder(t *testing.T) {
 }
 
 func TestBuilderBackInTime(t *testing.T) {
-	b := builder{chunk: -1, timeBase: map[int][2]int64{0: {1, 1000}}}
+	b := builder{chunk: -1, timeBase: [][2]int64{{1, 1000}}}
 	for _, p := range []packet{{dts: 1000, duration: 10, size: 10, pos: 0}, {dts: 500, duration: 10, size: 10, pos: 20}} {
 		if err := b.add(p); err != nil {
 			t.Fatal(err)

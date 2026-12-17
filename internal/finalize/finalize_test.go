@@ -224,15 +224,16 @@ func TestRadio(t *testing.T) {
 type fakeTools struct {
 	from string // a finished recording
 
-	mu       sync.Mutex
-	joins    []time.Time
-	joinErrs []error // for the first calls
-	thumbErr error
-	slow     time.Duration
-	busy     bool
-	spoil    func(b []byte) []byte
-	probed   func() // after the joined file's layout
-	real     *ffmpeg.Tools
+	mu            sync.Mutex
+	joins         []time.Time
+	joinErrs      []error // for the first calls
+	thumbErr      error
+	slow          time.Duration
+	busy          bool
+	spoil         func(b []byte) []byte
+	measured      func() // after a run is measured
+	laidOut       func() // after the joined file is read
+	*ffmpeg.Tools        // Measure and Layout are ffprobe's
 }
 
 func (f *fakeTools) Join(ctx context.Context, dir string, _ []ffmpeg.Run, _ bool, out string) error {
@@ -267,15 +268,18 @@ func (f *fakeTools) Join(ctx context.Context, dir string, _ []ffmpeg.Run, _ bool
 	return fail
 }
 
-// Measure and Layout are ffprobe's.
-func (f *fakeTools) Measure(ctx context.Context, init []byte, segments []string) (ffmpeg.Layout, error) {
-	return f.real.Measure(ctx, init, segments)
+func (f *fakeTools) Measure(ctx context.Context, init []byte, segments []string) (ffmpeg.Media, error) {
+	m, err := f.Tools.Measure(ctx, init, segments)
+	if f.measured != nil {
+		f.measured()
+	}
+	return m, err
 }
 
 func (f *fakeTools) Layout(ctx context.Context, path string) (ffmpeg.Layout, error) {
-	l, err := f.real.Layout(ctx, path)
-	if f.probed != nil {
-		f.probed()
+	l, err := f.Tools.Layout(ctx, path)
+	if f.laidOut != nil {
+		f.laidOut()
 	}
 	return l, err
 }
@@ -298,7 +302,7 @@ func bench(t *testing.T, test func(t *testing.T, dir string, f *Finalizer, tools
 	real := tools(t)
 	finalize(t, finalizer(t, real), done)
 	synctest.Test(t, func(t *testing.T) {
-		tools := &fakeTools{from: done, real: real}
+		tools := &fakeTools{from: done, Tools: real}
 		test(t, captured, finalizer(t, tools), tools)
 	})
 }
@@ -467,7 +471,7 @@ func TestStopsBeforeMoving(t *testing.T) {
 	t.Parallel()
 	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
 		ctx, cancel := context.WithCancel(t.Context())
-		tools.probed = cancel
+		tools.laidOut = cancel
 		if _, err := f.Run(ctx, job(dir)); !errors.Is(err, context.Canceled) {
 			t.Error(err)
 		}
@@ -600,12 +604,16 @@ func TestOneAtATime(t *testing.T) {
 // When we shut down, nobody waits until a whole recording is checked.
 func TestStopsWhileChecking(t *testing.T) {
 	t.Parallel()
-	dir := record(t, streams.Media{Length: 13 * time.Second})
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := finalizer(t, tools(t)).try(ctx, job(dir)); !errors.Is(err, context.Canceled) {
-		t.Error(err)
-	}
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		ctx, cancel := context.WithCancel(t.Context())
+		tools.measured = cancel
+		if _, err := f.Run(ctx, job(dir)); !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+		if got := files(t, dir); got != "runs" {
+			t.Errorf("files: %s", got)
+		}
+	})
 }
 
 func TestNothingToFinalize(t *testing.T) {
