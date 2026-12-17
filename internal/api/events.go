@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 )
@@ -70,6 +68,10 @@ func (cs *channels) endDevice(device string) {
 // events is GET /api/v1/events: each recording that changes, as this
 // caller may see it, as server-sent events (decision 48).
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength != 0 { // the server could wait for it while the channel runs
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "no body")
+		return
+	}
 	c := caller(r)
 	ctx, end := context.WithCancel(r.Context())
 	defer end()
@@ -78,20 +80,26 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.channels.close(c.DeviceID, &end)
+	if c.DeviceID != "" && !s.Auth.Active(c.DeviceID) { // revoked since it was let in, before its channel counted
+		tokenInvalid(w)
+		return
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no") // proxies like nginx would hold events back
 	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead { // ServeMux routes HEAD here, too
+		return
+	}
 	ch := &channel{w: w, rc: http.NewResponseController(w)}
 	// The connection may serve other requests after this one, and the
 	// server only resets write deadlines with a WriteTimeout.
 	defer ch.rc.SetWriteDeadline(time.Time{})
+	// Ending it, as on a revocation, also ends a write that hangs.
+	defer context.AfterFunc(ctx, func() { ch.rc.SetWriteDeadline(time.Now()) })()
 	ch.printf("retry: 3000\n\n")
-	pos, err := strconv.ParseUint(r.Header.Get("Last-Event-ID"), 10, 64)
-	if err != nil {
-		pos = math.MaxUint64 // from the future: a reset
-	}
+	pos := r.Header.Get("Last-Event-ID")
 	tick := time.NewTicker(keepAlive)
 	defer tick.Stop()
 	for {
@@ -104,15 +112,18 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !ok { // load the list now; what changes after it comes here
-			ch.printf("id: %d\n", upTo)
+			ch.printf("id: %s\n", upTo)
 			ch.event("reset", struct{}{})
 		}
 		if ok && len(shown) == 0 && upTo != pos {
-			ch.printf("id: %d\n\n", upTo) // moves the client on without an event
+			ch.printf("id: %s\n\n", upTo) // moves the client on without an event
 		}
 		for i, rec := range shown {
+			if ctx.Err() != nil {
+				return
+			}
 			if i == len(shown)-1 { // only the batch's last event moves the client on
-				ch.printf("id: %d\n", upTo)
+				ch.printf("id: %s\n", upTo)
 			}
 			if rec.Recording == nil {
 				ch.event("recording_removed", map[string]string{"id": rec.ID})

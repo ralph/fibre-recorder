@@ -106,7 +106,8 @@ paths:
         - `recording_removed`, data `{"id": "…"}`: it was deleted, or this
           caller may no longer see it.
 
-        Ids are stream positions. With `Last-Event-ID`, the server sends the
+        Ids are opaque; a new one comes after a restart, and when
+        `separate` changes. With `Last-Event-ID`, the server sends the
         current state of each recording that changed since, oldest change
         first; only the last event of such a batch carries an id. When
         nothing changed for this caller, a line with only an id moves its
@@ -127,6 +128,7 @@ paths:
           content:
             text/event-stream:
               schema: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Refused" }
         "409": { $ref: "#/components/responses/LimitReached" }

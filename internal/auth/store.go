@@ -372,3 +372,11 @@ func (s *Store) Revoke(ctx context.Context, by, id string) error {
 		return []events.Commit{commit(by, s.clk.Now(), topicDevice, id, "revoked", nil)}, nil
 	})
 }
+
+// Active reports whether a device is paired and not revoked.
+func (s *Store) Active(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	d := s.devices[id]
+	return d != nil && !d.revoked
+}

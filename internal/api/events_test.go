@@ -176,6 +176,18 @@ func TestEventChannelSeparate(t *testing.T) {
 	}
 }
 
+// A body or HEAD gets no channel.
+func TestEventChannelOddRequests(t *testing.T) {
+	f := newFixture(t, nil)
+	wantProblem(t, f.do("GET", "/api/v1/events", f.admin, "{}"), http.StatusBadRequest, string(codeInvalidRequest))
+	if rec := f.do("HEAD", "/api/v1/events", f.admin, ""); rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Errorf("HEAD: %d %q", rec.Code, rec.Body)
+	}
+	if n := f.srv.channels.n; n != 0 {
+		t.Errorf("%d channels open", n)
+	}
+}
+
 // A revoked device's channel ends at once.
 func TestEventChannelRevoked(t *testing.T) {
 	f := newFixture(t, nil)

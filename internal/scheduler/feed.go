@@ -3,8 +3,12 @@ package scheduler
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -18,11 +22,16 @@ type feed struct {
 	// open is set by the first Changes: what came before, as the stream was
 	// read at the start, isn't a change, and every id a client got is from
 	// later. One from before is from before a restart, and gets a reset.
-	open    bool
-	pos     uint64   // the last commit applied, whatever it was about
-	from    uint64   // every change after this one is in changes
-	changes []change // by seq, at most feedSize
-	wake    chan struct{}
+	open bool
+	// era names this run of the server, and how it decides who sees what:
+	// an id from another era gets a reset. Positions alone can't tell a
+	// restart: purged commits leave no trace.
+	era      string
+	separate bool     // recording.separate, when the era began
+	pos      uint64   // the last commit applied, whatever it was about
+	from     uint64   // every change after this one is in changes
+	changes  []change // by seq, at most feedSize
+	wake     chan struct{}
 }
 
 type change struct {
@@ -58,12 +67,12 @@ type Shown struct {
 	Recording *Recording
 }
 
-// Changes returns the recordings that changed after the stream position
-// after and that somebody may have seen meanwhile, oldest change first, and
-// the position they're as new as. With ok false, the feed can't tell, as
-// after is from before it opened, too old, or from the future; upTo is
-// where it is now.
-func (s *Scheduler) Changes(ctx context.Context, by string, after uint64) (changes []Shown, upTo uint64, ok bool, err error) {
+// Changes returns the recordings that changed after the id after and that
+// somebody may have seen meanwhile, oldest change first, and the id they're
+// as new as: the era and a stream position. With ok false, the feed can't
+// tell, as after is from another era, too old, from the future or no id;
+// upTo is where it is now.
+func (s *Scheduler) Changes(ctx context.Context, by, after string) (changes []Shown, upTo string, ok bool, err error) {
 	ids, upTo, ok := s.changed(by, after)
 	now := s.now()
 	for _, id := range ids {
@@ -72,7 +81,7 @@ func (s *Scheduler) Changes(ctx context.Context, by string, after uint64) (chang
 		case errors.Is(err, ErrNotFound):
 			changes = append(changes, Shown{ID: id})
 		case err != nil:
-			return nil, 0, false, err
+			return nil, "", false, err
 		default:
 			changes = append(changes, Shown{id, s.observe(r)})
 		}
@@ -80,17 +89,22 @@ func (s *Scheduler) Changes(ctx context.Context, by string, after uint64) (chang
 	return changes, upTo, ok, nil
 }
 
-// changed returns the ids for Changes.
-func (s *Scheduler) changed(by string, after uint64) (ids []string, upTo uint64, ok bool) {
+// changed returns the recordings' ids for Changes.
+func (s *Scheduler) changed(by, mark string) (ids []string, upTo string, ok bool) {
+	separate := s.Config().Recording.Separate
 	all := !s.separate(by)
 	f := s.proj.feed
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.open {
-		f.open, f.from = true, f.pos
+	if !f.open || separate != f.separate {
+		// A new era: from now on, or who sees what changed with a reload.
+		f.open, f.from, f.separate, f.era = true, f.pos, separate, newEra()
 	}
-	if after < f.from || after > f.pos {
-		return nil, f.pos, false
+	upTo = f.era + "." + strconv.FormatUint(f.pos, 10)
+	era, pos, _ := strings.Cut(mark, ".")
+	after, err := strconv.ParseUint(pos, 10, 64)
+	if era != f.era || err != nil || after < f.from || after > f.pos {
+		return nil, upTo, false
 	}
 	first, _ := slices.BinarySearchFunc(f.changes, after+1, func(c change, seq uint64) int { return cmp.Compare(c.seq, seq) })
 	since := f.changes[first:]
@@ -107,7 +121,14 @@ func (s *Scheduler) changed(by string, after uint64) (ids []string, upTo uint64,
 			ids = append(ids, c.id)
 		}
 	}
-	return ids, f.pos, true
+	return ids, upTo, true
+}
+
+// newEra names an era: 48 random bits.
+func newEra() string {
+	var b [6]byte
+	rand.Read(b[:])
+	return fmt.Sprintf("%x", b)
 }
 
 // Changed is closed at the next change.
