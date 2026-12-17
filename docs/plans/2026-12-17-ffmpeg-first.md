@@ -71,7 +71,10 @@ sequence numbers, a segment cut short, an added Dolby track) stay as tests of th
    - Audio changes give no such signal with `-c copy`; only decoding the audio (cheap) does, as a log line. Open.
    - Cutting there: ffmpeg's segment muxer cuts the stream into pieces at every keyframe (`-f segment
      -segment_time 0.01`), each starting with its keyframe. Go groups the pieces into runs by the checksums, and one
-     ffmpeg per run writes fMP4 from them. Two ffmpeg stages, no media in Go; to be prototyped in step 2.
+     ffmpeg per run writes fMP4 from them. Two ffmpeg stages, no media in Go. Prototyped on 17 December
+     ([`research/2026-12-17-format-changes.md`](../research/2026-12-17-format-changes.md)): Go tells pieces apart by
+     comparing ffprobe's answer for each; picture changes split cleanly, an audio change one picture group late, as
+     the spec accepts today.
 5. **Packed AAC goes to ffmpeg's HLS demuxer** (supersedes decision 38): it reads the ID3 timestamps itself. Codex
    checked it with ffprobe 9.1: correct for normal segments, wrong first timestamp for very short ones unless
    `-seg_format_options` probes less. Decision 38's cases become acceptance tests.
