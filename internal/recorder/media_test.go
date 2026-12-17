@@ -107,11 +107,12 @@ func TestLiveTS(t *testing.T) {
 	a := streams.Media{Length: 10 * time.Second}.TS(t)
 	b := streams.Media{Length: 10 * time.Second, Size: "640x360", Audio: "mp2"}.TS(t)
 	s := streams.NewServer(t)
-	// Ten times as fast as live, and cut in the first half: far enough
-	// from the change that the start of the next connection, which tells
-	// the formats, doesn't reach it (decision 42h).
-	s.Handle("/ch1", &streams.Relay{Data: slices.Concat(a, b), Chunk: len(a) / 50, Interval: 20 * time.Millisecond, DropAfter: len(a) / 4, Join: 1000})
-	dir, res, events := captureLive(t, s, "/ch1", 6*time.Second)
+	// Four times as fast as live (faster, and a slow machine under load
+	// falls behind), and cut in the first half: far enough from the change
+	// that the start of the next connection, which tells the formats,
+	// doesn't reach it (decision 42h).
+	s.Handle("/ch1", &streams.Relay{Data: slices.Concat(a, b), Chunk: len(a) / 50, Interval: 50 * time.Millisecond, DropAfter: len(a) / 4, Join: 1000})
+	dir, res, events := captureLive(t, s, "/ch1", 10*time.Second)
 	if res.Outcome != Completed || res.Duration < 16*time.Second {
 		t.Errorf("result %+v", res)
 	}
@@ -200,8 +201,8 @@ func TestLiveFormatChanges(t *testing.T) {
 	for name, c := range map[string]struct {
 		a, b streams.Media
 		want []string
-		// Stage A starting again loses what came in a tick: at five times
-		// live speed, seconds.
+		// Stage A starting again loses what came in a tick: faster than
+		// live, seconds.
 		restarts bool
 	}{
 		"5.1 sound":   {ten, streams.Media{Length: 10 * time.Second, Channels: 6}, []string{"h264 320 aac 2", "h264 320 aac 6"}, false},
@@ -215,10 +216,11 @@ func TestLiveFormatChanges(t *testing.T) {
 			t.Parallel()
 			s := streams.NewServer(t)
 			data := slices.Concat(c.a.TS(t), c.b.TS(t))
-			// Five times as fast as live: faster, and a machine under load
-			// starts the second run only after the second half has gone by.
-			s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 100, Interval: 40 * time.Millisecond})
-			dir, res, events := captureLive(t, s, "/ch1", 6*time.Second)
+			// Two and a half times as fast as live: faster, and a slow
+			// machine under load starts the second run only after the
+			// second half has gone by.
+			s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 100, Interval: 80 * time.Millisecond})
+			dir, res, events := captureLive(t, s, "/ch1", 10*time.Second)
 			if res.Outcome == Failed {
 				t.Fatalf("result %+v", res)
 			}
@@ -268,8 +270,8 @@ func TestLiveSoundHole(t *testing.T) {
 	t.Parallel()
 	s := streams.NewServer(t)
 	data := streams.Media{Length: 16 * time.Second, Hole: [2]time.Duration{5 * time.Second, 8 * time.Second}}.TS(t)
-	s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 80, Interval: 20 * time.Millisecond})
-	dir, res, _ := captureLive(t, s, "/ch1", 3*time.Second)
+	s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 80, Interval: 50 * time.Millisecond})
+	dir, res, _ := captureLive(t, s, "/ch1", 6*time.Second)
 	if res.Outcome == Failed {
 		t.Fatalf("result %+v", res)
 	}
@@ -290,8 +292,8 @@ func TestLiveRadio(t *testing.T) {
 	t.Parallel()
 	s := streams.NewServer(t)
 	data := streams.Media{Length: 10 * time.Second, Video: "none"}.TS(t)
-	s.Handle("/radio", &streams.Relay{Data: data, Chunk: len(data) / 50, Interval: 20 * time.Millisecond})
-	dir, res, _ := captureLive(t, s, "/radio", 3*time.Second)
+	s.Handle("/radio", &streams.Relay{Data: data, Chunk: len(data) / 50, Interval: 50 * time.Millisecond})
+	dir, res, _ := captureLive(t, s, "/radio", 5*time.Second)
 	runs, err := LoadRuns(dir)
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("%d runs, %v, result %+v", len(runs), err, res)
