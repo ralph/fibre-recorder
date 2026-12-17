@@ -78,12 +78,29 @@ type fakeRunner struct {
 }
 
 func (f *fakeRunner) Probe(_ ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error) {
-	s := ffmpeg.Stream{Type: "video", Height: 720, TimeBase: "1/90000"}
+	// The video's codec and width, then any sound tracks' codecs. A "?"
+	// for a width, or after a codec: packets, but ffprobe can't tell their
+	// format.
 	format, _, _ := strings.Cut(string(parts[0]), ";")
-	if _, err := fmt.Sscan(format, &s.Codec, &s.Width); err != nil {
+	fields := strings.Fields(format)
+	if len(fields) < 2 {
 		return nil, ffmpeg.ErrNoMedia
 	}
-	return []ffmpeg.Stream{s}, nil
+	s := ffmpeg.Stream{Type: "video", Codec: fields[0], Height: 720, TimeBase: "1/90000", Packets: 1}
+	if fields[1] == "?" {
+		s.Height = 0
+	} else if _, err := fmt.Sscan(fields[1], &s.Width); err != nil {
+		return nil, ffmpeg.ErrNoMedia
+	}
+	out := []ffmpeg.Stream{s}
+	for i, f := range fields[2:] {
+		a := ffmpeg.Stream{Index: i + 1, ID: i + 1, Type: "audio", Codec: strings.TrimSuffix(f, "?"), TimeBase: "1/90000", Packets: 1}
+		if !strings.HasSuffix(f, "?") {
+			a.SampleRate, a.Channels = 48000, 2
+		}
+		out = append(out, a)
+	}
+	return out, nil
 }
 
 func (f *fakeRunner) Start(dir string, _ []ffmpeg.Track) (ffmpeg.Process, error) {

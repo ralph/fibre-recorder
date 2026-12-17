@@ -529,6 +529,76 @@ func TestFormatChange(t *testing.T) {
 	})
 }
 
+// Pieces with a stream's packets but not its format, as ffprobe gives for
+// a few packets of LATM sound: the next piece shows the format, so the codec
+// didn't change, and nothing is lost.
+func TestPiecesTooShortToTell(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 37*sec, steps(times(3, media(6*sec)), format("h264 ?", 6*sec), media(6*sec),
+			times(3, format("h264 ?", 500*time.Millisecond)), media(4500*time.Millisecond)))
+		res := b.run()
+		b.expect(res, Completed, "", "started")
+		if len(b.runner.cutters) != 1 || res.Duration != 36*sec {
+			t.Errorf("stage A started %d times; result %+v", len(b.runner.cutters), res)
+		}
+	})
+}
+
+// Two sound tracks that take turns without their formats, as two LATM
+// tracks do: neither codec changed.
+func TestTracksInDoubtInTurn(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		both := format("h264 1280 aac aac", 6*sec)
+		first := format("h264 1280 aac? aac", 500*time.Millisecond)
+		second := format("h264 1280 aac aac?", 500*time.Millisecond)
+		b := newBench(t, dir, 35*sec, steps(times(3, both), first, second, first, second, first, second, first, second, times(2, both)))
+		res := b.run()
+		b.expect(res, Completed, "", "started")
+		if len(b.runner.cutters) != 1 || res.Duration != 34*sec {
+			t.Errorf("stage A started %d times; result %+v", len(b.runner.cutters), res)
+		}
+	})
+}
+
+// A format change right after a piece in doubt: the piece goes to the run
+// before the change.
+func TestDoubtBeforeAFormatChange(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 37*sec, steps(times(3, media(6*sec)), format("h264 ?", 6*sec),
+			boundary(format("mpeg2video 720", 6*sec)), format("mpeg2video 720", 6*sec), format("mpeg2video 720", 6*sec)))
+		res := b.run()
+		b.expect(res, Completed, "", "started", "part_started")
+		runs, err := LoadRuns(dir)
+		if err != nil || len(runs) != 2 || runs[0].Duration() != 24*sec {
+			t.Errorf("runs %+v, %v", runs, err)
+		}
+	})
+}
+
+// Pieces in doubt when the recording ends are kept.
+func TestPiecesInDoubtAtTheEnd(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 33*sec, steps(times(5, media(6*sec)), format("h264 ?", sec), times(3, media(6*sec))))
+		res := b.run()
+		b.expect(res, Completed, "", "started")
+		if res.Duration != 31*sec {
+			t.Errorf("result %+v", res)
+		}
+	})
+}
+
+// A stream's packets without its format for a while: its codec changed, and
+// stage A starts again.
+func TestCodecChangesOnTheSameStream(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 48*sec, steps(times(3, media(6*sec)), times(2, format("h264 ?", 6*sec)), times(3, media(6*sec))))
+		b.run()
+		if len(b.runner.cutters) != 2 {
+			t.Errorf("stage A started %d times", len(b.runner.cutters))
+		}
+	})
+}
+
 // The playlist only grows at its end, also while an old run still finishes.
 func TestRunsOverlap(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {

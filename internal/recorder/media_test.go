@@ -326,6 +326,35 @@ func TestLiveSoundHole(t *testing.T) {
 	}
 }
 
+// TestLiveLATM records sound that most pieces don't tell the format of: a
+// keyframe every 0.2 s, and LATM's format every 20 frames, 0.43 s. It's one
+// run all the same, without a gap.
+func TestLiveLATM(t *testing.T) {
+	t.Parallel()
+	s := streams.NewServer(t)
+	data := streams.Media{Length: 16 * time.Second, LATM: true, GOP: 5}.TS(t)
+	if tracks := streams.Tracks(t, data); tracks != "h264 320 aac_latm 2" {
+		t.Fatalf("the stream has %s", tracks)
+	}
+	s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 80, Interval: 50 * time.Millisecond})
+	dir, res, events := captureLive(t, s, "/ch1", 6*time.Second)
+	if res.Outcome != Completed || !slices.Contains(events, AudioConverted) {
+		t.Errorf("result %+v, events %v", res, events)
+	}
+	runs, err := LoadRuns(dir)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("%d runs, %v", len(runs), err)
+	}
+	// 16 s at 25 pictures a second: one picture group of 0.2 s may be lost
+	// at the start, and a busy machine falls behind.
+	if frames, tracks := probeRun(t, runs[0]); frames < 360 || tracks != "h264 320 aac 2" {
+		t.Errorf("%d frames, tracks %s", frames, tracks)
+	}
+	if media := runMedia(t, runs[0]); (streams.Last(t, media, "v") - streams.Last(t, media, "a")).Abs() > 300*time.Millisecond {
+		t.Error("the sound ends apart from the pictures")
+	}
+}
+
 func TestLiveRadio(t *testing.T) {
 	t.Parallel()
 	s := streams.NewServer(t)
