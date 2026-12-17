@@ -110,12 +110,30 @@ one.
    - fMP4 HLS segments (with `EXT-X-MAP`) keep their path; they already come with their init.
    - Tests: the recorder's fixtures (resolution change, stereo to 5.1, an added Dolby track, a new PMT, radio,
      silent audio), then `internal/mpegts`'s splitter and `mediatime` go.
+
+   **As built** (PR 32). What changed against the design above:
+   - Go probes the start of each connection first and gives stage A the PIDs to keep (`-map 0:i:PID`): the
+     audio and video of the programme with the first video, or else the first audio, that have shown their format.
+     It waits for them as a run did (all of them, or the video and 3 s, or 10 s). ffmpeg can't write a track whose
+     format it doesn't know ("sample rate not set"), so a track that stays silent is left out, and one that becomes
+     audible later is only recorded from the next connection on. The splitter started a new run for it.
+   - Stage A looks at no more of the stream than that probe did (`-probesize`): with ffmpeg's 5 s, a codec
+     change on the same PID soon after the start (AAC to MP2) labelled the whole start with the new codec, and the
+     sound before it couldn't be decoded. It still can within the probed part, about a second at live speed.
+   - A PID that turns up later (an added Dolby track) shows in stage A's log ("New audio stream"): Go then lets
+     stage A finish and starts it again with the next chunk. Up to a picture group is lost there.
+   - Pieces' times start at zero (no `-copyts`; `-dts_delta_threshold 1` closes jumps), so a run's start is the
+     connection's start plus the piece's.
+   - With separate HLS audio, the splitter stays until step 4: the audio has the source's timestamps, which pieces
+     starting at zero don't match. So the splitter and `mediatime` go in step 4, not here.
+   - A run's media is pieces: it is ready once a piece shows every track's format, or the video's and 3 s.
 3. **MPEG-TS over HTTP with ffmpeg reading it.** A capture backend that gives ffmpeg the URL and the proxy;
    supervision, gaps, the end of the window, `run.json` as now. Delete what only the old path used for TS.
 4. **HLS with ffmpeg reading it**, muxed and with separate audio (TS, fMP4, packed AAC): variant choice by
    `sources.max_height` from ffmpeg's view of the master playlist, `-live_start_index`, program date-time for the end
    of the window, and the whitelist gap of decision 1. Then `internal/hls`, `source/hls.go`, `source/track.go`,
-   `source/packed.go`, `mpegts/writer.go` go, and with the format changes of step 2 `internal/mpegts`.
+   `source/packed.go`, `mpegts/writer.go` go, and with the format changes of step 2 `internal/mpegts` and
+   `mediatime`.
 5. **Finalize without our MP4 reader, part 1:** validation (tracks, counts, durations) with ffprobe, counts taken
    at capture time where ffmpeg reports them.
 6. **Finalize without our MP4 reader, part 2:** the byte-range index from a tool (decision 6), checked on AVPlayer and
