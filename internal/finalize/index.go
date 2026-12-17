@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/mp4"
+	"fibre-recorder/internal/ffmpeg"
 )
 
 // Segments in the index are about this long. One fragment more may go in if
@@ -17,7 +17,7 @@ const (
 )
 
 // index is the HLS playlist over parts, with byte ranges into their files.
-func index(parts []Part, layouts []mp4.Layout) []byte {
+func index(parts []Part, layouts []ffmpeg.Layout) []byte {
 	var body strings.Builder
 	longest := time.Duration(0)
 	for i, part := range parts {
@@ -35,7 +35,7 @@ func index(parts []Part, layouts []mp4.Layout) []byte {
 }
 
 // segments puts fragments together.
-func segments(fragments []mp4.Fragment) (out []mp4.Fragment) {
+func segments(fragments []ffmpeg.Fragment) (out []ffmpeg.Fragment) {
 	for i, f := range fragments {
 		if i > 0 {
 			s := &out[len(out)-1]

@@ -24,7 +24,7 @@ already only call ffmpeg), and the network rules of decisions 3 and 24.
 | `internal/mpegts` | 714 | ffmpeg's MPEG-TS demuxer |
 | `internal/hls` | 335 | ffmpeg's HLS demuxer (the M3U of channels stays) |
 | `internal/mediatime` | 68 | ffmpeg's timestamps |
-| `internal/mp4` | 433 | ffprobe, and for the final index see step 6 |
+| `internal/mp4` | 433 | ffprobe (steps 5 and 6, done) |
 | `internal/ffmpeg` queues, `recorder` sampling | ~400 | gone with the pipes |
 
 About 3,500 of 15,800 lines. The tests that describe hard cases (packed AAC across the wrap, separate audio with other
@@ -81,9 +81,8 @@ sequence numbers, a segment cut short, an added Dolby track) stay as tests of th
    checked it with ffprobe 9.1: correct for normal segments, wrong first timestamp for very short ones unless
    `-seg_format_options` probes less. Decision 38's cases become acceptance tests.
 6. **The finished file stays one MP4 with a byte-range index** (decision 4; M0: ffmpeg's `single_file` HLS output
-   can't be seeked in VLC). What reads the MP4 instead of `internal/mp4` is open: ffprobe for durations and counts;
-   for the fragment offsets of the index, Bento4 (`mp4dump`, `mp4dash --hls --no-split`), GPAC (MP4Box) or ffmpeg's
-   muxer reporting them. To be tried against M0's device matrix (step 6). Until then `internal/mp4` stays.
+   can't be seeked in VLC). ffprobe reads it instead of `internal/mp4`, for counts, durations and the fragment
+   offsets of the index alike (steps 5 and 6, as built).
 7. **The old path stays until the new one has passed the same tests,** then it is deleted. Recordings made before
    keep working; nothing has to be made again.
 8. **ffmpeg 6.1 stays the oldest supported**, unless a step needs an option it lacks; then the guides and the image
@@ -202,6 +201,28 @@ one.
    at capture time where ffmpeg reports them.
 6. **Finalize without our MP4 reader, part 2:** the byte-range index from a tool (decision 6), checked on AVPlayer and
    VLC as in M0. Then `internal/mp4` goes.
+
+   **As built, steps 5 and 6 together** (PR 34). ffprobe is the tool for both, and no new one is needed:
+   - `ffprobe -show_entries packet=stream_index,dts,duration,size,pos` lists every sample of a file made by Join,
+     with its decode time and where it lies. The samples of one fragment lie one after the other in its `mdat`,
+     and its `moof` lies between them and the last fragment's, so a gap in the positions is a fragment boundary,
+     and a fragment begins where the last one's samples end. Samples without the lead track are the rest of the
+     last fragment's sound, as the MP4 reader had it. ffprobe hands samples over by time, not by place: Go puts
+     them in order within 16,384 of them, and fails otherwise.
+   - The one number ffprobe doesn't give is where the init section ends: the first gap also holds the first
+     `moof`. Go reads the sizes of the first two boxes (`ftyp`, `moov`), 16 bytes. ffprobe's trace log has them
+     too, but a debug log isn't an interface.
+   - A run is measured the same way: Go pipes its init section and segments to ffprobe, one file after the other,
+     which gives its sample count and where its last sample ends (the run's length for Join).
+   - Before `internal/mp4` went, a test compared both on every codec mix of `TestJoin` (H.264/AAC, AC-3, HEVC
+     with E-AC-3, MPEG-2 with MP2, radio, without sound), with 13 s + 7 s and 90 s + 45 s runs: the init size, the
+     sample count, the end and every fragment's offset, size, start and duration were the same to the nanosecond.
+     So the index is byte for byte what it was, and M0's results on AVPlayer and VLC still hold: the file doesn't
+     change at all.
+   - The validation is as before: tracks from the init section, no sample missing, the length within 2 % or 1 s.
+     A damaged file (a fragment cut off, a time shifted) is still refused.
+   - For a 4 h recording ffprobe writes about a million lines, which Go reads as they come; memory stays at the
+     reorder window. `internal/mp4` (433 lines and its fuzz tests) is gone.
 
 ## Open
 

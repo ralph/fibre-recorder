@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -22,7 +21,6 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/ffmpeg"
 	"fibre-recorder/internal/fsutil"
-	"fibre-recorder/internal/mp4"
 	"fibre-recorder/internal/recorder"
 )
 
@@ -55,7 +53,8 @@ var (
 // Tools is ffmpeg: *ffmpeg.Tools.
 type Tools interface {
 	Join(ctx context.Context, dir string, runs []ffmpeg.Run, video bool, out string) error
-	Probe(format ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error)
+	Measure(ctx context.Context, init []byte, segments []string) (ffmpeg.Layout, error)
+	Layout(ctx context.Context, path string) (ffmpeg.Layout, error)
 	Thumbnail(ctx context.Context, video string, at time.Duration, out string) error
 }
 
@@ -188,7 +187,7 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 	groups := group(runs)
 	info := job.Info
 	info.Version, info.Parts = infoVersion, nil
-	var layouts []mp4.Layout
+	var layouts []ffmpeg.Layout
 	for i, g := range groups {
 		name := partName(i, len(groups))
 		part, layout, err := f.join(ctx, work, name, g)
@@ -266,7 +265,7 @@ func group(runs []recorder.Run) (groups [][]recorder.Run) {
 }
 
 // join makes one file from runs and checks that everything is in there.
-func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder.Run) (part Part, layout mp4.Layout, err error) {
+func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder.Run) (part Part, layout ffmpeg.Layout, err error) {
 	var in []ffmpeg.Run
 	var bytes, samples int64
 	var length time.Duration // the runs one after the other
@@ -280,14 +279,20 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 			return part, layout, err
 		}
 		run := ffmpeg.Run{Dir: dir}
-		var media mp4.Media
+		var paths []string
 		for _, s := range r.Segments {
-			m, err := measure(ctx, init, filepath.Join(r.Dir, s.Name), s.Bytes)
-			if err != nil {
+			path := filepath.Join(r.Dir, s.Name)
+			if fi, err := os.Stat(path); err != nil {
 				return part, layout, fmt.Errorf("%s in run %d: %w", s.Name, r.Number, err)
+			} else if fi.Size() != s.Bytes {
+				return part, layout, fmt.Errorf("%s in run %d has %d bytes instead of %d", s.Name, r.Number, fi.Size(), s.Bytes)
 			}
-			media.Add(m)
+			paths = append(paths, path)
 			run.Segments = append(run.Segments, ffmpeg.Segment{Name: s.Name, Duration: s.Length()})
+		}
+		media, err := f.Tools.Measure(ctx, init, paths)
+		if err != nil {
+			return part, layout, fmt.Errorf("run %d: %w", r.Number, err)
 		}
 		run.Length = media.End
 		in = append(in, run)
@@ -301,26 +306,14 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 		return part, layout, err
 	}
 
-	file, err := os.Open(filepath.Join(work, name))
+	fi, err := os.Stat(filepath.Join(work, name))
 	if err != nil {
 		return part, layout, err
 	}
-	defer file.Close()
-	fi, err := file.Stat()
-	if err != nil {
+	if layout, err = f.Tools.Layout(ctx, filepath.Join(work, name)); err != nil {
 		return part, layout, err
 	}
-	if layout, err = mp4.Read(ctxReader{ctx, file}, fi.Size()); err != nil {
-		return part, layout, err
-	}
-	init := make([]byte, layout.Init)
-	if _, err := file.ReadAt(init, 0); err != nil {
-		return part, layout, err
-	}
-	streams, err := f.Tools.Probe(ffmpeg.MP4, init)
-	if err != nil {
-		return part, layout, err
-	}
+	streams := layout.Streams
 	if !slices.EqualFunc(tracks, streams, func(t recorder.Track, s ffmpeg.Stream) bool { return t.Type == s.Type && t.Codec == s.Codec }) {
 		return part, layout, fmt.Errorf("the file's tracks aren't the recorded ones: %+v", streams)
 	}
@@ -332,36 +325,6 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 		return part, layout, fmt.Errorf("the file is %v long instead of %v", got, length)
 	}
 	return Part{File: name, StartedAt: runs[0].StartedAt, Seconds: got.Seconds(), Bytes: fi.Size(), Tracks: tracks}, layout, nil
-}
-
-// measure looks at what is in a segment.
-func measure(ctx context.Context, init []byte, path string, size int64) (mp4.Media, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return mp4.Media{}, err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return mp4.Media{}, err
-	}
-	if fi.Size() != size {
-		return mp4.Media{}, fmt.Errorf("it has %d bytes instead of %d", fi.Size(), size)
-	}
-	return mp4.Measure(init, ctxReader{ctx, f}, size)
-}
-
-// ctxReader stops reading once ctx ends.
-type ctxReader struct {
-	ctx context.Context
-	r   io.ReaderAt
-}
-
-func (c ctxReader) ReadAt(b []byte, at int64) (int, error) {
-	if c.ctx.Err() != nil {
-		return 0, context.Cause(c.ctx)
-	}
-	return c.r.ReadAt(b, at)
 }
 
 func hasVideo(tracks []recorder.Track) bool {
