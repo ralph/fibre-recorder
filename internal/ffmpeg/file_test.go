@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/mp4"
 	"fibre-recorder/internal/testutil/streams"
 )
 
@@ -27,15 +26,13 @@ func measured(t *testing.T, dir, run string, segments []Segment) (Run, int64) {
 		}
 		return b
 	}
-	init := read(InitFile)
-	var media mp4.Media
+	var files []File
 	for _, s := range segments {
-		b := read(s.Name)
-		m, err := mp4.Measure(init, bytes.NewReader(b), int64(len(b)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		media.Add(m)
+		files = append(files, File{filepath.Join(dir, run, s.Name), int64(len(read(s.Name)))})
+	}
+	media, err := tools(t).Measure(t.Context(), read(InitFile), files)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return Run{"../" + run, segments, media.End}, media.Samples
 }
@@ -44,6 +41,7 @@ func TestJoin(t *testing.T) {
 	tools := tools(t)
 	for name, m := range map[string]streams.Media{
 		"H.264, AAC":    {},
+		"B-frames":      {BFrames: true},
 		"H.264, AC-3":   {Audio: "ac3"},
 		"HEVC, E-AC-3":  {Video: "libx265", Audio: "eac3", Channels: 6},
 		"MPEG-2, MP2":   {Video: "mpeg2video", Audio: "mp2"},
@@ -74,7 +72,7 @@ func TestJoin(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			l, err := mp4.Read(bytes.NewReader(data), int64(len(data)))
+			l, err := tools.Layout(t.Context(), out)
 			if err != nil {
 				t.Fatal(err)
 			}
