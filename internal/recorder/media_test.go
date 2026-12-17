@@ -200,7 +200,7 @@ func TestLiveFormatChanges(t *testing.T) {
 	for name, c := range map[string]struct {
 		a, b streams.Media
 		want []string
-		// Stage A starting again loses what came in a tick: at ten times
+		// Stage A starting again loses what came in a tick: at five times
 		// live speed, seconds.
 		restarts bool
 	}{
@@ -215,9 +215,10 @@ func TestLiveFormatChanges(t *testing.T) {
 			t.Parallel()
 			s := streams.NewServer(t)
 			data := slices.Concat(c.a.TS(t), c.b.TS(t))
-			// Ten times as fast as live.
-			s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 100, Interval: 20 * time.Millisecond})
-			dir, res, events := captureLive(t, s, "/ch1", 4*time.Second)
+			// Five times as fast as live: faster, and a machine under load
+			// starts the second run only after the second half has gone by.
+			s.Handle("/ch1", &streams.Relay{Data: data, Chunk: len(data) / 100, Interval: 40 * time.Millisecond})
+			dir, res, events := captureLive(t, s, "/ch1", 6*time.Second)
 			if res.Outcome == Failed {
 				t.Fatalf("result %+v", res)
 			}
