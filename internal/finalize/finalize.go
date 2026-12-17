@@ -53,7 +53,7 @@ var (
 // Tools is ffmpeg: *ffmpeg.Tools.
 type Tools interface {
 	Join(ctx context.Context, dir string, runs []ffmpeg.Run, video bool, out string) error
-	Measure(ctx context.Context, init []byte, segments []string) (ffmpeg.Media, error)
+	Measure(ctx context.Context, init []byte, segments []ffmpeg.File) (ffmpeg.Media, error)
 	Layout(ctx context.Context, path string) (ffmpeg.Layout, error)
 	Thumbnail(ctx context.Context, video string, at time.Duration, out string) error
 }
@@ -285,18 +285,12 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 			return part, layout, err
 		}
 		run := ffmpeg.Run{Dir: dir}
-		var paths []string
+		var files []ffmpeg.File
 		for _, s := range r.Segments {
-			path := filepath.Join(r.Dir, s.Name)
-			if fi, err := os.Stat(path); err != nil {
-				return part, layout, fmt.Errorf("%s in run %d: %w", s.Name, r.Number, err)
-			} else if fi.Size() != s.Bytes {
-				return part, layout, fmt.Errorf("%s in run %d has %d bytes instead of %d", s.Name, r.Number, fi.Size(), s.Bytes)
-			}
-			paths = append(paths, path)
+			files = append(files, ffmpeg.File{Path: filepath.Join(r.Dir, s.Name), Size: s.Bytes})
 			run.Segments = append(run.Segments, ffmpeg.Segment{Name: s.Name, Duration: s.Length()})
 		}
-		media, err := f.Tools.Measure(ctx, init, paths)
+		media, err := f.Tools.Measure(ctx, init, files)
 		if err != nil {
 			return part, layout, fmt.Errorf("run %d: %w", r.Number, err)
 		}

@@ -268,7 +268,7 @@ func (f *fakeTools) Join(ctx context.Context, dir string, _ []ffmpeg.Run, _ bool
 	return fail
 }
 
-func (f *fakeTools) Measure(ctx context.Context, init []byte, segments []string) (ffmpeg.Media, error) {
+func (f *fakeTools) Measure(ctx context.Context, init []byte, segments []ffmpeg.File) (ffmpeg.Media, error) {
 	m, err := f.Tools.Measure(ctx, init, segments)
 	if f.measured != nil {
 		f.measured()
@@ -382,6 +382,51 @@ func TestChecksTheFile(t *testing.T) {
 		}
 		if got := files(t, dir); got != "runs" {
 			t.Errorf("files: %s", got)
+		}
+	})
+}
+
+// The last sample lacks a byte, the rest is in place: ffprobe doesn't mind.
+func TestChecksTheLastSample(t *testing.T) {
+	t.Parallel()
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		var told error
+		ctx, cancel := context.WithCancel(t.Context())
+		j := job(dir)
+		j.Pending = func(err error) { told = err; cancel() }
+		tools.spoil = func(b []byte) []byte {
+			at := bytes.LastIndex(b, []byte("mfra")) - 4
+			return slices.Delete(b, at-1, at)
+		}
+		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), "past the end") {
+			t.Errorf("%v, told %v", err, told)
+		}
+	})
+}
+
+// A segment's media can't be read, though it has its size.
+func TestChecksEachSegment(t *testing.T) {
+	t.Parallel()
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		runs, err := recorder.LoadRuns(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(runs[0].Dir, runs[0].Segments[1].Name)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(b[bytes.Index(b, []byte("moof")):], "free")
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var told error
+		ctx, cancel := context.WithCancel(t.Context())
+		j := job(dir)
+		j.Pending = func(err error) { told = err; cancel() }
+		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), "part 2 has no media") {
+			t.Errorf("%v, told %v", err, told)
 		}
 	})
 }
@@ -566,7 +611,7 @@ func TestDamagedRun(t *testing.T) {
 		var told error
 		j := job(dir)
 		j.Pending = func(err error) { told = err; cancel() }
-		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), last.Name+" in run 1 has") || len(tools.joins) > 0 {
+		if _, err := f.Run(ctx, j); !errors.Is(err, context.Canceled) || told == nil || !strings.Contains(told.Error(), "run 1: "+last.Name+" has") || len(tools.joins) > 0 {
 			t.Errorf("%v, told %v, %d joins", err, told, len(tools.joins))
 		}
 	})

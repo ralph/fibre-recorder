@@ -13,8 +13,8 @@ import (
 )
 
 func TestParsePacket(t *testing.T) {
-	p, err := parsePacket([]byte("packet|stream_index=1|dts=1024|duration=1024|size=371|pos=5000"))
-	if err != nil || p != (packet{stream: 1, dts: 1024, duration: 1024, size: 371, pos: 5000}) {
+	p, err := parsePacket([]byte("packet|stream_index=1|dts=1024|duration=1024|size=371|pos=5000|flags=K_"))
+	if err != nil || p != (packet{stream: 1, dts: 1024, duration: 1024, size: 371, pos: 5000, key: true}) {
 		t.Errorf("%+v, %v", p, err)
 	}
 	for _, bad := range []string{
@@ -70,6 +70,43 @@ func TestBuilder(t *testing.T) {
 	}
 }
 
+// Each part of the input has samples, up to its end.
+func TestBuilderParts(t *testing.T) {
+	two := []packet{
+		{stream: 0, dts: 0, duration: 10, size: 50, pos: 50, key: true},   // moof 0-50
+		{stream: 0, dts: 10, duration: 10, size: 50, pos: 150, key: true}, // moof 100-150
+	}
+	for _, c := range []struct {
+		name    string
+		ends    []int64
+		packets []packet
+		ok      bool
+	}{
+		{"whole", []int64{100, 200}, two, true},
+		{"cut off", []int64{100, 199}, two, false},
+		{"longer", []int64{100, 201}, two, false},
+		{"a part without media", []int64{100, 150, 200}, two, false},
+		{"one part too many", []int64{100, 200, 300}, two, false},
+		{"a part's end without media", []int64{110, 200}, two, false},
+		{"damaged", []int64{100, 200}, []packet{two[0], {stream: 0, dts: 10, duration: 10, size: 50, pos: 150, key: true, corrupt: true}}, false},
+		{"no keyframe", []int64{100, 200}, []packet{two[0], {stream: 0, dts: 10, duration: 10, size: 50, pos: 150}}, false},
+	} {
+		b := builder{chunk: -1, leadIsVideo: true, timeBase: [][2]int64{{1, 1000}}, ends: c.ends}
+		var err error
+		for _, p := range c.packets {
+			if err = b.add(p); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			_, err = b.finish()
+		}
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
 func TestBuilderBackInTime(t *testing.T) {
 	b := builder{chunk: -1, timeBase: [][2]int64{{1, 1000}}}
 	for _, p := range []packet{{dts: 1000, duration: 10, size: 10, pos: 0}, {dts: 500, duration: 10, size: 10, pos: 20}} {
@@ -121,8 +158,26 @@ func TestLayoutStops(t *testing.T) {
 	if _, err := tools.Layout(ctx, path); !errors.Is(err, context.Canceled) {
 		t.Error(err)
 	}
-	if _, err := tools.Measure(ctx, box("ftyp", 16), []string{path}); !errors.Is(err, context.Canceled) {
+	if _, err := tools.Measure(ctx, box("ftyp", 16), []File{{Path: path, Size: 32}}); !errors.Is(err, context.Canceled) {
 		t.Error(err)
+	}
+}
+
+func TestMediaEnd(t *testing.T) {
+	mfro := box("mfro", 16)
+	binary.BigEndian.PutUint32(mfro[12:], 40)
+	mfra := append(box("mfra", 24), mfro...)
+	binary.BigEndian.PutUint32(mfra, 40)
+	file := append(box("mdat", 100), mfra...)
+	if end, err := mediaEnd(bytes.NewReader(file), int64(len(file))); end != 100 || err != nil {
+		t.Errorf("%d, %v", end, err)
+	}
+	if end, err := mediaEnd(bytes.NewReader(file[:100]), 100); end != 100 || err != nil {
+		t.Errorf("without mfra: %d, %v", end, err)
+	}
+	binary.BigEndian.PutUint32(file[len(file)-4:], 30)
+	if _, err := mediaEnd(bytes.NewReader(file), int64(len(file))); err == nil {
+		t.Error("mfro points elsewhere")
 	}
 }
 

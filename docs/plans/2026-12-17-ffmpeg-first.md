@@ -207,11 +207,19 @@ one.
      with its decode time and where it lies. The samples of one fragment lie one after the other in its `mdat`,
      and its `moof` lies between them and the last fragment's, so a gap in the positions is a fragment boundary,
      and a fragment begins where the last one's samples end. Samples without the lead track are the rest of the
-     last fragment's sound, as the MP4 reader had it. ffprobe hands samples over by time, not by place: Go puts
-     them in order within 16,384 of them, and fails otherwise.
-   - The one number ffprobe doesn't give is where the init section ends: the first gap also holds the first
-     `moof`. Go reads the sizes of the first two boxes (`ftyp`, `moov`), 16 bytes. ffprobe's trace log has them
-     too, but a debug log isn't an interface.
+     last fragment's sound, as the MP4 reader had it. ffprobe hands samples over by time, not by place, and even
+     with `-interleaved_read 0` the first picture of a fragment may come before the last sound of the one before:
+     Go puts them in order within 16,384 of them, and fails otherwise.
+   - The numbers ffprobe doesn't give are where the init section ends (the first gap also holds the first `moof`)
+     and where the last fragment ends (an `mfra` box for seeking follows it). Go reads the sizes of the first two
+     boxes (`ftyp`, `moov`) and the last 16 bytes (`mfro`, which tells the `mfra`'s size). ffprobe's trace log has
+     them too, but a debug log isn't an interface.
+   - **Damage** (from Codex's review of PR 34): ffprobe ends well after damaged media. A file one byte short
+     lists the same packets, a `moof` overwritten with `free` loses its fragment's samples without a word. So the
+     samples of each part must reach exactly to its end: the joined file up to the `mfra`, each segment of a run
+     up to its end (each segment is one `moof` and its `mdat`). A part without samples, a sample past its end,
+     a packet flagged damaged, a fragment that doesn't start with a keyframe, or anything ffprobe writes to its
+     error log fails. Each segment is read only if it has the size the run's manifest says, and only as far.
    - A run is measured the same way: Go pipes its init section and segments to ffprobe, one file after the other,
      which gives its sample count and where its last sample ends (the run's length for Join).
    - Before `internal/mp4` went, a test compared both on every codec mix of `TestJoin` (H.264/AAC, AC-3, HEVC
@@ -221,8 +229,14 @@ one.
      change at all.
    - The validation is as before: tracks from the init section, no sample missing, the length within 2 % or 1 s.
      A damaged file (a fragment cut off, a time shifted) is still refused.
-   - For a 4 h recording ffprobe writes about a million lines, which Go reads as they come; memory stays at the
-     reorder window. `internal/mp4` (433 lines and its fuzz tests) is gone.
+   - For a 4 h recording ffprobe writes about a million lines, which Go reads as they come. Go keeps the reorder
+     window and the fragments; ffprobe itself needs about 45 MiB for 4 h and 55 MiB for 12 h (Codex measured).
+     Finalize reads the media twice more than before: each run before the join, the file after it.
+     `internal/mp4` (433 lines and its fuzz tests) is gone.
+   - Open: the index's segment durations come from decode times, as before. With B-frames whose reorder depth
+     changes at a keyframe (Codex's test: 720 ms), a segment's duration can differ from its presentation time by
+     more than a frame, which Apple's HLS authoring spec doesn't allow. And a file that fails the check fails
+     again at every retry.
 
 ## Open
 

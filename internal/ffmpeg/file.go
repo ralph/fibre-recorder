@@ -34,8 +34,11 @@ func (t *Tools) command(ctx context.Context, path, dir string, stdin io.Reader, 
 	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stderr = dir, t.env, stdin, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = waitDelay // stdin may be stuck on a slow disk
 	return cmd, stderr
 }
+
+const waitDelay = 10 * time.Second
 
 // failed tells why a command ended badly: ctx's end, or its own.
 func failed(ctx context.Context, path string, err error, stderr *tail) error {

@@ -26,11 +26,11 @@ func measured(t *testing.T, dir, run string, segments []Segment) (Run, int64) {
 		}
 		return b
 	}
-	var paths []string
+	var files []File
 	for _, s := range segments {
-		paths = append(paths, filepath.Join(dir, run, s.Name))
+		files = append(files, File{filepath.Join(dir, run, s.Name), int64(len(read(s.Name)))})
 	}
-	media, err := tools(t).Measure(t.Context(), read(InitFile), paths)
+	media, err := tools(t).Measure(t.Context(), read(InitFile), files)
 	if err != nil {
 		t.Fatal(err)
 	}
