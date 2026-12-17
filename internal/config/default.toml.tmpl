@@ -42,3 +42,6 @@
 
 [backup]
 # keep = 7                       # daily database snapshots in <data>/backups; 0 turns them off
+
+[storage]
+# sync = "2m"                    # how often recordings' events are surely on disk: after a power cut the last ones may be lost; "always" after each

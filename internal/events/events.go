@@ -90,7 +90,7 @@ type Commit struct {
 	// By is who it was: a person's id, or "recorder".
 	By string `json:"-"`
 	// Version is the schema version it was written with. Set when it's read.
-	Version int        `json:"-"`
+	Version int       `json:"-"`
 	At      time.Time `json:"at"`
 	Events  []Event   `json:"events"`
 }

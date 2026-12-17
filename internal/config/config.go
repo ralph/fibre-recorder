@@ -32,6 +32,7 @@ type Config struct {
 	TLS            TLS       `toml:"tls"`
 	Transcode      Transcode `toml:"transcode"`
 	Backup         Backup    `toml:"backup"`
+	Storage        Storage   `toml:"storage"`
 }
 
 type Paths struct {
@@ -112,6 +113,14 @@ type Backup struct {
 	Keep int `toml:"keep"`
 }
 
+type Storage struct {
+	// Sync is how often events are synced to disk (decision 44f).
+	Sync Sync `toml:"sync"`
+}
+
+// EventsDir is the event log's folder.
+func (c Config) EventsDir() string { return filepath.Join(c.Paths.Data, "events") }
+
 // Defaults returns the built-in settings. goos picks the platform's folders:
 // /config and /recordings (the Docker volumes) everywhere except macOS, where
 // they live in the user's home folder.
@@ -139,6 +148,7 @@ func Defaults(goos, home string) Config {
 		Refresh:   Refresh{Playlists: Duration{24 * time.Hour}, Guide: Duration{6 * time.Hour}, GuideMin: Duration{15 * time.Minute}},
 		Transcode: Transcode{Video: "off"},
 		Backup:    Backup{Keep: 7},
+		Storage:   Storage{Sync: Sync{2 * time.Minute}},
 	}
 }
 

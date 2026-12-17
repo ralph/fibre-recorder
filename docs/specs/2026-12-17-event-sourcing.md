@@ -268,11 +268,12 @@ Each step is one pull request, as usual.
    either sync setting, atomic batches, replaying 100,000 events, a purge, a snapshot and its restore
    ([`../research/2026-12-17-nats-spike.md`](../research/2026-12-17-nats-spike.md)).
 1. `internal/events`: the embedded server, the stream, append with the expected sequence, the message envelope, the
-   projection runner, snapshots for the backup.
-2. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor. The recording tables go.
-3. People, devices, playlist memberships; the `secrets` and `idempotency` buckets.
-4. `GET /api/v1/events`; then Fibre Tuner uses it.
-5. Maybe: the library in buckets, SQLite goes (§10). Not planned.
+   projection runner, the `storage.sync` setting, and the server in the app and in `/readyz`.
+2. Backups of the stream (a snapshot next to the database's, also in `backup.sh`'s archive), with the first events.
+3. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor. The recording tables go.
+4. People, devices, playlist memberships; the `secrets` and `idempotency` buckets.
+5. `GET /api/v1/events`; then Fibre Tuner uses it.
+6. Maybe: the library in buckets, SQLite goes (§10). Not planned.
 
 ## 14. Costs
 
@@ -290,7 +291,7 @@ Each step is one pull request, as usual.
 ## 15. The owner's answers (17 December 2026)
 
 1. Recordings, people and devices first; the library stays in SQLite (§10).
-2. The server-sent events come with it (step 4).
+2. The server-sent events come with it (step 5).
 3. Start fresh, no importer (§11).
 4. A spike first (step 0).
 5. Syncing to disk is configurable, every 2 minutes by default (§9).

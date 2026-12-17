@@ -26,6 +26,7 @@ import (
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/discovery"
 	"fibre-recorder/internal/egress"
+	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/ffmpeg"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/fsutil"
@@ -107,6 +108,13 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	defer st.Close()
 
+	// The event log (decision 44). Nothing writes to it yet.
+	evlog, err := events.Open(ctx, events.Options{Dir: cfg.EventsDir(), Sync: cfg.Storage.Sync.Duration, Log: log})
+	if err != nil {
+		return hint(err)
+	}
+	defer evlog.Close()
+
 	serverID, err := st.ServerID(ctx)
 	if err != nil {
 		return err
@@ -175,6 +183,7 @@ func Serve(ctx context.Context, o Options) error {
 	srv := &http.Server{
 		Handler: api.NewHandler(api.Deps{
 			DB:         st,
+			Events:     evlog,
 			Auth:       devices,
 			Library:    lib,
 			Recordings: rec,
@@ -312,9 +321,9 @@ func reload(o Options, current *atomic.Pointer[config.Config], log *slog.Logger)
 		return
 	}
 	old := current.Load()
-	if next.Listen != old.Listen || next.Paths != old.Paths || next.Exposure != old.Exposure || next.TLS != old.TLS || next.AdminTokenFile != old.AdminTokenFile {
-		log.Warn("listen, paths, exposure, tls and admin_token_file change only after a restart")
-		next.Listen, next.Paths, next.Exposure, next.TLS, next.AdminTokenFile = old.Listen, old.Paths, old.Exposure, old.TLS, old.AdminTokenFile
+	if next.Listen != old.Listen || next.Paths != old.Paths || next.Exposure != old.Exposure || next.TLS != old.TLS || next.AdminTokenFile != old.AdminTokenFile || next.Storage != old.Storage {
+		log.Warn("listen, paths, exposure, tls, admin_token_file and storage change only after a restart")
+		next.Listen, next.Paths, next.Exposure, next.TLS, next.AdminTokenFile, next.Storage = old.Listen, old.Paths, old.Exposure, old.TLS, old.AdminTokenFile, old.Storage
 		// The mix must hold up too: dropping trusted_proxies while tls waits
 		// for a restart would leave an internet server on plain HTTP.
 		if err := next.Validate(); err != nil {

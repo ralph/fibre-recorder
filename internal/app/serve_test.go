@@ -59,7 +59,7 @@ func TestServeStartsAndStops(t *testing.T) {
 			t.Errorf("%s: %d", path, resp.StatusCode)
 		}
 	}
-	for _, f := range []string{"fibre-recorder.toml", config.DatabaseFile} {
+	for _, f := range []string{"fibre-recorder.toml", config.DatabaseFile, "events"} {
 		if _, err := os.Stat(filepath.Join(data, f)); err != nil {
 			t.Errorf("%s not created: %v", f, err)
 		}

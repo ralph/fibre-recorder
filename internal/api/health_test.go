@@ -17,6 +17,10 @@ type fakeDB struct{ err error }
 
 func (f fakeDB) Ping(context.Context) error { return f.err }
 
+type fakeEvents struct{ err error }
+
+func (f fakeEvents) Ready(context.Context) error { return f.err }
+
 func get(t *testing.T, h http.Handler, path string) (int, string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -59,6 +63,24 @@ func TestReadyz(t *testing.T) {
 	for _, leak := range []string{"secret-folder-name", "/config", "disk I/O"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("body leaks %q: %s", leak, body)
+		}
+	}
+}
+
+func TestReadyzAsksTheEventLog(t *testing.T) {
+	cfg := config.Defaults("linux", "")
+	cfg.Paths.Recordings = t.TempDir()
+	for _, c := range []struct {
+		err  error
+		code int
+		want string
+	}{
+		{nil, http.StatusOK, `"events":"ok"`},
+		{errors.New("events: the server isn't running"), http.StatusServiceUnavailable, `"events":"unavailable"`},
+	} {
+		h := NewHandler(Deps{DB: fakeDB{}, Events: fakeEvents{c.err}, Config: func() *config.Config { return &cfg }})
+		if code, body := get(t, h, "/readyz"); code != c.code || !strings.Contains(body, c.want) || strings.Contains(body, "server isn't") {
+			t.Errorf("%v: got %d %s", c.err, code, body)
 		}
 	}
 }
