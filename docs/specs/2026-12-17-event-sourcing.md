@@ -37,12 +37,12 @@ is the same as it was.
 |---|---|---|
 | Recordings: booking, changes, guide moves, start, runs, gaps, end, verdict, files, deletion | **yes** | A real lifecycle with few writes, and its history is worth keeping: it explains a `partial` |
 | People, devices (paired, renamed, revoked) | **yes** | Few writes; who did what is useful |
-| Who has which playlist, its name, its connection limit | **yes** | Few writes |
+| Who has which playlist, its name, its connection limit | no, for now | Few writes, but the library's queries join them to know who sees which channels; they move with the library (§10, decision 47) |
 | Playlist and guide addresses | no | They are secrets (spec §2) and must be gone when the playlist is deleted. A key-value bucket, deleted with the playlist (§8) |
 | Channels, programmes | no | A copy of what the playlist and the guide say, replaced wholesale on every refresh, up to hundreds of thousands of rows. Nothing happens to them that a person did |
 | Capture progress (every 5 s), segments | no | The run manifests (`run.json`) stay the truth for media, as now. Only milestones become events: a run started, a gap, a new part |
-| Pairing codes, playback sessions | no | Short-lived. Codes go to a bucket with a time to live, sessions stay in memory |
-| Idempotency keys | no | A bucket with a 24 h time to live (§7) |
+| Pairing codes, playback sessions | no | Short-lived. Both stay in the server's memory (decision 47) |
+| Idempotency keys | with the bookings | They ride on `booked` and `wanted` and count 24 h (decision 46e) |
 
 ## 3. Architecture
 
@@ -296,7 +296,9 @@ Each step is one pull request, as usual.
    the control socket for `fibre-recorder backup` (decision 45).
 3. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor. The recording tables go. `busy` asks the
    server over the socket (decision 46).
-4. People, devices, playlist memberships; the `secrets` and `idempotency` buckets.
+4. People and devices: `joined`, `paired`, `seen`, `revoked`; one writer for the whole stream (`events.Writer`);
+   pairing codes in memory, `fibre-recorder pair` over the socket. Playlist memberships and addresses stay with the
+   library (decision 47).
 5. `GET /api/v1/events`; then Fibre Tuner uses it.
 6. Maybe: the library in buckets, SQLite goes (§10). Not planned.
 
