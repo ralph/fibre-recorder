@@ -64,7 +64,7 @@ paths:
     get:
       tags: [health]
       operationId: getReadyz
-      summary: The database answers and the recordings folder is writable
+      summary: The database and the event log answer, and the recordings folder is writable
       security: []
       responses:
         "200": { $ref: "#/components/responses/Ready" }
@@ -1205,6 +1205,7 @@ components:
                 type: object
                 properties:
                   database: { type: string, enum: [ok, unavailable] }
+                  events: { type: string, enum: [ok, unavailable] }
                   recordings: { type: string, enum: [ok, not writable] }
     BadRequest:
       description: The request is malformed (`invalid_request`, `body_too_large`).

@@ -1,8 +1,8 @@
 # Event sourcing with NATS JetStream: concept
 
 Status: concept, 17 December 2026. The owner answered the open questions the same day (§15). The spike (§13, step 0)
-ran on a NAS the same day and says go, with one change: a command's events go into one message, not into an atomic
-batch ([`../research/2026-12-17-nats-spike.md`](../research/2026-12-17-nats-spike.md)). The owner asked, out of interest, whether
+ran on a NAS the same day and says go, with one change: a command's events about one thing go into one message, not
+into an atomic batch ([`../research/2026-12-17-nats-spike.md`](../research/2026-12-17-nats-spike.md)). The owner asked, out of interest, whether
 the recorder could keep its state as events in NATS JetStream, with the NATS server compiled into the binary. Nothing
 is released yet, so the API may change too. This document says where event sourcing fits, where it doesn't, and how
 the recorder would look with it. Versions and measurements are from 17 December 2026: nats-server 2.15.4, nats.go
@@ -66,7 +66,7 @@ Fibre Tuner · curl
 - **The NATS server runs inside the process,** with JetStream and no network listener (`DontListen`, and
   `nats.InProcessServer` for the connection, since server 2.9), and without signal handlers of its own (`NoSigs`):
   the recorder talks to it in-process. Nothing new is reachable from outside, so the exposure rules (spec §8.1) don't change. Its files go to
-  `<data>/jetstream`, next to the database today.
+  `<data>/events`, next to the database.
 - **One stream, `RECORDER`,** holds every event (§4).
 - **decide and evolve are pure functions.** `decide(state, command, now)` returns the events or an error;
   `evolve(state, event)` returns the next state. What comes from outside is part of the command: the programme the
@@ -94,11 +94,15 @@ booked twice (spec §6.1). So the unit of consistency is the whole schedule, not
 a few writes a minute, one writer for the whole stream is simplest: every append expects the stream's last sequence
 (`Nats-Expected-Last-Sequence`). A refused append costs one more `decide`, which takes microseconds.
 
-**One command, one message.** A command that makes several events (a booking that takes padding from a neighbour:
-`booked` for one, `planned` for the other) writes them in one message, so they are stored all together or not at
-all. JetStream's atomic batches (server 2.12, ADR-50) would do the same with one message per event, but on the NAS
-each batch took 0.8 s, also with two events, also with syncing every 2 minutes: the server stages every batch in a
-file store of its own and syncs it (spike, §13). Most commands make one event anyway.
+**One message per command and thing.** A command's events about one recording (or person, device, playlist) go
+into one message, so they are stored all together or not at all. A message is never about two things: deleting a
+recording purges its messages (§8), and a message that also held a neighbour's events would take them along (Codex's
+review of step 1). So a booking that takes padding from a neighbour writes `booked` for the one, and the reactor
+writes `planned` for the other in a message of its own right after. If the recorder stops in between, nothing is
+lost: the windows follow from the bookings and the limits, and the reactor works them out again on its next pass.
+JetStream's atomic batches (server 2.12, ADR-50) could join the two messages, but on the NAS each batch took 0.8 s,
+also with two events, also with syncing every 2 minutes: the server stages every batch in a file store of its own
+and syncs it (spike, §13).
 
 Considered: a check per recording (`Nats-Expected-Last-Subject-Sequence-Subject` with `fr.recording.<id>.>`, server
 2.11). It would let two recordings change at once, but a booking depends on all of them, so it would check too
@@ -119,15 +123,15 @@ each of them turns rollups on or allows purges by itself. Synced to disk as conf
 | `fr.device.<id>.<event>` | `fr.device.01J….revoked` |
 | `fr.playlist.<id>.<event>` | `fr.playlist.01J….added` |
 
-A message is named after its first event, the one the command was about: the subject's kind lets a reader filter
+A message is named after its first event: the subject's kind lets a reader filter
 (`fr.recording.*.finished` for "tell me when something is done"); the id lets one recording's history be read and
 purged on its own.
 
 Each message: a JSON body with `at` (the recorder's clock, not the server's timestamp, so tests with a fake clock
-work) and `events`, a list of one or more, each with its kind, the id of what it is about, and its fields; headers
-`Nats-Msg-Id` (the command's id), `Fr-Version` (the body's schema version) and `Fr-By` (the person, or `recorder`).
-A purged recording leaves, in its neighbours' messages, events that name it with times only (`planned`, `conflict`);
-the projection ignores ids it doesn't know.
+work) and `events`, a list of one or more, each with its kind, the id of what it is about (the same for all), and
+its fields; headers `Nats-Msg-Id` (the command's id), `Fr-Version` (the body's schema version) and `Fr-By` (the
+person, or `recorder`). A neighbour's events may name a purged recording (`conflict` with its id); the projection
+ignores ids it doesn't know.
 
 ## 5. Events of a recording
 
@@ -207,22 +211,25 @@ An event log is meant to be kept; some of this data is not:
 
 ## 9. Durability and operations
 
-- **Syncing to disk is an option, every 2 minutes by default** (owner, 17 December 2026). These are TV recordings,
-  not bank transfers: losing the last two minutes after a power cut is acceptable for most, and JetStream's default.
-  Those who want more set `sync = "always"`:
+- **Syncing to disk is an option, after every write by default** (owner, 17 December 2026). The owner first chose
+  every 2 minutes, JetStream's own default: these are TV recordings, and losing the last two minutes after a power
+  cut would be acceptable. But with an interval the server syncs its state file on every tick, also when nothing was
+  written (`syncBlocks` in nats-server 2.15.4), and on the NAS each such sync of an unchanged file still wrote to the
+  disks (about three writes, btrfs): hard disks would never go to sleep. With `always` the disks are written only when
+  something happens, a few times a day, at about 50 ms each. So `always` is the default, and an interval stays an
+  option:
 
   ```toml
   [storage]
-  # sync = "2m"               # how often events are written to disk for sure; "always" after every one
+  # sync = "always"           # when events are surely on disk: after each, or every so often, e.g. "2m"
   ```
 
-  What a power cut can then lose, and what follows: a booking made in the last two minutes is gone (the app showed
-  it as booked; it's no longer in the list). A recording that was running goes on from an older step: capture and
+  What a power cut can lose with an interval, and what follows: a booking made in the last two minutes is gone (the
+  app showed it as booked; it's no longer in the list). A recording that was running goes on from an older step: capture and
   finalize repair and judge again anyway (spec §6.6), so its files are kept and come out the same. A folder with
   media whose recording isn't in the stream any more is never deleted; the recorder logs it. Synadia recommends
   `always` for a single embedded server (their answer to Jepsen's test of 2.12.1). On the NAS of the spike an append
-  took 52 ms with `always` and 0.14 ms without; the recorder writes a few events a minute, so `always` is there for
-  whoever wants it.
+  took 52 ms with `always` and 0.14 ms without.
 - **Limits:** without them the server may use 75 % of the memory and of the free disk. The recorder sets
   `JetStreamMaxMemory` and `JetStreamMaxStore`.
 - **Backups:** today a daily copy of the database in `<data>/backups`, seven kept. Then a daily snapshot of the
@@ -268,11 +275,12 @@ Each step is one pull request, as usual.
    either sync setting, atomic batches, replaying 100,000 events, a purge, a snapshot and its restore
    ([`../research/2026-12-17-nats-spike.md`](../research/2026-12-17-nats-spike.md)).
 1. `internal/events`: the embedded server, the stream, append with the expected sequence, the message envelope, the
-   projection runner, snapshots for the backup.
-2. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor. The recording tables go.
-3. People, devices, playlist memberships; the `secrets` and `idempotency` buckets.
-4. `GET /api/v1/events`; then Fibre Tuner uses it.
-5. Maybe: the library in buckets, SQLite goes (§10). Not planned.
+   projection runner, the `storage.sync` setting, and the server in the app and in `/readyz`.
+2. Backups of the stream (a snapshot next to the database's, also in `backup.sh`'s archive), with the first events.
+3. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor. The recording tables go.
+4. People, devices, playlist memberships; the `secrets` and `idempotency` buckets.
+5. `GET /api/v1/events`; then Fibre Tuner uses it.
+6. Maybe: the library in buckets, SQLite goes (§10). Not planned.
 
 ## 14. Costs
 
@@ -290,7 +298,8 @@ Each step is one pull request, as usual.
 ## 15. The owner's answers (17 December 2026)
 
 1. Recordings, people and devices first; the library stays in SQLite (§10).
-2. The server-sent events come with it (step 4).
+2. The server-sent events come with it (step 5).
 3. Start fresh, no importer (§11).
 4. A spike first (step 0).
-5. Syncing to disk is configurable, every 2 minutes by default (§9).
+5. Syncing to disk is configurable (§9). First every 2 minutes by default; then, because an interval keeps hard disks
+   awake, after every write.

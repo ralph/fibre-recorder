@@ -54,6 +54,7 @@ One Go process. Packages under `internal/`:
 | `recorder` | One job per recording: runs and their manifests, live playlist, reconnect backoff, end, disk reserve, gap accounting, verdict. Knows no database: events and the result go to its caller (decision 27). |
 | `finalize` | Join runs into MP4 parts, validate, write the byte-range index, thumbnail. Idempotent. |
 | `scheduler` | Timers, concurrency and per-playlist limits, conflicts, guide-follow, restart reconciliation. |
+| `events` | The event log (decision 44): an embedded NATS server with JetStream, no listener, one stream. Appends one commit per command, expecting the stream's last sequence; hands every commit to projections. |
 | `api`, `auth`, `media`, `discovery`, `store`, `clock` | HTTP handlers from the OpenAPI contract; tokens, pairing, rate limits; media serving; Bonjour; SQLite; time source. |
 
 Test seams: `clock.Clock`, the `egress` resolver/dialer, `source.Source`, the ffmpeg runner, the free-space provider. No other speculative interfaces.
@@ -308,6 +309,9 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 
 [backup]
 # keep = 7                     # daily database snapshots in <data>/backups
+
+[storage]
+# sync = "always"              # when events are surely on disk: after each, or every so often, e.g. "2m" (decision 44f)
 ```
 
 ## 10. Deployment

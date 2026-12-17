@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Pinger is anything that can say it's reachable (the store).
+// Pinger is anything that can say it's reachable (the store, the event log).
 type Pinger interface {
 	Ping(ctx context.Context) error
 }
@@ -24,15 +24,18 @@ func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// readyz reports whether the database answers and the recordings folder is
-// writable. It names failing checks but never paths or error details.
+// readyz reports whether the database and the event log answer and the
+// recordings folder is writable. It names failing checks but never paths or error details.
 func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	checks := map[string]string{"database": "ok", "recordings": "ok"}
+	checks := map[string]string{"database": "ok", "events": "ok", "recordings": "ok"}
 	status := http.StatusOK
 	if err := s.DB.Ping(ctx); err != nil {
 		checks["database"], status = "unavailable", http.StatusServiceUnavailable
+	}
+	if err := s.Events.Ping(ctx); err != nil {
+		checks["events"], status = "unavailable", http.StatusServiceUnavailable
 	}
 	// access(2) asks the kernel without writing, so frequent health probes
 	// don't keep a NAS's disks awake. (Windows support is M3.)
