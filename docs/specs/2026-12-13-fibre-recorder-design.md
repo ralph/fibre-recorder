@@ -37,7 +37,9 @@ Fibre Tuner · third-party clients · curl
    │       └─ pipe ─► ffmpeg (no network) ─► fMP4 segments + EVENT playlist
    │     finalizer ─► join to .mp4, byte-range index, ffprobe, thumbnail
    ├─ media ── serves index / MP4 ranges / live segments behind sessions
-   └─ store ── SQLite (WAL, migrations), daily snapshots
+   ├─ store ── SQLite (WAL, migrations)
+   ├─ events ── NATS JetStream inside the process (decision 44)
+   └─ backup ── daily snapshots of both; control ── socket for commands
 ```
 
 One Go process. Packages under `internal/`:
@@ -54,7 +56,9 @@ One Go process. Packages under `internal/`:
 | `recorder` | One job per recording: runs and their manifests, live playlist, reconnect backoff, end, disk reserve, gap accounting, verdict. Knows no database: events and the result go to its caller (decision 27). |
 | `finalize` | Join runs into MP4 parts, validate, write the byte-range index, thumbnail. Idempotent. |
 | `scheduler` | Timers, concurrency and per-playlist limits, conflicts, guide-follow, restart reconciliation. |
-| `events` | The event log (decision 44): an embedded NATS server with JetStream, no listener, one stream. Appends one commit per command, expecting the stream's last sequence; hands every commit to projections. |
+| `events` | The event log (decision 44): an embedded NATS server with JetStream, no listener, one stream. Appends one commit per command, expecting the stream's last sequence; hands every commit to projections. Writes and restores snapshots. |
+| `backup` | Daily snapshots of the database and the event log, as pairs, and their rotation (decision 45). |
+| `control` | The running server's Unix socket in the data folder, for commands next to it such as `fibre-recorder backup` (decision 45). |
 | `api`, `auth`, `media`, `discovery`, `store`, `clock` | HTTP handlers from the OpenAPI contract; tokens, pairing, rate limits; media serving; Bonjour; SQLite; time source. |
 
 Test seams: `clock.Clock`, the `egress` resolver/dialer, `source.Source`, the ffmpeg runner, the free-space provider. No other speculative interfaces.
@@ -308,7 +312,7 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 # video = "off"                # later milestone
 
 [backup]
-# keep = 7                     # daily database snapshots in <data>/backups
+# keep = 7                     # daily snapshots of the database and the event log in <data>/backups
 
 [storage]
 # sync = "always"              # when events are surely on disk: after each, or every so often, e.g. "2m" (decision 44f)
@@ -322,7 +326,7 @@ Multi-stage build; runtime on a pinned Debian slim base with its `ffmpeg` packag
 
 `compose.yaml` in the repository is the reference. It uses the host's network (decision 32): Bonjour needs it, and with a bridge the server doesn't always see the client's real address. It also has the user's UID:GID, a read-only root file system, no capabilities, and `stop_grace_period: 45s`.
 
-Backups: back up `/config` with any file-level tool (Hyper Backup, rsync). The live database is not copied by itself; the daily snapshot in `/config/backups` (SQLite online backup) is the consistent copy, and `fibre-recorder backup` makes one on demand. Restore: stop, replace the database with a snapshot, start. Migrations run on start after an automatic snapshot; a failed migration leaves the old database untouched.
+Backups: back up `/config` with any file-level tool (Hyper Backup, rsync). The live database and event log are not copied by themselves; the daily snapshots in `/config/backups` (SQLite's `VACUUM INTO`, JetStream's snapshot API) are the consistent copy, and `fibre-recorder backup` makes a pair on demand, through the running server's socket (decision 45). Restore: stop, `fibre-recorder restore <snapshot>`, start. Migrations run on start after an automatic snapshot; a failed migration leaves the old database untouched.
 
 ### 10.2 Mac
 

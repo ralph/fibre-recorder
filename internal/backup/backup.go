@@ -1,9 +1,11 @@
-// Package backup makes daily database snapshots and keeps the newest few.
+// Package backup makes daily snapshots of the database and the event log,
+// and keeps the newest few.
 package backup
 
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -18,7 +20,9 @@ import (
 const (
 	prefix = "fibre-recorder-"
 	suffix = ".db"
-	layout = "20060102T150405Z"
+	// eventsSuffix is the event log's snapshot next to the database's.
+	eventsSuffix = ".events"
+	layout       = "20060102T150405Z"
 	// Interval between daily snapshots.
 	Interval = 24 * time.Hour
 	// retryAfter is the wait after a failed snapshot.
@@ -32,6 +36,63 @@ type Snapshotter interface {
 
 // Name is the file name of a daily snapshot taken at t.
 func Name(t time.Time) string { return prefix + t.UTC().Format(layout) + suffix }
+
+// EventsPath is the event log's snapshot that goes with the database's at
+// path.
+func EventsPath(path string) string { return strings.TrimSuffix(path, suffix) + eventsSuffix }
+
+// Events writes a snapshot of the event log.
+type Events interface {
+	Snapshot(ctx context.Context, w io.Writer) error
+}
+
+// Both takes a snapshot of the event log and then one of the database, with
+// the same time stamp: a database snapshot is there only once the event
+// log's is, too.
+type Both struct {
+	DB     Snapshotter
+	Events Events
+}
+
+// Snapshot writes the database's snapshot to dest and the event log's next
+// to it (EventsPath).
+func (b Both) Snapshot(ctx context.Context, dest string) error {
+	events := EventsPath(dest)
+	if err := writeNew(events, func(w io.Writer) error { return b.Events.Snapshot(ctx, w) }); err != nil {
+		return err // fs.ErrExist too: taken this second already
+	}
+	if err := b.DB.Snapshot(ctx, dest); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			os.Remove(events)
+		}
+		return err
+	}
+	return nil
+}
+
+// writeNew writes path through write, all or nothing, and never replaces
+// it: then the error is fs.ErrExist.
+func writeNew(path string, write func(io.Writer) error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp") // 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = write(f)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Link(f.Name(), path)
+}
 
 func parse(name string) (time.Time, bool) {
 	stamp, ok := strings.CutPrefix(name, prefix)
@@ -77,9 +138,11 @@ func Newest(dir string) (time.Time, error) {
 	return t, nil
 }
 
-// Rotate deletes the oldest daily snapshots so that keep remain. It never
-// deletes protect (the snapshot just written), even if a clock that was once
-// ahead left newer-looking names.
+// Rotate deletes the oldest daily snapshots so that keep remain, each with
+// its event log's. It never deletes protect (the snapshot just written),
+// even if a clock that was once ahead left newer-looking names. An event
+// log's snapshot older than every database snapshot that is left goes too:
+// a crash between the two left it alone.
 func Rotate(dir string, keep int, protect string) error {
 	names, err := snapshots(dir)
 	if err != nil {
@@ -96,7 +159,31 @@ func Rotate(dir string, keep int, protect string) error {
 		if err := os.Remove(filepath.Join(dir, n)); err != nil {
 			return err
 		}
+		if err := os.Remove(EventsPath(filepath.Join(dir, n))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 		excess--
+	}
+	return removeLoneEvents(dir)
+}
+
+func removeLoneEvents(dir string) error {
+	names, err := snapshots(dir)
+	if err != nil || len(names) == 0 {
+		return err
+	}
+	oldest := EventsPath(names[0])
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		n := e.Name()
+		if _, ok := parse(strings.TrimSuffix(n, eventsSuffix) + suffix); ok && strings.HasSuffix(n, eventsSuffix) && n < oldest {
+			if err := os.Remove(filepath.Join(dir, n)); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

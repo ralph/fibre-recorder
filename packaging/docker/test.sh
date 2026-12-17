@@ -45,14 +45,21 @@ run fibre-recorder busy | grep -qx idle || fail "busy"
 sh backup.sh archives >/dev/null || fail "backup.sh"
 archive=$(ls archives/fibre-recorder-*.tar.gz)
 tar -tzf "$archive" >list
-for want in '^compose\.yaml$' '^config/admin-token$' '^config/backups/fibre-recorder-.*\.db$'; do
+for want in '^compose\.yaml$' '^config/admin-token$' '^config/backups/fibre-recorder-.*\.db$' '^config/backups/fibre-recorder-.*\.events$'; do
 	grep -q "$want" list || { cat list; fail "the archive has no $want"; }
 done
 grep -qx config/fibre-recorder.db list && fail "the archive has the live database"
+grep -q '^config/events/' list && fail "the archive has the live event log"
+grep -q 'fibre-recorder\.sock' list && fail "the archive has the socket"
+snapshot=$(grep '^config/backups/fibre-recorder-.*\.db$' list)
 
 docker compose stop
 code=$(docker inspect --format '{{.State.ExitCode}}' fibre-recorder-test)
 [ "$code" = 0 ] || fail "exit code $code after a stop"
+[ -e config/fibre-recorder.sock ] && fail "the socket stayed"
+docker compose run --rm -T fibre-recorder restore "${snapshot##*/}" | grep -q '^restored ' || fail "restore"
+docker compose up --detach --wait --wait-timeout 90 || fail "no start after a restore"
+docker compose stop
 
 # A folder that belongs to somebody else: the log says what to do.
 if docker run --rm --user 4711:4711 "$image" serve >log 2>&1; then fail "it runs without a place to write"; fi

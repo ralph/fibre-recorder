@@ -15,7 +15,6 @@ import (
 
 	"fibre-recorder/internal/app"
 	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/buildinfo"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
@@ -27,7 +26,8 @@ const usage = `Usage: fibre-recorder <command> [flags]
 
 Commands:
   serve         run the recorder
-  backup        write a database snapshot now
+  backup        write a snapshot of the database and the event log now
+  restore NAME  put a snapshot from backup in place (the server must be stopped)
   pair          print a pairing code for a new client (the server can be running)
   healthcheck   ask the running server whether it answers (exit code 0 or 1)
   busy          print what an update now would interrupt, or "idle"
@@ -56,7 +56,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case "serve", "backup", "pair", "healthcheck", "busy":
+	case "serve", "backup", "restore", "pair", "healthcheck", "busy":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 		return 2
@@ -85,6 +85,12 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		err = app.Serve(ctx, o)
 	case "backup":
 		err = runBackup(ctx, o, stdout)
+	case "restore":
+		if fs.NArg() != 1 {
+			fmt.Fprint(stderr, "usage: fibre-recorder restore [flags] SNAPSHOT (a file in the backups folder)\n")
+			return 2
+		}
+		err = app.Restore(ctx, o, fs.Arg(0), stdout)
 	case "pair":
 		err = runPair(ctx, o, stdout)
 	case "healthcheck":
@@ -111,12 +117,7 @@ func openExisting(ctx context.Context, o app.Options) (config.Config, *store.Sto
 }
 
 func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
-	cfg, st, err := openExisting(ctx, o)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	path, err := backup.Once(ctx, clock.Real{}, st, cfg.BackupDir(), cfg.Backup.Keep)
+	path, err := app.Backup(ctx, o)
 	if err != nil {
 		return err
 	}

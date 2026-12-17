@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/store"
@@ -25,7 +27,7 @@ import (
 
 func TestServeStartsAndStops(t *testing.T) {
 	streams.NeedFFmpeg(t)
-	dir := t.TempDir()
+	dir := shortTempDir(t) // the control socket's path has to fit
 	data := filepath.Join(dir, "config")
 	addrc := make(chan string, 1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -66,8 +68,23 @@ func TestServeStartsAndStops(t *testing.T) {
 	}
 	waitForSnapshot(t, filepath.Join(data, "backups"))
 
+	// `fibre-recorder backup` asks the server for a snapshot of both.
+	path, err := Backup(t.Context(), Options{
+		ConfigPath: filepath.Join(data, "fibre-recorder.toml"),
+		Sets:       []string{"paths.data=" + data, "paths.recordings=" + filepath.Join(dir, "recordings")},
+		GOOS:       "linux",
+	})
+	if err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	for _, f := range []string{path, backup.EventsPath(path)} {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("backup: %v", err)
+		}
+	}
+
 	// Two of them would record into the same files.
-	err := Serve(t.Context(), Options{
+	err = Serve(t.Context(), Options{
 		ConfigPath: filepath.Join(data, "fibre-recorder.toml"),
 		Sets:       []string{"listen=127.0.0.1:0", "paths.data=" + data, "paths.recordings=" + filepath.Join(dir, "recordings")},
 		GOOS:       "linux",
@@ -97,6 +114,21 @@ func TestServeStartsAndStops(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("server didn't stop")
 	}
+	if _, err := os.Lstat(filepath.Join(data, "fibre-recorder.sock")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the socket stayed: %v", err)
+	}
+}
+
+// shortTempDir is a temporary folder with a short path: macOS allows 104
+// bytes for a socket's, and t.TempDir is longer there.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "fr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
 }
 
 func TestServeRejectsBadConfig(t *testing.T) {
@@ -143,6 +175,9 @@ func waitForSnapshot(t *testing.T, dir string) {
 			defer st.Close()
 			if id, err := st.ServerID(context.Background()); err != nil || id == "" {
 				t.Fatalf("snapshot has no server id: %q, %v", id, err)
+			}
+			if _, err := os.Stat(backup.EventsPath(names[0])); err != nil {
+				t.Fatalf("the daily snapshot has no event log: %v", err)
 			}
 			return
 		}

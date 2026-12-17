@@ -91,8 +91,14 @@ func hostLabel(h string) string {
 	return "Fibre Recorder"
 }
 
-// BackupDir is where database snapshots go.
+// BackupDir is where snapshots of the database and the event log go.
 func (c Config) BackupDir() string { return filepath.Join(c.Paths.Data, "backups") }
+
+// SocketPath is the running server's control socket (decision 45).
+func (c Config) SocketPath() string { return filepath.Join(c.Paths.Data, "fibre-recorder.sock") }
+
+// LockPath is the lock a server holds on its data folder.
+func (c Config) LockPath() string { return filepath.Join(c.Paths.Data, "server.lock") }
 
 type Refresh struct {
 	Playlists Duration `toml:"playlists"`
