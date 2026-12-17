@@ -62,8 +62,8 @@ func (t *Tools) Cut(dir string, ids []int, video bool, probed int) (Cutter, erro
 		maps = append(maps, "-map", "0:i:"+strconv.Itoa(id))
 	}
 	args := []string{
-		// info: that's where ffmpeg tells of a new stream.
-		"-hide_banner", "-loglevel", "info", "-nostdin", "-nostats", "-y",
+		// A new stream is a warning.
+		"-hide_banner", "-loglevel", "warning", "-nostdin", "-nostats", "-y",
 		"-dts_delta_threshold", "1", "-protocol_whitelist", "pipe,file",
 	}
 	if probed > 0 {

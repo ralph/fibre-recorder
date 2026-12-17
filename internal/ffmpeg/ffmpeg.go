@@ -97,7 +97,11 @@ type process struct {
 
 // Start records tracks from inputs to segments in dir, which must exist.
 func (t *Tools) Start(dir string, inputs []Format, tracks []Track) (Process, error) {
-	return t.start(dir, len(inputs), args(inputs, tracks), nil)
+	p, err := t.start(dir, len(inputs), args(inputs, tracks), nil)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // start runs ffmpeg in dir with inputs pipes: pipe:0, then pipe:3 and on.

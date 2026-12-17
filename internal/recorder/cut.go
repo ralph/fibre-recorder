@@ -59,7 +59,9 @@ func (l *loop) cutChunk(c read) error {
 	if l.cut.proc != nil {
 		return l.cut.proc.Write(0, c.Data)
 	}
-	l.cut.held.hold(c.Data)
+	if l.cut.held.size < maxSample { // more can't change what ffprobe says
+		l.cut.held.hold(c.Data)
+	}
 	return nil
 }
 
