@@ -112,6 +112,9 @@ func TestIdempotency(t *testing.T) {
 		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, strings.Repeat("a", MaxKey+1)); !errors.Is(err, ErrInvalid) {
 			b.Error(err)
 		}
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, "a\xff"); !errors.Is(err, ErrInvalid) {
+			b.Error(err) // JSON would make another key of it
+		}
 		// The same moment in another time zone is the same.
 		at := Request{ChannelID: b.channels["Two"], Start: b.at("10:00"), End: b.at("11:00")}
 		if _, _, err := b.s.Create(b.Context(), auth.Admin, at, "z"); err != nil {

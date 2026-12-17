@@ -1,6 +1,7 @@
 package finalize
 
 import (
+	"fibre-recorder/internal/ffmpeg"
 	"time"
 
 	"fibre-recorder/internal/recorder"
@@ -46,6 +47,22 @@ type Part struct {
 }
 
 func (p Part) duration() time.Duration { return time.Duration(p.Seconds * float64(time.Second)) }
+
+// Tracks are the tracks of the first part that has any, and whether Apple
+// devices play them all.
+func (i Info) Tracks() ([]recorder.Track, bool) {
+	for _, p := range i.Parts {
+		if len(p.Tracks) == 0 {
+			continue
+		}
+		apple := true
+		for _, t := range p.Tracks {
+			apple = apple && ffmpeg.ApplePlays(t.Type, t.Codec)
+		}
+		return p.Tracks, apple
+	}
+	return nil, false
+}
 
 // Duration is the length of all parts together.
 func (i Info) Duration() (d time.Duration) {

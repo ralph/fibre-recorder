@@ -376,8 +376,9 @@ func (deleted) kind() string { return "deleted" }
 // noted is one of the recorder's events, as it told it: gaps, reconnections,
 // and the like. Kinds that this build doesn't know are taken as these.
 type noted struct {
-	Kind   recorder.EventKind
-	Detail map[string]any
+	At     time.Time          `json:"at,omitzero"` // when the recorder saw it
+	Kind   recorder.EventKind `json:"-"`
+	Detail map[string]any     `json:"detail,omitempty"`
 }
 
 func (e noted) kind() string { return string(e.Kind) }
@@ -415,12 +416,6 @@ var kinds = func() map[string]func(json.RawMessage) (event, error) {
 
 // encode is an event's data on the stream.
 func encode(e event) (json.RawMessage, error) {
-	if n, ok := e.(noted); ok {
-		if len(n.Detail) == 0 {
-			return nil, nil
-		}
-		return json.Marshal(n.Detail)
-	}
 	return json.Marshal(e)
 }
 
@@ -428,12 +423,13 @@ func encode(e event) (json.RawMessage, error) {
 func decode(kind string, data json.RawMessage) (event, error) {
 	read, ok := kinds[kind]
 	if !ok {
-		n := noted{Kind: recorder.EventKind(kind)}
+		var n noted
 		if len(data) > 0 {
-			if err := json.Unmarshal(data, &n.Detail); err != nil {
+			if err := json.Unmarshal(data, &n); err != nil {
 				return nil, fmt.Errorf("%s: %w", kind, err)
 			}
 		}
+		n.Kind = recorder.EventKind(kind)
 		return n, nil
 	}
 	e, err := read(data)
@@ -468,6 +464,9 @@ func take(r *Recording, e event, at time.Time) (seen *Event) {
 		return nil
 	}
 	r.told++
+	if n, ok := e.(noted); ok && !n.At.IsZero() {
+		at = n.At
+	}
 	seen = &Event{At: at, Kind: kind}
 	if len(detail) > 0 {
 		seen.Detail, _ = json.Marshal(detail) // only our own types, and what the recorder said

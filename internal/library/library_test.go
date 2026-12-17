@@ -1101,3 +1101,11 @@ func TestOwnLibrary(t *testing.T) {
 		t.Errorf("Ben deletes it: %v", err)
 	}
 }
+
+// Hidden recordings in the way still make a list, an empty one.
+func TestInUseHidden(t *testing.T) {
+	used, ok := inUse([]Claim{{"r", []string{"ben"}}}, "ada", false, true)
+	if !ok || used == nil || len(used) != 0 {
+		t.Errorf("%#v, %v", used, ok)
+	}
+}

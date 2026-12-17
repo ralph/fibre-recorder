@@ -148,7 +148,7 @@ From today's steps and event kinds (spec §4, §5):
 | `blocked`, `unblocked` | steps `block`, `unblock` | the recordings in the way |
 | `began` | step `start` | whether it waited, its folder. Not `started`: that is the recorder's, when media come |
 | `late_start` | same | seconds late |
-| `started`, `reconnected`, `gap`, `part_started`, `audio_converted`, `track_skipped` | same | as today: the recorder's events |
+| `started`, `reconnected`, `gap`, `part_started`, `audio_converted`, `track_skipped` | same | as today: the recorder's events, with `at` (when the recorder saw it) and `detail` |
 | `media` | progress, every 5 s | the tracks, whenever they change. Duration and bytes stay in memory |
 | `ended`, `stopped` | steps `end`, `stop` | by whom (stop) |
 | `captured` | step `capture` | outcome, reasons, tracks, duration, bytes, missing time |
@@ -164,6 +164,10 @@ The API shows its own kinds, as before (decision 46): `booked` as `scheduled`, `
 `media`, `captured`, `made`, `tidied`, `deleting`, `deleted`, …) it doesn't show.
 
 What a stream can repeat all night (`gap`, `reconnected`) stops at 500 per recording, as now: `decide` refuses more.
+A unit whose commits may be written in part (an append or the wait for the follower failed) makes the next one wait
+until the projection has what the stream has, before it decides. A job that tries again and finds its step taken
+knows that the try before was written. Deleted recordings' events are purged beside the scheduler's pass, not in
+it: a purge waits for a running backup.
 
 ## 6. Time
 

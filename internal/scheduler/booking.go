@@ -89,6 +89,9 @@ func (s *Scheduler) Create(ctx context.Context, by string, req Request, key stri
 	if len(key) > MaxKey {
 		return nil, false, invalid("the idempotency key is longer than %d bytes", MaxKey)
 	}
+	if !utf8.ValidString(key) {
+		return nil, false, invalid("the idempotency key isn't UTF-8")
+	}
 	// The same moment can be written in many ways.
 	req.Start, req.End = req.Start.UTC(), req.End.UTC()
 	if p := req.Programme; p != nil {
@@ -135,13 +138,13 @@ func (s *Scheduler) Create(ctx context.Context, by string, req Request, key stri
 	if err != nil {
 		return nil, false, s.discreet(ctx, err, by)
 	}
+	s.poke() // it's written; what is due runs now, whatever the answer
 	if r, err = s.loadFor(ctx, s.now(), by, id); err != nil {
 		return nil, false, err
 	}
 	if created {
 		s.Log.Info("a recording is booked", "recording", r.ID, "start", r.EffectiveStart, "end", r.EffectiveEnd)
 	}
-	s.poke()
 	return s.observe(r), created, nil
 }
 
@@ -464,10 +467,10 @@ func (s *Scheduler) Update(ctx context.Context, by, id string, c Change) (r *Rec
 	if err != nil {
 		return nil, s.discreet(ctx, err, by)
 	}
+	s.poke()
 	if r, err = s.loadFor(ctx, s.now(), by, id); err != nil {
 		return nil, err
 	}
-	s.poke()
 	return s.observe(r), nil
 }
 
@@ -494,10 +497,10 @@ func (s *Scheduler) Cancel(ctx context.Context, by, id string) (r *Recording, er
 	if err != nil {
 		return nil, err
 	}
+	s.poke()
 	if r, err = s.loadFor(ctx, s.now(), by, id); err != nil {
 		return nil, err
 	}
-	s.poke()
 	return s.observe(r), nil
 }
 
@@ -535,7 +538,8 @@ func (s *Scheduler) Delete(ctx context.Context, by, id string) (left *Recording,
 	if err != nil || gone {
 		return nil, err
 	}
-	if left, err = s.loadFor(ctx, s.now(), by, id); err != nil {
+	// It's written: its files go, also if the caller has gone.
+	if left, err = s.loadFor(context.WithoutCancel(ctx), s.now(), by, id); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()

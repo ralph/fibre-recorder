@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fibre-recorder/internal/clock"
@@ -67,6 +68,14 @@ type Scheduler struct {
 	proj     *projection
 	follower *events.Follower
 	writing  sync.Mutex // one unit at a time
+	// unsure is set when a unit's commits may or may not be written: the
+	// next one first waits until the projection has what the stream has.
+	// writing guards it.
+	unsure bool
+	// purging is set while deleted recordings' events are being purged,
+	// which purges waits for.
+	purging atomic.Bool
+	purges  sync.WaitGroup
 
 	mu   sync.Mutex
 	jobs map[string]*job // by recording
@@ -149,6 +158,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	for _, j := range jobs {
 		<-j.done
 	}
+	s.purges.Wait()
 }
 
 // poke wakes Run up.
@@ -161,6 +171,7 @@ func (s *Scheduler) poke() {
 
 // pass does everything that's due and returns when there's more to do.
 func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
+	s.purgeLater(ctx) // also when nothing else can be written: it frees room
 	open, now, err := s.decide(ctx)
 	if err != nil {
 		return now.Add(lookEvery), err
@@ -203,14 +214,24 @@ func (s *Scheduler) decide(ctx context.Context) (open []*Recording, now time.Tim
 	return open, now, nil
 }
 
-// act is the part of a pass that works on what decide left: it purges what
-// was deleted, runs the jobs, and freshens guides. It returns when to look
-// again.
+// act is the part of a pass that works on what decide left: it runs the
+// jobs, and freshens guides. It returns when to look again.
 func (s *Scheduler) act(ctx context.Context, open []*Recording, now time.Time) time.Time {
-	s.purge(ctx)
 	next := s.work(ctx, open, now, now.Add(lookEvery))
 	s.freshenGuides(ctx, open, now)
 	return next
+}
+
+// purgeLater has what deleted recordings left taken off the stream, unless
+// that is under way. It may wait for a backup, which nothing else should.
+func (s *Scheduler) purgeLater(ctx context.Context) {
+	if len(s.proj.deleted()) == 0 || !s.purging.CompareAndSwap(false, true) {
+		return
+	}
+	s.purges.Go(func() {
+		defer s.purging.Store(false)
+		s.purge(ctx)
+	})
 }
 
 // purge takes what deleted recordings left off the stream.
@@ -401,6 +422,10 @@ func (s *Scheduler) observe(r *Recording) *Recording {
 			status := c.Status()
 			r.Phase = status.Phase
 			r.live(status) // it's stored only when it's over
+		}
+	case StateEnding: // the capture is still writing its last pieces
+		if c := s.captureOf(r); c != nil {
+			r.live(c.Status())
 		}
 	}
 	return r

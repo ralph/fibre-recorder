@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -38,7 +39,9 @@ type unit struct {
 // the projection has it. Units run one at a time. If f fails, nothing is
 // written.
 func (s *Scheduler) write(ctx context.Context, by string, f func(u *unit) error) error {
-	s.writing.Lock()
+	if err := s.lockWriting(ctx); err != nil {
+		return err
+	}
 	defer s.writing.Unlock()
 	u := &unit{s: s, ctx: ctx, now: s.now(), by: by, recs: map[string]*Recording{}, commits: map[string]*events.Commit{}}
 	if err := f(u); err != nil {
@@ -54,11 +57,35 @@ func (s *Scheduler) write(ctx context.Context, by string, f func(u *unit) error)
 	for _, id := range u.order {
 		seq, err := s.append(ctx, last, *u.commits[id])
 		if err != nil {
-			return fmt.Errorf("recording %s: %w", id, err)
+			s.unsure = true
+			return fmt.Errorf("recording %s: %w (%w)", id, err, errUnsure)
 		}
 		last = seq
 	}
-	return s.follower.Wait(ctx, last)
+	if err := s.follower.Wait(ctx, last); err != nil {
+		s.unsure = true
+		return fmt.Errorf("%w (%w)", err, errUnsure)
+	}
+	return nil
+}
+
+// errUnsure is a unit whose commits may be written, all or some of them.
+var errUnsure = errors.New("what was decided may be written")
+
+// lockWriting takes the writers' lock. After a unit that may have been
+// written in part, it first waits until the projection has all there is:
+// what is decided next has to know.
+func (s *Scheduler) lockWriting(ctx context.Context) error {
+	s.writing.Lock()
+	if !s.unsure {
+		return nil
+	}
+	if err := s.Sync(ctx); err != nil {
+		s.writing.Unlock()
+		return err
+	}
+	s.unsure = false
+	return nil
 }
 
 // get returns a recording to decide on, or ErrNotFound.

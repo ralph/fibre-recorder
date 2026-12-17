@@ -558,6 +558,7 @@ func (l *Library) Delete(ctx context.Context, by, id string) error {
 // leave it to them. With separate recordings, which ones of others are in
 // the way stays a secret.
 func inUse(claims []Claim, by string, others, separate bool) (used []string, ok bool) {
+	used = []string{}
 	for _, c := range claims {
 		mine := slices.Contains(c.People, by)
 		theirs := slices.ContainsFunc(c.People, func(p string) bool { return p != by })

@@ -160,7 +160,7 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (don
 		}
 		ok := s.update(ctx, r, func(u *unit, r *Recording) error {
 			for _, e := range batch {
-				if err := u.emit(r, noted{e.Kind, e.Detail}); err != nil {
+				if err := u.emit(r, noted{e.At, e.Kind, e.Detail}); err != nil {
 					return err
 				}
 			}
@@ -265,6 +265,9 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 		}
 		// The stream is an older copy: the files know more.
 		return s.update(ctx, r, func(u *unit, r *Recording) error {
+			if len(r.Tracks) == 0 { // the stream may be older than the media, too
+				r.Tracks, r.ApplePlayable = info.Tracks()
+			}
 			return u.emit(r, capturedFrom(r, info.Outcome, info.Reasons))
 		})
 	}
@@ -432,7 +435,7 @@ func (s *Scheduler) remove(r *Recording) error {
 		err = nil
 	}
 	if err == nil {
-		s.purge(ctx)
+		s.purgeLater(ctx)
 	}
 	return err
 }
@@ -453,6 +456,7 @@ func (r *Recording) info() finalize.Info {
 // being deleted, or if ctx ended first; the first try is made even then.
 func (s *Scheduler) update(ctx context.Context, r *Recording, f func(u *unit, r *Recording) error) bool {
 	write := context.WithoutCancel(ctx)
+	unsure := false
 	for {
 		var now *Recording
 		err := s.write(write, byRecorder, func(u *unit) error {
@@ -473,6 +477,16 @@ func (s *Scheduler) update(ctx context.Context, r *Recording, f func(u *unit, r 
 		if errors.Is(err, ErrNotFound) {
 			return false
 		}
+		if errors.Is(err, ErrState) && unsure {
+			// The try before was written after all: what it decided is
+			// past now.
+			if now := s.proj.get(r.ID); now != nil {
+				*r = *now
+				return true
+			}
+			return false
+		}
+		unsure = unsure || errors.Is(err, errUnsure)
 		s.Log.Error("a recording can't be stored", "recording", r.ID, "err", err)
 		if errors.Is(err, ErrState) {
 			return false // trying again won't help
