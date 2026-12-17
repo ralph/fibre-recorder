@@ -306,3 +306,38 @@ func TestRevokeVoidsCodes(t *testing.T) {
 		t.Errorf("the recorder's: %v", err)
 	}
 }
+
+// seen is a hint: a request whose seen can't be written still gets in, and
+// the next one writes it.
+func TestSeenFails(t *testing.T) {
+	ctx := context.Background()
+	ev, err := events.Open(t.Context(), events.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+	clk := clock.NewFake(t0)
+	w := events.NewWriter(ev)
+	s := New(w, clk)
+	if err := w.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ := s.NewPairingCode("")
+	d, token, err := s.Pair(ctx, code, "phone", "Ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(2 * time.Hour)
+	w.Append = func(context.Context, uint64, events.Commit) (uint64, error) { return 0, errors.New("disk full") }
+	got, err := s.Authenticate(ctx, token)
+	if err != nil || got.ID != d.ID || !got.LastSeenAt.IsZero() {
+		t.Fatalf("while seen can't be written: %+v, %v", got, err)
+	}
+	w.Append = ev.Append
+	if got, err = s.Authenticate(ctx, token); err != nil || !got.LastSeenAt.Equal(t0.Add(2*time.Hour)) {
+		t.Errorf("afterwards: %+v, %v", got, err)
+	}
+	if got := s.Devices("", 1); len(got) != 1 || !got[0].LastSeenAt.Equal(t0.Add(2*time.Hour)) {
+		t.Errorf("seen wasn't written: %+v", got)
+	}
+}

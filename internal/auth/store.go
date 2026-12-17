@@ -320,10 +320,13 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) 
 	s.mu.Lock()
 	d.seenPending = false
 	s.mu.Unlock()
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrBadToken): // revoked meanwhile
 		return Device{}, err
+	case err == nil:
+		out.LastSeenAt = now
 	}
-	out.LastSeenAt = now
+	// seen is a hint: if it can't be written, the next request tries again.
 	return out, nil
 }
 
