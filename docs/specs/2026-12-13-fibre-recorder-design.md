@@ -210,12 +210,13 @@ There are no timers to rebuild: the loop finds what isn't `done` (§5) and goes 
 
 ## 7. API
 
-Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `net/http` routing. JSON; errors as RFC 9457 problem details with a stable `code` extension (decision 23); cursor pagination with stable order; ETags on lists. Clients poll in M1 (server-sent events in M2).
+Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `net/http` routing. JSON; errors as RFC 9457 problem details with a stable `code` extension (decision 23); cursor pagination with stable order; ETags on lists. Clients follow the recordings with server-sent events, `GET /api/v1/events` (decision 48), or poll.
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/healthz`, `/readyz` | No auth, no secrets. Ready = database and media root usable. |
-| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`, `record_now: true`), limits, who is asking (`person`) and whether everybody has their own recordings (`separate`). Nothing advertised before it works. |
+| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`, `record_now: true`, `events: true`), limits, who is asking (`person`) and whether everybody has their own recordings (`separate`). Nothing advertised before it works. |
+| GET | `/api/v1/events` | Server-sent events: `recording` (its state as the list shows it), `recording_removed`, `reset` (load the list). Ids are stream positions; `Last-Event-ID` resumes from the last 1,024 changes since the start (decision 48). |
 | POST | `/api/v1/pair` | `{code, device_name, person_name}` → `{device_id, token, person}`. Unauthenticated, as is `/proof`. Rate-limited. A name that somebody has needs a code from them or from the recorder (§8.1), otherwise `409 person_taken`. |
 | POST | `/api/v1/proof` | `{device_id, nonce}` → `{server_id, proof, revoked}`: the recorder proves it knows the device's token, before the device sends it to an address in plain HTTP (decision 35). No token; an unknown device is `404 device_unknown` and counts as a failure. |
 | POST | `/api/v1/pairing-codes` | An authenticated client asks for a code to pair another device ("add device"). |
@@ -369,7 +370,7 @@ CI never contacts real channels. All media comes from ffmpeg test patterns gener
 |---|---|---|
 | **M0 spike** | Byte-range fMP4 index with a discontinuity on a real Apple TV and iPhone; the EVENT-to-index switch during playback; ffmpeg pipe remux of the TS and HLS fixtures. | Go/no-go recorded for decision 4. **Done: GO** ([findings](../research/2026-12-13-m0-spike.md)). |
 | **M1** | Everything in this spec, plus the Fibre Tuner side (§15) in a TestFlight build. | Acceptance in §14 passes, including its device steps with the real Fibre Tuner builds; a tag produces images on Docker Hub and GHCR, binaries and a GitHub Release. |
-| **M2** | Series rules and time-based repeats; resume positions; WebVTT subtitles from HLS; DASH input; built-in Let's Encrypt; server-sent events; optional video transcoding (off by default). | |
+| **M2** | Series rules and time-based repeats; resume positions; WebVTT subtitles from HLS; DASH input; built-in Let's Encrypt; optional video transcoding (off by default). | |
 | **M3** | DVB-I source resolver (service lists, locators refreshed near capture time); Windows build. | |
 | **M4** | Live gateway and timeshift (handover). | |
 

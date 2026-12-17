@@ -115,6 +115,7 @@ func (s *server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 		// It may be revoked, and then a retry finds nothing to revoke: its
 		// sessions end now.
 		s.Playback.EndDevice(id)
+		s.channels.endDevice(id)
 	}
 	switch {
 	case errors.Is(err, auth.ErrNotFound):
@@ -123,6 +124,7 @@ func (s *server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 	default:
 		s.Playback.EndDevice(id)
+		s.channels.endDevice(id)
 		s.Log.Info("device revoked", "device", id, "by", caller(r).String())
 		w.WriteHeader(http.StatusNoContent)
 	}

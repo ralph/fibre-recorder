@@ -244,6 +244,7 @@ func Serve(ctx context.Context, o Options) error {
 			Config:     current.Load,
 			ServerID:   serverID,
 			Log:        log,
+			Done:       ctx.Done(), // Shutdown waits for handlers, and an event channel would keep going
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
