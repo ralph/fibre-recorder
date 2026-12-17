@@ -315,16 +315,6 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 	if err != nil {
 		return err
 	}
-	if l.cur != nil && l.cur.proc != nil {
-		select {
-		case <-l.cur.proc.Done(): // the piece starts a new run
-			l.Log.Warn("a run's ffmpeg ended", "dir", l.job.Dir, "error", l.cur.proc.Err())
-			l.note(Internal, l.cur.proc.Err())
-			l.endRun()
-			l.lead.unknown = true
-		default:
-		}
-	}
 	streams, err := l.Runner.Probe(ffmpeg.TS, data)
 	if err != nil {
 		// A piece ffprobe can't read is still media for the run it's in.
@@ -368,6 +358,21 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 // format has changed.
 func (l *loop) place(h held) error {
 	cut, p := l.cut, h.Piece
+	if l.cur != nil && l.cur.proc != nil {
+		select {
+		case <-l.cur.proc.Done(): // the piece starts a new run
+			l.Log.Warn("a run's ffmpeg ended", "dir", l.job.Dir, "error", l.cur.proc.Err())
+			l.note(Internal, l.cur.proc.Err())
+			l.endRun()
+			l.lead.unknown = true
+		default:
+		}
+	}
+	if jump := p.Start - cut.end; cut.hls && cut.format != nil && jump > maxJump {
+		// ffmpeg kept a hole: something is missing there.
+		l.endRun()
+		l.lead.gap += jump
+	}
 	if h.unread {
 		if l.cur == nil {
 			return nil
@@ -376,11 +381,6 @@ func (l *loop) place(h held) error {
 		return l.cur.add(h.data)
 	}
 	format := fingerprint(h.streams)
-	if jump := p.Start - cut.end; cut.hls && cut.format != nil && jump > maxJump {
-		// ffmpeg kept a hole: something is missing there.
-		l.endRun()
-		l.lead.gap += jump
-	}
 	cut.end = p.End
 	if l.cur != nil {
 		started := l.cur.proc != nil
@@ -416,7 +416,11 @@ func (l *loop) keepDoubt(all bool) error {
 	cut := l.cut
 	for len(cut.doubt) > 0 && (all || len(cut.doubt[0].unsure) == 0) {
 		h := cut.doubt[0]
+		cut.doubt[0] = held{} // its media goes once the run has it
 		cut.doubt = cut.doubt[1:]
+		if len(cut.doubt) == 0 {
+			cut.doubt = nil
+		}
 		cut.doubtLen -= h.End - h.Start
 		cut.doubtSize -= len(h.data)
 		if err := l.place(h); err != nil {

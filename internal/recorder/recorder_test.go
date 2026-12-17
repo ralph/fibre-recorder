@@ -560,6 +560,21 @@ func TestTracksInDoubtInTurn(t *testing.T) {
 	})
 }
 
+// A format change right after a piece in doubt: the piece goes to the run
+// before the change.
+func TestDoubtBeforeAFormatChange(t *testing.T) {
+	bubble(t, func(t *testing.T, dir string) {
+		b := newBench(t, dir, 37*sec, steps(times(3, media(6*sec)), format("h264 ?", 6*sec),
+			boundary(format("mpeg2video 720", 6*sec)), format("mpeg2video 720", 6*sec), format("mpeg2video 720", 6*sec)))
+		res := b.run()
+		b.expect(res, Completed, "", "started", "part_started")
+		runs, err := LoadRuns(dir)
+		if err != nil || len(runs) != 2 || runs[0].Duration() != 24*sec {
+			t.Errorf("runs %+v, %v", runs, err)
+		}
+	})
+}
+
 // Pieces in doubt when the recording ends are kept.
 func TestPiecesInDoubtAtTheEnd(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
