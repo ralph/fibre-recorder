@@ -40,7 +40,7 @@ Pull requests from forks get no secrets, and pull anonymously. A stable release 
 
 In this order, so that nobody else can start a release once the secrets are there. Rules and environments need GitHub Pro while the repository is private.
 
-1. Settings, *Rules*: a ruleset for tags `v*`, so that only you can make, move and delete them.
+1. Settings, *Rules*: a ruleset for tags `v*`, so that only you can make, move and delete them ("Release tags", bypass: Admin). And a second one without anyone to bypass it, so that not even you can move or delete a published tag ("Published release tags stay": update, deletion, non-fast-forward). To repair a tag that went wrong, turn the second one off for that, and on again.
 2. A repository `homebrew-fibre-recorder` with the same owner (the tap `OWNER/fibre-recorder`, after the convention `homebrew-<name>`), and with a README: an empty one can't be checked out.
 3. Settings, *Environments*: make `release`, and allow only tags `v*`. Put the secrets there:
 
