@@ -96,10 +96,20 @@ one.
 
 1. **Egress proxy for ffmpeg.** `internal/egress` gets a proxy (HTTP forward and `CONNECT`) on `127.0.0.1`, per
    capture credentials, the same policy as the client. Tests with the existing fake servers and with ffmpeg itself.
-2. **Format changes with ffmpeg** (before any source goes the new way, so none loses the guarantee). Prototype the
-   two stages of decision 4 against the fixtures (resolution change, stereo to 5.1, an added Dolby track, a new
-   PMT), find the audio signal, and decide. If it doesn't hold, the spec's guarantee is weighed against keeping
-   `internal/mpegts`, and the owner decides.
+2. **Format changes with ffmpeg** (before any source goes the new way, so none loses the guarantee). The two stages
+   of decision 4, still fed by Go's source through a pipe as now; step 3 then only changes where stage A reads from.
+   - **Stage A** (`ffmpeg.Cut`): ffmpeg reads the MPEG-TS from its pipe and writes pieces with `-c copy -f segment
+     -segment_format mpegts` and a CSV list into `runs/cut/`, which Go reads as it grows. With video it cuts at
+     every keyframe (`-segment_time 0.01`); without, every second (radio, where every audio frame is a keyframe).
+   - **Go** probes each finished piece with ffprobe (a local file). The fingerprint is, per track the run copies,
+     codec, profile, size, sample rate, channel layout and a hash of the decoder configuration, plus the list of the
+     programme's PIDs. Converted and skipped tracks don't count (as `Splitter.Settle` does now). Another fingerprint
+     ends the run and starts the next with that piece. Whether the tracks have shown their format (silent audio,
+     spec §6.2) is read from the same answers instead of the splitter.
+   - **Stage B**: one ffmpeg per run as now; Go copies whole pieces into its stdin and deletes each once written.
+   - fMP4 HLS segments (with `EXT-X-MAP`) keep their path; they already come with their init.
+   - Tests: the recorder's fixtures (resolution change, stereo to 5.1, an added Dolby track, a new PMT, radio,
+     silent audio), then `internal/mpegts`'s splitter and `mediatime` go.
 3. **MPEG-TS over HTTP with ffmpeg reading it.** A capture backend that gives ffmpeg the URL and the proxy;
    supervision, gaps, the end of the window, `run.json` as now. Delete what only the old path used for TS.
 4. **HLS with ffmpeg reading it**, muxed and with separate audio (TS, fMP4, packed AAC): variant choice by
