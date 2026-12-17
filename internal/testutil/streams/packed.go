@@ -3,8 +3,6 @@ package streams
 import (
 	"testing"
 	"time"
-
-	"fibre-recorder/internal/mpegts"
 )
 
 // Packed audio segments (RFC 8216, 3.4): ADTS frames after ID3 tags, one of
@@ -73,11 +71,11 @@ func PES(t testing.TB, ts []byte) (pts []int64, es []byte) {
 	t.Helper()
 	next := map[int]byte{}
 	pid := -1
-	for ; len(ts) > 0; ts = ts[mpegts.PacketSize:] {
-		if len(ts) < mpegts.PacketSize {
+	for ; len(ts) > 0; ts = ts[packetSize:] {
+		if len(ts) < packetSize {
 			t.Fatalf("%d bytes left over", len(ts))
 		}
-		p := mpegts.Packet(ts[:mpegts.PacketSize])
+		p := packet(ts[:packetSize])
 		cc := p[3] & 0x0f
 		if want, ok := next[p.PID()]; ok && cc != want && p.PID() != 0x1fff {
 			t.Errorf("PID %d: counter %d, want %d", p.PID(), cc, want)
@@ -100,4 +98,29 @@ func PES(t testing.TB, ts []byte) (pts []int64, es []byte) {
 		es = append(es, payload...)
 	}
 	return pts, es
+}
+
+// packet is one MPEG-TS packet.
+type packet []byte
+
+// PID tells which stream the packet belongs to.
+func (p packet) PID() int { return int(p[1]&0x1f)<<8 | int(p[2]) }
+
+// UnitStart reports whether a PES packet starts in this packet.
+func (p packet) UnitStart() bool { return p[1]&0x40 != 0 }
+
+// Payload is the packet's content after the headers, nil without one.
+func (p packet) Payload() []byte {
+	const hasPayload, hasAdaptation, scrambled, broken = 0x10, 0x20, 0xc0, 0x80
+	if p[0] != syncByte || p[1]&broken != 0 || p[3]&scrambled != 0 || p[3]&hasPayload == 0 {
+		return nil
+	}
+	at := 4
+	if p[3]&hasAdaptation != 0 {
+		at += 1 + int(p[4])
+	}
+	if at >= packetSize {
+		return nil
+	}
+	return p[at:]
 }

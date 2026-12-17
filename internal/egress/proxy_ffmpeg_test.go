@@ -71,7 +71,7 @@ func TestProxyWithFFmpeg(t *testing.T) {
 	defer p.Close()
 
 	read := func(src string) (string, error) {
-		proxyURL, revoke := p.Grant()
+		proxyURL, revoke := p.Grant(nil)
 		defer revoke()
 		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin",
 			"-protocol_whitelist", "http,https,tls,tcp,httpproxy"}

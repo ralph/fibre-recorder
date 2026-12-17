@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"fibre-recorder/internal/ffmpeg"
-	"fibre-recorder/internal/mpegts"
-	"fibre-recorder/internal/source"
 )
 
 const (
@@ -18,19 +16,16 @@ const (
 	// without it, and after giveUp with whatever there is.
 	silentAfter = 3 * time.Second
 	giveUp      = 10 * time.Second
-	// settleTime lets the first frames of an MPEG-TS stream come in whole.
-	settleTime = time.Second
 	// maxSample is how much media is collected: no use waiting for more.
 	maxSample = 64 << 20
 	// maxTries is how often we look for what a process left behind.
 	maxTries = 5
 )
 
-// input is what goes into one of ffmpeg's pipes.
+// input is media held back until an ffmpeg process runs.
 type input struct {
-	format ffmpeg.Format // "": nothing has come yet
-	sample [][]byte      // held back until ffmpeg runs
-	size   int           // of sample
+	sample [][]byte
+	size   int // of sample
 }
 
 // lead is what is known about the time before a run.
@@ -44,12 +39,10 @@ type lead struct {
 // until it's clear what's in there.
 type run struct {
 	Run
-	lead      lead
-	since     time.Time        // when its first media came
-	info      source.Info      // of the stream it comes from
-	programme []int            // the PIDs that belong to it; nil: all
-	inputs    [2]input         // by source.Track
-	left      []ffmpeg.Skipped // what stage A left out of its pieces
+	lead  lead
+	since time.Time        // when its first media came
+	held  input            // stage A's pieces, until ffmpeg runs
+	left  []ffmpeg.Skipped // what stage A left out of its pieces
 
 	proc     ffmpeg.Process // nil: still collecting, or from before a restart
 	tracks   []ffmpeg.Track
@@ -77,112 +70,69 @@ type formats interface {
 	VideoReady() bool // the video
 }
 
-// add hands media to the run.
-func (r *run) add(track source.Track, init, data []byte) error {
-	in := &r.inputs[track]
+// add hands a piece to the run.
+func (r *run) add(data []byte) error {
 	if r.proc != nil {
-		if in.format == "" {
-			return nil // separate audio that came too late for this run
-		}
-		return r.proc.Write(int(track), data)
+		return r.proc.Write(0, data)
 	}
-	if in.format == "" {
-		in.format = ffmpeg.TS
-		if init != nil {
-			in.format, in.sample = ffmpeg.MP4, [][]byte{init}
-		}
-	}
-	in.hold(data)
+	r.held.hold(data)
 	return nil
 }
 
-// ready reports whether the run can start. split is where its media comes
-// through, nil for fMP4.
-func (r *run) ready(now time.Time, split formats) bool {
+// ready reports whether the run can start: its pieces have shown every
+// track's format, or the video's for silentAfter, or it has waited for
+// giveUp or as much as it keeps. Without stage A, it's always ready.
+func (r *run) ready(now time.Time, pieces formats) bool {
 	waited := now.Sub(r.since)
 	switch {
-	case waited >= giveUp, r.inputs[source.Main].size+r.inputs[source.Audio].size >= maxSample:
-		return true
-	case r.info.SeparateAudio && r.inputs[source.Audio].format == "":
-		return false
-	case split == nil:
+	case waited >= giveUp, r.held.size >= maxSample, pieces == nil:
 		return true
 	}
-	// HLS segments come whole.
-	return split.Ready() && (r.info.HLS || waited >= settleTime) || split.VideoReady() && waited >= silentAfter
+	return pieces.Ready() || pieces.VideoReady() && waited >= silentAfter
 }
 
 // start looks at the collected media and starts ffmpeg.
 func (r *run) start(runner Runner) error {
-	var formats []ffmpeg.Format
-	var streams [][]ffmpeg.Stream
-	for _, in := range r.inputs {
-		if in.format == "" {
-			continue
-		}
-		found, err := runner.Probe(in.format, in.sample...)
-		if err != nil {
-			return err
-		}
-		formats, streams = append(formats, in.format), append(streams, found)
+	found, err := runner.Probe(ffmpeg.TS, r.held.sample...)
+	if err != nil {
+		return err
 	}
-	var err error
-	if r.tracks, r.skipped, err = ffmpeg.Tracks(streams, r.programme); err != nil {
+	if r.tracks, r.skipped, err = ffmpeg.Tracks(found, nil); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(r.Dir, dirMode); err != nil {
 		return err
 	}
-	proc, err := runner.Start(r.Dir, formats, r.tracks)
+	proc, err := runner.Start(r.Dir, r.tracks)
 	if err != nil {
 		return errors.Join(err, os.Remove(r.Dir))
 	}
 	r.proc = proc
-	for i := range r.inputs {
-		for _, b := range r.inputs[i].take() {
-			if err := r.proc.Write(i, b); err != nil {
-				return err
-			}
+	for _, b := range r.held.take() {
+		if err := r.proc.Write(0, b); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// settle tells split how the run is recorded.
-func (r *run) settle(split *mpegts.Splitter) {
-	ignored := r.ignored()
-	var copied, out []int
-	for _, t := range r.tracks {
-		if t.Input == int(source.Main) && !ignored[t.ID] {
-			copied = append(copied, t.ID)
-		}
-	}
-	for id := range ignored {
-		out = append(out, id)
-	}
-	split.Settle(copied, out)
-}
-
-// ignored are the IDs of the main input's streams whose format may change
+// ignored are the IDs of the streams whose format may change
 // without a new run (spec §6.3): those converted, and those left out for
 // another reason than being silent.
 func (r *run) ignored() map[int]bool {
 	ignored := map[int]bool{}
 	for _, t := range r.tracks {
-		if t.Input == int(source.Main) && t.Convert {
+		if t.Convert {
 			ignored[t.ID] = true
 		}
 	}
 	for _, s := range r.skipped {
-		if s.Input == int(source.Main) && s.Why != ffmpeg.WhySilent {
+		if s.Why != ffmpeg.WhySilent {
 			ignored[s.ID] = true
 		}
 	}
 	return ignored
 }
-
-// deaf reports whether the run had to start without the separate audio.
-func (r *run) deaf() bool { return r.proc != nil && r.inputs[source.Audio].format == "" }
 
 // update looks for new segments and reports whether there are any. They
 // count once the manifest on the disk has them.

@@ -33,7 +33,7 @@ type Media struct {
 	// Hole leaves the sound out from Hole[0] to Hole[1], keeping its
 	// timestamps: the pictures go on.
 	Hole [2]time.Duration
-	FMP4    bool          // HLS segments are fMP4 instead of MPEG-TS
+	FMP4 bool // HLS segments are fMP4 instead of MPEG-TS
 	// Packed makes HLS segments packed audio (bare AAC with ID3 tags), for
 	// programmes without video.
 	Packed bool

@@ -71,30 +71,17 @@ type Rendition struct {
 type Media struct {
 	Target   time.Duration
 	Ended    bool // EXT-X-ENDLIST: no more segments will come
-	Periods  bool // EXT-X-DISCONTINUITY-SEQUENCE: Segment.Period means the same in all renditions
 	Segments []Segment
 }
 
 // Segment is one piece of media.
 type Segment struct {
-	Sequence      int64
 	URI           string
-	Range         Range // zero: the whole resource
+	Range         Range // zero: the whole resource, or a range that makes no sense
 	Map           Map   // fMP4 init section; zero: none
 	Duration      time.Duration
 	Discontinuity bool
-	Period        int64     // counts the discontinuities of the stream
-	Time          time.Time // program date-time, carried on from the last tag; zero: unknown
-	Gap           bool      // EXT-X-GAP: announced as missing
 	Encrypted     bool
-}
-
-// End is Time plus Duration, zero while Time is unknown.
-func (s Segment) End() time.Time {
-	if s.Time.IsZero() {
-		return time.Time{}
-	}
-	return s.Time.Add(s.Duration)
 }
 
 // Range is a part of a resource. Length 0 means all of it.
@@ -131,12 +118,9 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 		isMedia bool
 		variant *Variant // from EXT-X-STREAM-INF, waiting for its URI
 		next    Segment  // tags collected for the next segment
-		seq     int64
-		period  int64
-		method  string // of EXT-X-KEY
-		rng     string // EXT-X-BYTERANGE of the next segment
+		method  string   // of EXT-X-KEY
+		rng     string   // EXT-X-BYTERANGE of the next segment
 		prev    Segment
-		pdt     time.Time // explicit date-time of the next segment
 	)
 	media.Segments = make([]Segment, 0, min(MaxSegments, bytes.Count(body, []byte("#EXTINF"))))
 	for line := range strings.Lines(string(body)) {
@@ -158,29 +142,17 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 			}
 			isMedia = true
 			s := next
-			if s.Discontinuity {
-				period++
-			}
-			s.URI, s.Sequence, s.Period = line, seq, period
+			s.URI = line
 			if rng != "" {
 				// Without an offset the range follows the previous one.
 				var after int64
 				if prev.URI == line && prev.Range.Length > 0 {
 					after = prev.Range.Offset + prev.Range.Length
 				}
-				var ok bool
-				if s.Range, ok = parseRange(rng, after); !ok {
-					s.Gap = true // can't be fetched, but keeps its number
-				}
-			}
-			switch {
-			case !pdt.IsZero():
-				s.Time = pdt
-			case !s.Discontinuity:
-				s.Time = prev.End()
+				s.Range, _ = parseRange(rng, after)
 			}
 			media.Segments = append(media.Segments, s)
-			prev, seq, rng, pdt = s, seq+1, "", time.Time{}
+			prev, rng = s, ""
 			next = Segment{Map: s.Map, Encrypted: s.Encrypted} // these two apply until changed
 			continue
 		}
@@ -209,16 +181,6 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 		case "#EXT-X-TARGETDURATION":
 			isMedia = true
 			media.Target = parseSeconds(value)
-		case "#EXT-X-MEDIA-SEQUENCE":
-			// Only before the first segment (RFC 8216, 4.3.3.2). Half the
-			// range leaves room to count on from it.
-			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 && n < math.MaxInt64/2 && len(media.Segments) == 0 {
-				seq = n
-			}
-		case "#EXT-X-DISCONTINUITY-SEQUENCE":
-			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 && n < math.MaxInt64/2 && len(media.Segments) == 0 {
-				period, media.Periods = n, true
-			}
 		case "#EXTINF":
 			d, _, _ := strings.Cut(value, ",")
 			next.Duration = parseSeconds(d)
@@ -226,10 +188,6 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 			rng = value
 		case "#EXT-X-DISCONTINUITY":
 			next.Discontinuity = true
-		case "#EXT-X-GAP":
-			next.Gap = true
-		case "#EXT-X-PROGRAM-DATE-TIME":
-			pdt = parseTime(value)
 		case "#EXT-X-KEY":
 			method = parseAttrs(value)["METHOD"]
 			next.Encrypted = method != "NONE"
@@ -253,22 +211,11 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 	case len(master.Variants) > 0:
 		p.Master = &master
 	case isMedia:
-		datesBackwards(media.Segments)
 		p.Media = &media
 	default:
 		return nil, ErrNotHLS
 	}
 	return p, nil
-}
-
-// datesBackwards dates the segments before the first date-time tag, back to
-// the last discontinuity before it.
-func datesBackwards(segs []Segment) {
-	for i := len(segs) - 2; i >= 0; i-- {
-		if next := segs[i+1]; segs[i].Time.IsZero() && !next.Time.IsZero() && !next.Discontinuity {
-			segs[i].Time = next.Time.Add(-segs[i].Duration)
-		}
-	}
 }
 
 // parseRange reads "length[@offset]".
@@ -300,18 +247,6 @@ func parseSeconds(s string) time.Duration {
 		return maxDuration
 	}
 	return time.Duration(f * float64(time.Second))
-}
-
-// parseTime reads a program date-time: RFC 3339, also with a zone without a
-// colon or with none at all (UTC), as some packagers write it.
-func parseTime(s string) time.Time {
-	s = strings.TrimSpace(s)
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05Z0700", "2006-01-02T15:04:05"} {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t.UTC()
-		}
-	}
-	return time.Time{}
 }
 
 // parseAttrs reads an attribute list: NAME=value,NAME="quoted, value".

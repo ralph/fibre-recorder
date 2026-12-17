@@ -61,29 +61,31 @@ func (s *fakeSource) Next(ctx context.Context) (source.Chunk, error) {
 func (s *fakeSource) Info() source.Info { return s.info }
 func (s *fakeSource) Close() error      { s.closed++; return nil }
 
-// fakeRunner stands in for ffmpeg: the first word of an init section is the
-// codec, the second one the width, and every piece of media becomes a
-// segment of the length it names.
+// fakeRunner stands in for ffmpeg. Media is "codec width;2s 2s": before the
+// semicolon its format, then the lengths of its segments, and "+4s" for a
+// hole that stage A keeps. Stage A makes a piece of each chunk at once, and
+// stage B a segment of each length.
 type fakeRunner struct {
 	mu       sync.Mutex
 	started  []*fakeProcess
-	inputs   []int         // of each
 	slow     time.Duration // to finish
 	startErr error
 	listErrs int
 	atEnd    bool // segments are only listed once it has ended
 	jam      int  // the write that gets stuck, from 1, in the first process
+	cutters  []*fakeCutter
 }
 
 func (f *fakeRunner) Probe(_ ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error) {
 	s := ffmpeg.Stream{Type: "video", Height: 720, TimeBase: "1/90000"}
-	if _, err := fmt.Sscan(strings.Trim(string(parts[0]), ";"), &s.Codec, &s.Width); err != nil {
+	format, _, _ := strings.Cut(string(parts[0]), ";")
+	if _, err := fmt.Sscan(format, &s.Codec, &s.Width); err != nil {
 		return nil, ffmpeg.ErrNoMedia
 	}
 	return []ffmpeg.Stream{s}, nil
 }
 
-func (f *fakeRunner) Start(dir string, inputs []ffmpeg.Format, _ []ffmpeg.Track) (ffmpeg.Process, error) {
+func (f *fakeRunner) Start(dir string, _ []ffmpeg.Track) (ffmpeg.Process, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.startErr != nil {
@@ -93,14 +95,67 @@ func (f *fakeRunner) Start(dir string, inputs []ffmpeg.Format, _ []ffmpeg.Track)
 	if len(f.started) == 0 {
 		p.jam = f.jam
 	}
-	f.started, f.inputs = append(f.started, p), append(f.inputs, len(inputs))
+	f.started = append(f.started, p)
 	return p, nil
 }
 
-// Cut isn't faked: the fakes have no MPEG-TS that Probe takes.
-func (f *fakeRunner) Cut(string, ffmpeg.CutStreams) (ffmpeg.Cutter, error) {
-	return nil, errors.New("no cutting in fakes")
+func (f *fakeRunner) Cut(dir string, _ ffmpeg.CutStreams) (ffmpeg.Cutter, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := &fakeCutter{dir: dir, done: make(chan struct{})}
+	f.cutters = append(f.cutters, c)
+	return c, nil
 }
+
+// fakeCutter is stage A: each chunk is a piece of its own.
+type fakeCutter struct {
+	dir  string
+	done chan struct{}
+
+	mu     sync.Mutex
+	once   sync.Once
+	pieces []ffmpeg.Piece
+	taken  int
+	at     time.Duration
+}
+
+func (c *fakeCutter) Write(_ int, data []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, rest, _ := strings.Cut(string(data), ";")
+	var d time.Duration
+	for _, f := range strings.Fields(rest) {
+		n, err := time.ParseDuration(f)
+		if err != nil {
+			panic(err)
+		}
+		if strings.HasPrefix(f, "+") {
+			c.at += n
+		} else {
+			d += n
+		}
+	}
+	name := fmt.Sprintf("piece-%06d.ts", len(c.pieces))
+	if err := os.WriteFile(filepath.Join(c.dir, name), data, 0o644); err != nil {
+		return err
+	}
+	c.pieces = append(c.pieces, ffmpeg.Piece{Name: name, Start: c.at, End: c.at + d})
+	c.at += d
+	return nil
+}
+
+func (c *fakeCutter) Pieces() ([]ffmpeg.Piece, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := c.pieces[c.taken:]
+	c.taken = len(c.pieces)
+	return out, nil
+}
+
+func (c *fakeCutter) Grew() bool            { return false }
+func (c *fakeCutter) Finish()               { c.once.Do(func() { close(c.done) }) }
+func (c *fakeCutter) Done() <-chan struct{} { return c.done }
+func (c *fakeCutter) Err() error            { return nil }
 
 type fakeProcess struct {
 	dir  string
@@ -130,11 +185,14 @@ func (p *fakeProcess) Write(_ int, data []byte) error {
 		return ffmpeg.ErrSlow
 	}
 	text := string(data)
-	if init, rest, ok := strings.Cut(text, ";"); ok {
-		os.WriteFile(filepath.Join(p.dir, ffmpeg.InitFile), []byte(init), 0o644)
+	if format, rest, ok := strings.Cut(text, ";"); ok {
+		os.WriteFile(filepath.Join(p.dir, ffmpeg.InitFile), []byte(format), 0o644)
 		text = rest
 	}
 	for _, f := range strings.Fields(text) {
+		if strings.HasPrefix(f, "+") {
+			continue // a hole
+		}
 		d, err := time.ParseDuration(f)
 		if err != nil {
 			panic(err)
@@ -185,19 +243,17 @@ func (p *fakeProcess) Segments() ([]ffmpeg.Segment, error) {
 	return p.segments, nil
 }
 
-// media is a piece of fMP4 that takes as long to arrive as it lasts.
+// media is a piece of media that takes as long to arrive as it lasts.
 func media(d time.Duration) step { return format("h264 1280", d) }
 
-func format(init string, d time.Duration) step {
-	return step{wait: d, Chunk: source.Chunk{Data: []byte(d.String() + " "), Init: []byte(init + ";"), Duration: d}}
+// format is media of a format that came once it was over: it started d
+// before it came.
+func format(f string, d time.Duration) step {
+	return step{wait: d, Chunk: source.Chunk{Data: []byte(f + ";" + d.String() + " "), Behind: d}}
 }
 
 func boundary(s step) step { s.Boundary = true; return s }
 func reopened(s step) step { s.Boundary, s.GapUnknown = true, true; return s }
-func dated(s step, t time.Time) step {
-	s.Time = t
-	return s
-}
 
 func times(n int, s step) []step {
 	out := make([]step, n)

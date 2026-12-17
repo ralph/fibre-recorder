@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -34,8 +35,23 @@ type Proxy struct {
 	stop context.CancelFunc
 
 	mu     sync.Mutex
-	grants map[string]context.Context // by Proxy-Authorization value; a grant's context ends on revoke
+	grants map[string]grant // by Proxy-Authorization value
 }
+
+// grant is one ffmpeg process's.
+type grant struct {
+	ctx      context.Context // ends on revoke
+	playlist []byte          // served at PlaylistURL; nil: none
+}
+
+// PlaylistURL is where ffmpeg finds the playlist its grant holds. Only the
+// proxy answers there: the name doesn't resolve. So the stream's address
+// stays out of ffmpeg's arguments, which other users of the host can read,
+// and ffmpeg sends its User-Agent and Referer with every request that
+// follows from it.
+const PlaylistURL = "http://" + playlistHost + "/master.m3u8"
+
+const playlistHost = "playlist.fibre-recorder.invalid"
 
 // proxyHeaderTimeout bounds how long ffmpeg may take to send a request's
 // headers to the proxy.
@@ -53,7 +69,7 @@ func (c *Client) Proxy() (*Proxy, error) {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	p := &Proxy{c: c, ln: ln, ctx: ctx, stop: stop, grants: map[string]context.Context{}}
+	p := &Proxy{c: c, ln: ln, ctx: ctx, stop: stop, grants: map[string]grant{}}
 	p.relay = &httputil.ReverseProxy{
 		// The incoming request is in absolute form already: it goes where
 		// it says. ServeHTTP has tied its context to the grant.
@@ -84,13 +100,14 @@ func (c *Client) Proxy() (*Proxy, error) {
 
 // Grant gives one ffmpeg process credentials of its own: the URL to pass
 // as -http_proxy, and revoke, which ends them and every connection made
-// with them. The URL holds a secret: never log it.
-func (p *Proxy) Grant() (proxyURL string, revoke func()) {
+// with them. The URL holds a secret: never log it. playlist, if not nil, is
+// served to the process at PlaylistURL.
+func (p *Proxy) Grant(playlist []byte) (proxyURL string, revoke func()) {
 	user, pass := "ffmpeg", rand.Text()
 	key := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
 	ctx, cancel := context.WithCancel(p.ctx)
 	p.mu.Lock()
-	p.grants[key] = ctx
+	p.grants[key] = grant{ctx, playlist}
 	p.mu.Unlock()
 	u := url.URL{Scheme: "http", User: url.UserPassword(user, pass), Host: p.ln.Addr().String()}
 	return u.String(), func() {
@@ -109,8 +126,9 @@ func (p *Proxy) Close() error {
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
-	ctx := p.grants[r.Header.Get("Proxy-Authorization")]
+	g := p.grants[r.Header.Get("Proxy-Authorization")]
 	p.mu.Unlock()
+	ctx := g.ctx
 	if ctx == nil || ctx.Err() != nil {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="fibre-recorder"`)
 		w.WriteHeader(http.StatusProxyAuthRequired)
@@ -133,6 +151,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.tunnel(rctx, w, r.URL.Host)
 	case r.Method != http.MethodGet && r.Method != http.MethodHead:
 		w.WriteHeader(http.StatusMethodNotAllowed)
+	case r.URL.Hostname() == playlistHost:
+		// ffmpeg names the port.
+		if g.playlist == nil || r.URL.Scheme != "http" || r.URL.Port() != "" && r.URL.Port() != "80" || r.URL.Path != "/master.m3u8" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(g.playlist))
 	case !r.URL.IsAbs() || r.URL.Scheme != "http" || r.Header.Get("Upgrade") != "":
 		// HTTPS comes as CONNECT; anything else isn't for the sources.
 		w.WriteHeader(http.StatusBadRequest)

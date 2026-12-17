@@ -17,7 +17,7 @@ import (
 // Runner is ffmpeg: *ffmpeg.Tools.
 type Runner interface {
 	Probe(format ffmpeg.Format, parts ...[]byte) ([]ffmpeg.Stream, error)
-	Start(dir string, inputs []ffmpeg.Format, tracks []ffmpeg.Track) (ffmpeg.Process, error)
+	Start(dir string, tracks []ffmpeg.Track) (ffmpeg.Process, error)
 	Cut(dir string, s ffmpeg.CutStreams) (ffmpeg.Cutter, error)
 }
 
@@ -32,6 +32,15 @@ type Recorder struct {
 	Reserve int64
 	// Tolerance is how much may be missing from a complete recording.
 	Tolerance time.Duration
+	// Proxy lets ffmpeg read HLS streams itself: *egress.Proxy.
+	Proxy Granter
+}
+
+// Granter gives an ffmpeg process its way out (plan "ffmpeg first",
+// decision 1): the proxy's address with credentials of its own, the
+// playlist it serves it at egress.PlaylistURL, and revoke.
+type Granter interface {
+	Grant(playlist []byte) (proxyURL string, revoke func())
 }
 
 // Job is a recording to capture.

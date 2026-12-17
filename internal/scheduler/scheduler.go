@@ -48,7 +48,9 @@ type Options struct {
 	Config  func() *config.Config
 	Library *library.Library
 	Fetch   source.Fetcher // for the streams
-	Runner  recorder.Runner
+	// Proxy is how ffmpeg reads HLS streams: the proxy of Fetch.
+	Proxy  recorder.Granter
+	Runner recorder.Runner
 	// Free is how much space is left where path is: fsutil.Free.
 	Free     func(path string) (int64, error)
 	Finalize Finalizer
@@ -95,7 +97,7 @@ func New(o Options) *Scheduler {
 	s.capture = func(ctx context.Context, j recorder.Job) capture {
 		r := o.Config().Recording
 		rec := &recorder.Recorder{Runner: o.Runner, Clock: o.Clock, Log: o.Log, Free: o.Free,
-			Reserve: int64(r.DiskReserve), Tolerance: r.GapTolerance.Duration}
+			Reserve: int64(r.DiskReserve), Tolerance: r.GapTolerance.Duration, Proxy: o.Proxy}
 		return rec.Start(ctx, j)
 	}
 	return s

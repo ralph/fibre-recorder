@@ -36,10 +36,10 @@ const (
 // doesn't list don't exist (spec §6.3).
 type Manifest struct {
 	Version int `json:"version"`
-	// StartedAt is when its media begins: by the stream's own clock if
-	// Dated, else by ours when it arrived.
+	// StartedAt is when its media begins, by our clock: when it arrived,
+	// less how far behind the live edge it was. Older versions also wrote
+	// "dated" when it came from the stream's own clock.
 	StartedAt time.Time `json:"started_at"`
-	Dated     bool      `json:"dated,omitempty"`
 	// Gap is how many seconds are missing between the run before and this
 	// one, null while the one before is still being finished.
 	Gap      *float64  `json:"gap"`

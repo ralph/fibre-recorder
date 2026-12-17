@@ -3,14 +3,15 @@ package recorder
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
 
+	"fibre-recorder/internal/egress"
 	"fibre-recorder/internal/ffmpeg"
-	"fibre-recorder/internal/source"
 )
 
 const (
@@ -25,17 +26,26 @@ const (
 	// maxPiece is the most a piece may hold. keyframeTime ends a stream
 	// without keyframes long before.
 	maxPiece = 256 << 20
+	// maxJump is how far apart two pieces may be without a gap between
+	// them. ffmpeg closes jumps of more than ten seconds, and keeps those
+	// shorter, such as a segment that couldn't be loaded.
+	maxJump = 500 * time.Millisecond
 )
+
+// errSource is stage A failing to read an HLS stream: the source's fault,
+// as far as we can tell.
+var errSource = errors.New("ffmpeg can't read the stream")
 
 // cutting is the first ffmpeg stage for one stream of MPEG-TS (decision
 // 42h): ffmpeg cuts it into pieces that each start at a keyframe, ffprobe
 // tells each piece's format, and each piece goes to the run of its format.
 // Go only compares ffprobe's answers.
 type cutting struct {
-	dir   string
-	proc  ffmpeg.Cutter // nil while the start of the stream is collected
-	held  input         // until then
-	first read          // the first chunk, without its media: the pieces' times count from it
+	dir    string
+	proc   ffmpeg.Cutter // nil while the start of the stream is collected
+	held   input         // until then
+	first  read          // the first chunk, without its media: the pieces' times count from it
+	revoke func()        // ends the proxy's grant, for HLS; nil for MPEG-TS
 
 	// The probe of the start of the stream, how much it looked at, and how
 	// much the last try had.
@@ -45,6 +55,7 @@ type cutting struct {
 
 	pending []ffmpeg.Piece // finished, not handed on yet
 	last    time.Time      // when stage A started or last finished a piece
+	end     time.Duration  // of the last piece
 	good    map[int]bool   // the streams that showed their format since stage A started
 	// broken means stage A cut a stream as what it no longer is: its codec
 	// changed. Nothing it cuts from then on is any use.
@@ -54,21 +65,50 @@ type cutting struct {
 	ready, videoReady bool           // the last piece showed every track's format, the video's
 }
 
-// Ready and VideoReady tell a run whether it can start, as the splitter does.
+// Ready and VideoReady tell a run whether it can start.
 func (c *cutting) Ready() bool      { return c.ready }
 func (c *cutting) VideoReady() bool { return c.videoReady }
+
+// newCut gets stage A ready for the connection c is the first chunk of.
+func (l *loop) newCut(c read) error {
+	dir := filepath.Join(l.job.Dir, runsDir, cutDir, strconv.Itoa(l.cuts))
+	if err := os.MkdirAll(dir, dirMode); err != nil {
+		return err
+	}
+	l.cuts++
+	first := c
+	first.Data, first.Playlist = nil, nil
+	l.cut, l.opened = &cutting{dir: dir, first: first, good: map[int]bool{}}, l.Clock.Now()
+	return nil
+}
+
+// cutPlaylist has stage A read an HLS stream that the source handed over:
+// ffmpeg gets its playlist from the egress proxy.
+func (l *loop) cutPlaylist(c read) error {
+	if l.Proxy == nil {
+		return errors.New("no proxy for ffmpeg to read HLS through")
+	}
+	if err := l.newCut(c); err != nil {
+		return err
+	}
+	proxy, revoke := l.Proxy.Grant(c.Playlist)
+	l.cut.revoke = revoke
+	proc, err := l.Runner.Cut(l.cut.dir, ffmpeg.CutStreams{
+		URL: egress.PlaylistURL, Proxy: proxy, Header: c.Header, HTTPS: c.HTTPS,
+	})
+	if err != nil {
+		return err
+	}
+	l.cut.proc, l.cut.last = proc, l.Clock.Now()
+	return nil
+}
 
 // cutChunk takes MPEG-TS for stage A.
 func (l *loop) cutChunk(c read) error {
 	if l.cut == nil {
-		dir := filepath.Join(l.job.Dir, runsDir, cutDir, strconv.Itoa(l.cuts))
-		if err := os.MkdirAll(dir, dirMode); err != nil {
+		if err := l.newCut(c); err != nil {
 			return err
 		}
-		l.cuts++
-		first := c
-		first.Data, first.Init = nil, nil
-		l.cut, l.opened = &cutting{dir: dir, first: first, good: map[int]bool{}}, l.Clock.Now()
 	}
 	if l.cut.proc != nil {
 		return l.cut.proc.Write(0, c.Data)
@@ -103,10 +143,15 @@ func (l *loop) stageA() error {
 			why = "a stream's codec changed"
 		}
 		l.Log.Info(why, "dir", l.job.Dir)
+		handedOver := l.cut.revoke != nil
 		l.endCut() // the next chunk starts it again
 		l.endRun()
 		// What stage A still had, or had cut wrongly, is lost.
 		l.lead.unknown = true
+		if handedOver { // the source has nothing more: it hands the stream over again
+			l.disconnect()
+			l.connect()
+		}
 	}
 	return err
 }
@@ -173,7 +218,7 @@ func pickStreams(streams []ffmpeg.Stream, waited time.Duration, now bool) (track
 			programme = append(programme, s.ID)
 		}
 	}
-	tracks, left, err := ffmpeg.Tracks([][]ffmpeg.Stream{streams}, programme)
+	tracks, left, err := ffmpeg.Tracks(streams, programme)
 	if err != nil {
 		return nil, nil, false
 	}
@@ -246,7 +291,7 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		if l.cur == nil {
 			return nil
 		}
-		return l.cur.add(source.Main, nil, data)
+		return l.cur.add(data)
 	}
 	for _, s := range streams {
 		switch {
@@ -260,6 +305,13 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		}
 	}
 	format := fingerprint(streams)
+	jump := p.Start - cut.end
+	if jump > maxJump && l.cur != nil {
+		// ffmpeg kept a hole: something is missing there.
+		l.endRun()
+		l.lead.gap += jump
+	}
+	cut.end = p.End
 	if l.cur != nil {
 		started := l.cur.proc != nil
 		var ignored map[int]bool
@@ -271,7 +323,7 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		}
 	}
 	if l.cur == nil {
-		l.begin(cut.first, p.Start, nil)
+		l.begin(cut.first, p.Start)
 		l.cur.left, cut.format = cut.left, map[int]string{}
 	}
 	for id, f := range format {
@@ -284,7 +336,7 @@ func (l *loop) piece(p ffmpeg.Piece) error {
 		cut.ready = cut.ready && s.HasFormat()
 		cut.videoReady = cut.videoReady || s.Type == "video" && s.HasFormat()
 	}
-	return l.cur.add(source.Main, nil, data)
+	return l.cur.add(data)
 }
 
 // endCut lets stage A finish, hands on what it still has and clears up. What
@@ -296,18 +348,27 @@ func (l *loop) endCut() {
 	}
 	if err := l.startCut(true); err != nil {
 		l.note(Internal, err)
+	} else if cut.proc == nil && cut.held.size > 0 {
+		l.note(UnsupportedFormat, fmt.Errorf("%w: nothing to record", ffmpeg.ErrNoMedia))
 	}
 	if cut.proc != nil {
 		cut.proc.Finish()
 		<-cut.proc.Done()
-		if err := cut.proc.Err(); err != nil {
+		if err := cut.proc.Err(); err != nil && !(cut.revoke != nil && errors.Is(err, ffmpeg.ErrExited)) {
+			reason := Internal
+			if cut.revoke != nil { // it read the stream itself
+				reason, err = SourceUnavailable, fmt.Errorf("%w: %w", errSource, err)
+			}
 			l.Log.Warn("stage A failed", "dir", l.job.Dir, "error", err)
-			l.note(Internal, err)
+			l.note(reason, err)
 			l.lead.unknown = true
 		}
 		if _, err := l.takePieces(-1, l.Clock.Now().Add(drainTime)); err != nil {
 			l.note(Internal, err)
 		}
+	}
+	if cut.revoke != nil {
+		cut.revoke()
 	}
 	l.cut = nil
 	if err := os.RemoveAll(cut.dir); err != nil {
@@ -323,7 +384,14 @@ func (l *loop) cutFailed() error {
 	}
 	select {
 	case <-l.cut.proc.Done():
-		return errors.Join(errors.New("stage A ended"), l.cut.proc.Err())
+		err := l.cut.proc.Err()
+		if l.cut.revoke == nil {
+			return errors.Join(errors.New("stage A ended"), err)
+		}
+		if errors.Is(err, ffmpeg.ErrExited) {
+			return fmt.Errorf("%w: %w", errSource, io.EOF) // the end of the stream
+		}
+		return fmt.Errorf("%w: %w", errSource, err)
 	default:
 	}
 	if l.Clock.Now().Sub(l.cut.last) >= keyframeTime {

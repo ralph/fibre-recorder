@@ -73,11 +73,12 @@ func TestGap(t *testing.T) {
 	})
 }
 
-// The source knows how much is missing better than the clock.
+// Stage A knows how much is missing better than the clock: ffmpeg kept the
+// hole a segment that couldn't be loaded left.
 func TestKnownGap(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
-		hole := boundary(media(6 * sec))
-		hole.Gap = 4 * sec
+		hole := format("h264 1280", 6*sec)
+		hole.Data = []byte("h264 1280;+4s 6s")
 		b := newBench(t, dir, 40*sec, steps(times(3, media(6*sec)), hole, times(3, media(6*sec))))
 		b.expect(b.run(), Completed, "", "started", "gap [seconds:4]")
 	})
@@ -119,8 +120,8 @@ func TestStreamThatKeepsBreaking(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
 		var s []step
 		for range 20 {
-			s = append(s, reopened(media(0)), failure(5*sec))
-			s[len(s)-2].Data = []byte("5s ")
+			s = append(s, reopened(media(0)), failure(6*sec)) // stage A starts the run at the next tick
+			s[len(s)-2].Data = []byte("h264 1280;5s ")
 		}
 		b := newBench(t, dir, 60*sec, s)
 		b.runner.atEnd = true
@@ -162,24 +163,6 @@ func TestListUnreadableForAMoment(t *testing.T) {
 	})
 }
 
-// ffmpeg breaks while the next segment is here already. The source won't
-// deliver it again.
-func TestSegmentInHandIsKept(t *testing.T) {
-	bubble(t, func(t *testing.T, dir string) {
-		b := newBench(t, dir, 60*sec, steps(times(3, media(6*sec)), media(7*sec), times(20, media(6*sec))))
-		b.src.info = source.Info{HLS: true}
-		b.runner.jam = 4 // the init section is the first
-		b.run()
-		runs, _ := LoadRuns(dir)
-		if len(runs) != 2 || runs[1].Segments[0].Duration != 7 {
-			t.Fatalf("runs %+v", runs)
-		}
-		if gap := *runs[1].Gap; gap != 6 { // what got stuck
-			t.Errorf("gap %v", gap)
-		}
-	})
-}
-
 // A network disk that comes back during the recording costs only the time
 // it was away.
 func TestFolderComesBack(t *testing.T) {
@@ -216,9 +199,9 @@ func TestManifestCannotBeWritten(t *testing.T) {
 		bubble(t, func(t *testing.T, dir string) {
 			b := newBench(t, dir, 60*sec, times(20, media(5*sec)))
 			c := b.rec.Start(t.Context(), b.job)
-			time.Sleep(5*sec + 100*time.Millisecond)
+			time.Sleep(sec) // the folder is looked at, the run doesn't run yet
 			path := filepath.Join(dir, "runs/001/run.json")
-			if err := os.Mkdir(path, 0o755); err != nil {
+			if err := os.MkdirAll(path, 0o755); err != nil {
 				t.Fatal(err)
 			}
 			if passes {
@@ -236,50 +219,6 @@ func TestManifestCannotBeWritten(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A new connection starts behind the live edge, where we have been.
-func TestRestartDoesNotRepeat(t *testing.T) {
-	bubble(t, func(t *testing.T, dir string) {
-		b := newBench(t, dir, 60*sec, nil)
-		for i := range 20 {
-			b.src.steps = append(b.src.steps, dated(media(6*sec), b.start.Add(time.Duration(i)*6*sec)))
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		c := b.rec.Start(ctx, b.job)
-		time.Sleep(31 * sec) // five segments
-		cancel()
-		<-c.Done()
-		again := newBench(t, dir, 0, nil)
-		again.job.Start, again.job.End = b.job.Start, b.job.End
-		for i := 3; i < 20; i++ {
-			s := dated(media(6*sec), b.start.Add(time.Duration(i)*6*sec))
-			if i < 6 {
-				s.wait = 0
-			}
-			again.src.steps = append(again.src.steps, s)
-		}
-		again.src.steps[2].wait = 5 * sec
-		res := again.run()
-		again.expect(res, Completed, "", "reconnected [after:the recorder was restarted]")
-		if res.Duration != 60*sec {
-			t.Errorf("%v of media", res.Duration)
-		}
-	})
-}
-
-// Separate audio that comes after the run had to start without it.
-func TestLateSeparateAudio(t *testing.T) {
-	bubble(t, func(t *testing.T, dir string) {
-		audio := format("aac 0", 0)
-		audio.Track = source.Audio
-		b := newBench(t, dir, 60*sec, steps(times(3, media(6*sec)), audio, media(6*sec), audio, times(20, media(6*sec))))
-		b.src.info = source.Info{HLS: true, SeparateAudio: true}
-		b.run()
-		if got := fmt.Sprint(b.runner.inputs); got != "[1 2]" {
-			t.Errorf("inputs per run: %v", got)
-		}
-	})
 }
 
 // What's missing before the start was never asked for.
@@ -300,8 +239,9 @@ func TestStartBehindTheLiveEdge(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
 		s := times(3, media(15*sec))
 		for i := range s {
-			s[i].wait, s[i].Behind = 0, time.Duration(2-i)*15*sec
+			s[i].wait = 0
 		}
+		s[0].Behind = 45 * sec // ffmpeg starts three segments back
 		b := newBench(t, dir, 30*sec, s)
 		res := b.run()
 		b.expect(res, Partial, "gaps", "started")
@@ -315,7 +255,6 @@ func TestStartBehindTheLiveEdge(t *testing.T) {
 func TestReconnectWithoutLoss(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
 		b := newBench(t, dir, 60*sec, steps(times(4, media(5*sec)), failure(15*sec), times(20, media(5*sec))))
-		b.src.info = source.Info{HLS: true}
 		b.run()
 		if runs, _ := LoadRuns(dir); len(runs) != 2 || *runs[1].Gap != 0 {
 			t.Errorf("runs %+v", runs)
@@ -327,7 +266,7 @@ func TestReconnectWithoutLoss(t *testing.T) {
 func TestBackoffWithoutMedia(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
 		nothing := boundary(format("h264 1280", 0))
-		nothing.Data = []byte(" ")
+		nothing.Data = []byte("h264 1280;")
 		b := newBench(t, dir, 100*sec, nil)
 		for range 20 {
 			b.src.steps = append(b.src.steps, nothing, failure(7*sec))
@@ -347,18 +286,6 @@ func TestUnsupportedTail(t *testing.T) {
 	})
 }
 
-// After a reconnect there may be no clock any more to wait for.
-func TestClockGoesAway(t *testing.T) {
-	bubble(t, func(t *testing.T, dir string) {
-		b := newBench(t, dir, 60*sec, nil)
-		b.src.steps = steps(dated(media(6*sec), b.start), dated(media(6*sec), b.start.Add(6*sec)), failure(0), reopened(media(6*sec)), times(60, media(6*sec)))
-		b.run()
-		if took := time.Since(b.start); took > 62*sec {
-			t.Errorf("ended after %v", took)
-		}
-	})
-}
-
 func TestUnsupported(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
 		b := newBench(t, dir, time.Hour, []step{{err: fmt.Errorf("%w: encrypted", source.ErrUnsupported)}})
@@ -375,7 +302,6 @@ func TestUnsupported(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) { // that says more than how the connection ended
 		late := boundary(format("", 6*sec))
 		b := newBench(t, dir, 7*sec, steps(late, failure(0)))
-		b.src.info = source.Info{SeparateAudio: true} // so it isn't looked at before
 		b.expect(b.run(), Failed, "unsupported_format")
 	})
 	bubble(t, func(t *testing.T, dir string) { // ffmpeg doesn't run
@@ -383,49 +309,6 @@ func TestUnsupported(t *testing.T) {
 		b.src.repeat = true
 		b.runner.startErr = errors.New("exec format error")
 		b.expect(b.run(), Failed, "internal")
-	})
-}
-
-// A live edge lags behind the clock, so the stream's own one decides.
-func TestDatedEnd(t *testing.T) {
-	const lag = 20 * sec
-	for name, c := range map[string]struct {
-		stops time.Duration // no more media after that
-		ends  time.Duration
-		want  Outcome
-	}{
-		"waits for the date": {time.Hour, 60*sec + lag, Completed},
-		"not for ever":       {30 * sec, 60*sec + maxLag, Partial},
-	} {
-		t.Run(name, func(t *testing.T) {
-			bubble(t, func(t *testing.T, dir string) {
-				b := newBench(t, dir, 60*sec, nil)
-				for at := time.Duration(0); at < min(c.stops, 200*sec); at += 5 * sec {
-					s := dated(media(5*sec), b.start.Add(at+5*sec-lag))
-					b.src.steps = append(b.src.steps, s)
-				}
-				res := b.run()
-				if res.Outcome != c.want {
-					t.Errorf("%s, missing %v", res.Outcome, res.Missing)
-				}
-				if got := time.Since(b.start); got < c.ends-6*sec || got > c.ends+6*sec {
-					t.Errorf("ended after %v, want %v", got, c.ends)
-				}
-			})
-		})
-	}
-}
-
-func TestClockThatIsOff(t *testing.T) {
-	bubble(t, func(t *testing.T, dir string) {
-		b := newBench(t, dir, 60*sec, nil)
-		for i := range 20 {
-			b.src.steps = append(b.src.steps, dated(media(6*sec), b.start.Add(time.Duration(i)*6*sec-time.Hour)))
-		}
-		b.expect(b.run(), Completed, "", "started")
-		if got := time.Since(b.start); got > 61*sec {
-			t.Errorf("ended after %v", got)
-		}
 	})
 }
 
@@ -671,7 +554,7 @@ func TestFFmpegCrashes(t *testing.T) {
 func TestEmptyRun(t *testing.T) {
 	bubble(t, func(t *testing.T, dir string) {
 		nothing := boundary(format("h264 1280", 0))
-		nothing.wait, nothing.Data = 20*sec, []byte(" ")
+		nothing.wait, nothing.Data = 20*sec, []byte("h264 1280;")
 		b := newBench(t, dir, 90*sec, steps(times(2, media(6*sec)), nothing, boundary(media(6*sec)), times(20, media(6*sec))))
 		b.expect(b.run(), Partial, "gaps", "started", "gap [seconds:20]")
 		if _, err := os.Stat(filepath.Join(dir, "runs/002")); err == nil {

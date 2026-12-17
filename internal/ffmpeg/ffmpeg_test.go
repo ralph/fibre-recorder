@@ -8,12 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/mediatime"
 	"fibre-recorder/internal/testutil/streams"
 )
 
@@ -37,10 +37,10 @@ func probe(t *testing.T, tools *Tools, f Format, data []byte) []Stream {
 }
 
 // record runs data through a process and returns the result in one piece.
-func record(t *testing.T, tools *Tools, formats []Format, data ...[]byte) ([]byte, []Segment, []Track) {
+func record(t *testing.T, tools *Tools, data []byte) ([]byte, []Segment, []Track) {
 	t.Helper()
 	dir := t.TempDir()
-	segments, tracks := recordTo(t, tools, dir, formats, data...)
+	segments, tracks := recordTo(t, tools, dir, data)
 	out, err := os.ReadFile(filepath.Join(dir, InitFile))
 	if err != nil {
 		t.Fatal(err)
@@ -55,27 +55,21 @@ func record(t *testing.T, tools *Tools, formats []Format, data ...[]byte) ([]byt
 	return out, segments, tracks
 }
 
-// recordTo runs data through a process that writes to dir.
-func recordTo(t *testing.T, tools *Tools, dir string, formats []Format, data ...[]byte) ([]Segment, []Track) {
+// recordTo runs MPEG-TS through a process that writes to dir.
+func recordTo(t *testing.T, tools *Tools, dir string, data []byte) ([]Segment, []Track) {
 	t.Helper()
-	var inputs [][]Stream
-	for i := range data {
-		inputs = append(inputs, probe(t, tools, formats[i], data[i]))
-	}
-	tracks, _, err := Tracks(inputs, nil)
+	tracks, _, err := Tracks(probe(t, tools, TS, data), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := tools.Start(dir, formats, tracks)
+	p, err := tools.Start(dir, tracks)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Finish()
-	for i := range data {
-		for part := range slices.Chunk(data[i], 100_000) {
-			if err := p.Write(i, part); err != nil {
-				t.Fatal(err)
-			}
+	for part := range slices.Chunk(data, 100_000) {
+		if err := p.Write(0, part); err != nil {
+			t.Fatal(err)
 		}
 	}
 	p.Finish()
@@ -125,7 +119,7 @@ func TestRecord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c.media.Length = 14 * time.Second
-			out, segments, tracks := record(t, tools, []Format{TS}, c.media.TS(t))
+			out, segments, tracks := record(t, tools, c.media.TS(t))
 			if len(segments) != 3 || segments[0].Duration.Round(time.Second) != 6*time.Second || total(segments).Round(time.Second) != 14*time.Second {
 				t.Errorf("segments %v", segments)
 			}
@@ -140,47 +134,6 @@ func TestRecord(t *testing.T) {
 				t.Errorf("playable: %v", !c.plays)
 			}
 		})
-	}
-}
-
-func TestRecordFMP4(t *testing.T) {
-	tools := tools(t)
-	var data []byte
-	for i, s := range (streams.Media{Length: 8 * time.Second, FMP4: true}).HLS(t) {
-		if i == 0 {
-			data = append(data, s.Init...)
-		}
-		data = append(data, s.Data...)
-	}
-	if _, segments, _ := record(t, tools, []Format{MP4}, data); total(segments).Round(time.Second) != 8*time.Second {
-		t.Errorf("segments %v", segments)
-	}
-}
-
-// Video and separate audio that begins later keep their distance.
-func TestSeparateAudioStaysInPlace(t *testing.T) {
-	tools := tools(t)
-	video := streams.Media{Audio: "none", Length: 8 * time.Second}.HLS(t)
-	audio := streams.Media{Video: "none", Length: 8 * time.Second}.HLS(t)
-	join := func(s []streams.Segment) (b []byte) {
-		for _, s := range s {
-			b = append(b, s.Data...)
-		}
-		return b
-	}
-	v, a := join(video), join(audio[1:])
-	first, _ := mediatime.First(nil, v)
-	second, _ := mediatime.First(nil, a)
-	want := second.Sub(first)
-	if want < time.Second {
-		t.Fatalf("the audio begins %v after the video", want)
-	}
-	out, _, _ := record(t, tools, []Format{TS, TS}, v, a)
-	// The first audio frame is stretched to the start of the file. All others
-	// are where they belong.
-	pictures, sound := packetTimes(t, out, "v"), packetTimes(t, out, "a")
-	if got := sound[1] - 1024*time.Second/48_000 - pictures[0]; (got - want).Abs() > 30*time.Millisecond {
-		t.Errorf("the audio begins %v after the video, want %v", got, want)
 	}
 }
 
@@ -218,26 +171,25 @@ func TestTracks(t *testing.T) {
 	silent := a(2, "ac3")
 	silent.Channels = 0
 	for name, c := range map[string]struct {
-		inputs    [][]Stream
+		streams   []Stream
 		programme []int
 		tracks    string
 		skipped   string
 	}{
-		"highest resolution": {[][]Stream{{v(0, 720), v(1, 1920), v(2, 1920)}}, nil, "0:1", "0 another video, 2 another video"},
-		"a cover isn't":      {[][]Stream{{cover, a(1, "aac")}}, nil, "0:1", "0 another video"},
-		"conversion":         {[][]Stream{{v(0, 720), a(1, "mp2"), a(2, "eac3"), a(3, "aac_latm")}}, nil, "0:0 0:1* 0:2 0:3*", ""},
-		"silent track":       {[][]Stream{{v(0, 720), a(1, "aac"), silent}}, nil, "0:0 0:1", "2 nothing in it"},
-		"subtitles":          {[][]Stream{{v(0, 720), {Index: 1, Type: "subtitle"}, {Index: 2, Type: "data"}}}, nil, "0:0", "1 not recorded, 2 not recorded"},
-		"programme":          {[][]Stream{{v(0, 1920), v(1, 720), a(2, "aac"), a(3, "aac")}}, []int{0x101, 0x103}, "0:1 0:3", "0 other programme, 2 other programme"},
-		"separate audio":     {[][]Stream{{v(0, 720), a(1, "aac")}, {v(0, 720), a(1, "mp2")}}, nil, "0:0 1:1*", "1 audio comes separately, 0 not recorded"},
+		"highest resolution": {[]Stream{v(0, 720), v(1, 1920), v(2, 1920)}, nil, "1", "0 another video, 2 another video"},
+		"a cover isn't":      {[]Stream{cover, a(1, "aac")}, nil, "1", "0 another video"},
+		"conversion":         {[]Stream{v(0, 720), a(1, "mp2"), a(2, "eac3"), a(3, "aac_latm")}, nil, "0 1* 2 3*", ""},
+		"silent track":       {[]Stream{v(0, 720), a(1, "aac"), silent}, nil, "0 1", "2 nothing in it"},
+		"subtitles":          {[]Stream{v(0, 720), {Index: 1, Type: "subtitle"}, {Index: 2, Type: "data"}}, nil, "0", "1 not recorded, 2 not recorded"},
+		"programme":          {[]Stream{v(0, 1920), v(1, 720), a(2, "aac"), a(3, "aac")}, []int{0x101, 0x103}, "1 3", "0 other programme, 2 other programme"},
 	} {
-		tracks, skipped, err := Tracks(c.inputs, c.programme)
+		tracks, skipped, err := Tracks(c.streams, c.programme)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 		var got, left []string
 		for _, tr := range tracks {
-			s := fmt.Sprintf("%d:%d", tr.Input, tr.Index)
+			s := strconv.Itoa(tr.Index)
 			if tr.Convert {
 				s += "*"
 			}
@@ -259,14 +211,14 @@ func TestNothingToRecord(t *testing.T) {
 		"subtitles":       {{Type: "subtitle"}},
 		"video not clear": {{Type: "video", Codec: "h264"}, a},
 	} {
-		if _, _, err := Tracks([][]Stream{s}, nil); !errors.Is(err, ErrNoMedia) {
+		if _, _, err := Tracks(s, nil); !errors.Is(err, ErrNoMedia) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
 
 func TestConvertedAudioBitrate(t *testing.T) {
-	a := strings.Join(args([]Format{TS}, []Track{
+	a := strings.Join(args([]Track{
 		{Stream: Stream{Type: "audio", Codec: "mp2", Channels: 1}, Convert: true},
 		{Stream: Stream{Type: "audio", Codec: "aac", Channels: 2}},
 		{Stream: Stream{Type: "audio", Codec: "dts", Channels: 6}, Convert: true},
@@ -300,7 +252,7 @@ func wait(t *testing.T, what string, cond func() bool) {
 func TestStopsWhateverHappens(t *testing.T) {
 	c := clock.NewFake(time.Unix(0, 0))
 	dir := t.TempDir()
-	p, err := script(t, c, `trap 'echo terminated >&2; touch term' TERM; touch up; while :; do sleep 0.05; done`).Start(dir, []Format{TS}, nil)
+	p, err := script(t, c, `trap 'echo terminated >&2; touch term' TERM; touch up; while :; do sleep 0.05; done`).Start(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +285,7 @@ func TestStopsWhateverHappens(t *testing.T) {
 
 func TestExitsOnItsOwn(t *testing.T) {
 	for _, body := range []string{"echo broken >&2; exit 1", "exit 0"} {
-		p, err := script(t, clock.Real{}, body).Start(t.TempDir(), []Format{TS}, nil)
+		p, err := script(t, clock.Real{}, body).Start(t.TempDir(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -348,7 +300,7 @@ func TestExitsOnItsOwn(t *testing.T) {
 
 func TestSlow(t *testing.T) {
 	c := clock.NewFake(time.Unix(0, 0))
-	p, err := script(t, c, "exec sleep 60").Start(t.TempDir(), []Format{TS}, nil)
+	p, err := script(t, c, "exec sleep 60").Start(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,12 +1,10 @@
 package source
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -18,65 +16,153 @@ import (
 	"fibre-recorder/internal/hls"
 )
 
-// connectHLS settles on a variant and its audio, and finds the place to
-// start. body is the playlist at base, the stream's URL after redirects.
+// connectHLS picks what to record of an HLS stream and hands it over to
+// ffmpeg as a master playlist of its own: the variant (the one recorded
+// before, if it's still there), its audio rendition, and the addresses
+// their playlists answered at. It loads those media playlists once, to see
+// that they can be recorded and how far behind the live edge ffmpeg starts.
 func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, base *url.URL) error {
 	p, err := parsePlaylist(body, base)
 	if err != nil {
 		return err
 	}
-	// follow loads the media playlist at a URI of the master and stays with
-	// the URL that answers.
-	follow := func(which Track, uri string) (*track, *hls.Playlist, error) {
-		t := &track{fetch: l.o.Fetch, clk: l.o.Clock, header: header, dead: &l.dead[which], url: p.URL(uri)}
-		if t.url == "" {
-			return nil, nil, errors.New("the HLS master playlist has no http or https URL for the stream")
-		}
-		media, from, err := t.playlist(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		t.url = from.String()
-		return t, media, nil
-	}
-	var variant hls.Variant
-	last := l.last
 	info := Info{HLS: true}
-	r := &hlsReader{l: l}
-	if p.Master == nil {
-		if l.variant.URI != "" {
-			last.seq = -1 // numbered on its own
-		}
-		r.main = &track{fetch: l.o.Fetch, clk: l.o.Clock, header: header, dead: &l.dead[Main], url: base.String(), loaded: l.o.Clock.Now()}
-		r.main.begin(p, last)
-	} else {
+	media, mediaURL, secure := p.Media, base.String(), usesHTTPS(p)
+	var variant hls.Variant
+	var audio hls.Rendition
+	var audioURL string
+	if p.Master != nil {
 		var ok bool
 		if variant, ok = sameVariant(p.Master.Variants, l.variant); !ok {
 			variant = pickVariant(p.Master.Variants, l.o.MaxHeight)
-			last.seq = -1 // numbered on its own
 		}
-		audio, skipped := pickAudio(p.Master.Audio, variant)
+		audio, info.SkippedAudio = pickAudio(p.Master.Audio, variant)
 		info.Height, info.Bandwidth = variant.Height, variant.Bandwidth
-		info.SeparateAudio, info.SkippedAudio = audio.URI != "", skipped
-		var media *hls.Playlist
-		if r.main, media, err = follow(Main, variant.URI); err != nil {
+		var mp, ap *hls.Playlist
+		if mp, mediaURL, err = l.mediaPlaylist(ctx, header, p.URL(variant.URI)); err != nil {
 			return err
 		}
-		r.main.begin(media, last)
-		if info.SeparateAudio {
-			if r.audio, media, err = follow(Audio, audio.URI); err != nil {
+		media, secure = mp.Media, usesHTTPS(mp)
+		if audio.URI != "" {
+			if ap, audioURL, err = l.mediaPlaylist(ctx, header, p.URL(audio.URI)); err != nil {
 				return err
 			}
-			r.audio.begin(media, position{})
+			secure = secure || usesHTTPS(ap)
 		}
+	} else if err := recordable(media); err != nil {
+		return err
 	}
-	if last.valid && info.SeparateAudio != l.info.SeparateAudio {
-		r.main.restarted = true // other tracks than in the last run
+	list, err := handover(mediaURL, audioURL, variant.Bandwidth, audio.Language)
+	if err != nil {
+		return err
 	}
-	r.info, r.variant = info, variant
-	l.conn = r
+	l.variant, l.info = variant, info
+	l.conn = &handedOver{chunk: &Chunk{Playlist: list, Header: header, Boundary: true, Behind: behind(media), HTTPS: secure}}
 	return nil
 }
+
+// mediaPlaylist loads the media playlist at uri, checks it, and returns it
+// with the address it answered at.
+func (l *Live) mediaPlaylist(ctx context.Context, header http.Header, uri string) (*hls.Playlist, string, error) {
+	if uri == "" {
+		return nil, "", errors.New("the HLS master playlist has no http or https URL for the stream")
+	}
+	b, err := open(ctx, l.o.Fetch, l.o.Clock, egress.Request{URL: uri, Header: header, Limit: egress.MaxHLSPlaylist})
+	if err != nil {
+		return nil, "", err
+	}
+	defer b.Close()
+	body, err := b.during(ctx, b.all)
+	if err != nil {
+		return nil, "", err
+	}
+	p, err := parsePlaylist(body, b.url)
+	if err != nil {
+		return nil, "", err
+	}
+	if p.Media == nil {
+		return nil, "", fmt.Errorf("%w: a master playlist where a media playlist belongs", ErrUnsupported)
+	}
+	return p, b.url.String(), recordable(p.Media)
+}
+
+// usesHTTPS reports whether a media playlist is loaded, or has segments,
+// over HTTPS. Its later segments may differ; ffmpeg then skips them.
+func usesHTTPS(p *hls.Playlist) bool {
+	secure := func(u string) bool { return strings.HasPrefix(u, "https:") }
+	if p.Media == nil {
+		return false
+	}
+	if secure(p.URL("")) {
+		return true
+	}
+	for _, s := range p.Media.Segments {
+		if secure(p.URL(s.URI)) || s.Map.URI != "" && secure(p.URL(s.Map.URI)) {
+			return true
+		}
+	}
+	return false
+}
+
+// recordable reports why ffmpeg can't record a media playlist, if it can't.
+func recordable(m *hls.Media) error {
+	for _, s := range m.Segments {
+		if s.Encrypted || s.Map.Encrypted {
+			return fmt.Errorf("%w: encrypted HLS", ErrUnsupported)
+		}
+	}
+	return nil
+}
+
+// behind is how much media ffmpeg starts behind the live edge: it starts
+// three segments from the end, or at the start of a finished playlist.
+func behind(m *hls.Media) time.Duration {
+	if m.Ended {
+		return 0
+	}
+	var d time.Duration
+	for _, s := range m.Segments[max(len(m.Segments)-3, 0):] {
+		d += s.Duration
+	}
+	return d
+}
+
+// handover writes the master playlist that ffmpeg reads: the media
+// playlist at mediaURL, with the audio at audioURL if that isn't "".
+func handover(mediaURL, audioURL string, bandwidth int64, language string) ([]byte, error) {
+	for _, u := range []string{mediaURL, audioURL} {
+		if strings.ContainsAny(u, "\"\r\n") {
+			return nil, fmt.Errorf("%w: an HLS address that doesn't fit into a playlist", ErrUnsupported)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n")
+	stream := fmt.Sprintf("#EXT-X-STREAM-INF:BANDWIDTH=%d", max(bandwidth, 1))
+	if audioURL != "" {
+		b.WriteString(`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="audio",DEFAULT=YES,AUTOSELECT=YES`)
+		if language != "" && !strings.ContainsAny(language, "\"\r\n") {
+			fmt.Fprintf(&b, `,LANGUAGE="%s"`, language)
+		}
+		fmt.Fprintf(&b, ",URI=\"%s\"\n", audioURL)
+		stream += `,AUDIO="audio"`
+	}
+	fmt.Fprintf(&b, "%s\n%s\n", stream, mediaURL)
+	return []byte(b.String()), nil
+}
+
+// handedOver is a connection that has handed its stream over to ffmpeg.
+type handedOver struct{ chunk *Chunk }
+
+func (h *handedOver) next(ctx context.Context) (Chunk, error) {
+	if c := h.chunk; c != nil {
+		h.chunk = nil
+		return *c, nil
+	}
+	<-ctx.Done() // ffmpeg has the stream now
+	return Chunk{}, ctx.Err()
+}
+
+func (h *handedOver) close() {}
 
 // pickVariant picks the highest bandwidth among the variants no taller than
 // maxHeight (0: no limit), then among those that don't give a height; if
@@ -163,271 +249,4 @@ func pickAudio(rs []hls.Rendition, v hls.Variant) (best hls.Rendition, skipped i
 		skipped--
 	}
 	return best, skipped
-}
-
-// hlsReader reads an HLS stream: one media playlist, or two with the audio
-// lined up next to the video.
-type hlsReader struct {
-	l       *Live
-	info    Info        // these two are l's from the first chunk on
-	variant hls.Variant // zero for a lone media playlist
-	main    *track
-	audio   *track  // nil: the audio is inside main
-	ready   []Chunk // to hand over, in order
-
-	// With separate audio:
-	lined bool   // the audio has been lined up on this connection
-	held  *piece // the next audio segment, downloaded but not handed over
-	sent  *piece // the last one handed over in this run, nil at its start
-	since piece  // the first video segment of this run, without its data
-}
-
-func (h *hlsReader) close() {}
-
-func (h *hlsReader) next(ctx context.Context) (Chunk, error) {
-	if len(h.ready) == 0 {
-		v, err := h.main.next(ctx)
-		if err != nil {
-			return Chunk{}, err
-		}
-		boundary := v.boundary(h.l.last)
-		if h.audio == nil {
-			h.ready = []Chunk{v.chunk(Main, boundary)}
-		} else if h.ready, err = h.line(ctx, v, boundary); err != nil {
-			return Chunk{}, err
-		}
-		h.l.last, h.l.info, h.l.variant = v.at, h.info, h.variant
-	}
-	c := h.ready[0]
-	h.ready[0] = Chunk{} // don't keep its data while waiting for the next
-	h.ready = h.ready[1:]
-	return c, nil
-}
-
-// Separate audio is lined up by time, never by sequence number: renditions
-// number on their own. A segment's time is its date-time if both tracks have
-// one, else its media timestamp.
-
-// slack is how far segments that belong together may be apart: audio frames
-// don't end where pictures do.
-const slack = 100 * time.Millisecond
-
-// maxTail is how many audio segments may follow the last video before a
-// discontinuity.
-const maxTail = 10
-
-// The most audio that may belong to one video segment. Without a limit,
-// timestamps that don't advance would fill the memory.
-const (
-	maxAudioSegments = 1000
-	maxAudio         = egress.MaxSegment
-)
-
-// line returns v and the audio that starts before v ends. At a run boundary
-// the old run's audio comes first, and the new run's audio starts with the
-// segment that covers the start of v, even if the old run had it already.
-func (h *hlsReader) line(ctx context.Context, v piece, boundary bool) ([]Chunk, error) {
-	var out []Chunk
-	count, size := 0, 0
-	tooMuch := func(a piece) bool {
-		count++
-		size += len(a.data)
-		return count > maxAudioSegments || size > maxAudio
-	}
-	switch {
-	case !h.lined:
-		if err := h.seek(ctx, v); err != nil {
-			return nil, err
-		}
-		h.lined, boundary = true, true
-	case v.jumped:
-		// The audio has the same discontinuity (RFC 8216, 6.2.4). What
-		// comes before it is the old run's.
-		for n := 0; ; n++ {
-			a, err := h.peek(ctx)
-			if err == io.EOF {
-				return nil, errRealign // only the audio ended
-			}
-			if err != nil {
-				return nil, err
-			}
-			if a.jumped {
-				break
-			}
-			if n == maxTail || tooMuch(a) {
-				return nil, errRealign
-			}
-			out = append(out, a.chunk(Audio, false))
-			h.held = nil
-		}
-	case boundary && h.sent != nil && h.held == nil:
-		if d, err := h.reach(v); err != nil {
-			return nil, err
-		} else if d > slack {
-			h.held = h.sent
-		}
-	}
-	if boundary {
-		h.sent, h.since = nil, v
-		h.since.data = nil
-	}
-	out = append(out, v.chunk(Main, boundary))
-	for {
-		if h.sent != nil && h.held == nil {
-			// Don't wait for audio that isn't due yet.
-			if d, err := h.reach(v); err != nil {
-				return nil, err
-			} else if d >= v.Duration-slack {
-				break
-			}
-		}
-		a, err := h.peek(ctx)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if a.jumped && h.sent != nil {
-			break // the video's discontinuity has to come first
-		}
-		d, err := offset(a, v)
-		if err != nil {
-			return nil, err
-		}
-		if d >= v.Duration-slack {
-			break
-		}
-		if tooMuch(a) {
-			return nil, errRealign
-		}
-		if h.sent == nil && d+a.Duration <= slack {
-			h.held = nil // ends before the run starts
-			continue
-		}
-		if h.sent != nil && !bytes.Equal(a.init, h.sent.init) {
-			return nil, errRealign // needs a new run, which only the video can start
-		}
-		out = append(out, a.chunk(Audio, false))
-		h.sent, h.held = &a, nil
-	}
-	// Audio that stays away means the two have lost each other.
-	if d, err := h.reach(v); err != nil {
-		return nil, err
-	} else if -d > h.audio.patience() {
-		return nil, errRealign
-	}
-	return out, nil
-}
-
-// peek returns the next audio segment without taking it.
-func (h *hlsReader) peek(ctx context.Context) (piece, error) {
-	if h.held == nil {
-		a, err := h.audio.next(ctx)
-		if err != nil {
-			return piece{}, err
-		}
-		if a.restarted {
-			return piece{}, errRealign // its timestamps may have started anew
-		}
-		h.held = &a
-	}
-	return *h.held, nil
-}
-
-// reach is how far past the start of v the audio of this run goes.
-func (h *hlsReader) reach(v piece) (time.Duration, error) {
-	if h.sent == nil {
-		return offset(h.since, v)
-	}
-	d, err := offset(*h.sent, v)
-	return d + h.sent.Duration, err
-}
-
-// offset is how long after b a starts.
-func offset(a, b piece) (time.Duration, error) {
-	if !a.Time.IsZero() && !b.Time.IsZero() {
-		return a.Time.Sub(b.Time), nil
-	}
-	if a.stamped && b.stamped {
-		return a.stamp.Sub(b.stamp), nil
-	}
-	return 0, fmt.Errorf("%w: the separate audio has no timestamps to line it up with", ErrUnsupported)
-}
-
-// seek finds the audio segment that covers the start of v.
-func (h *hlsReader) seek(ctx context.Context, v piece) error {
-	t, segs := h.audio, h.audio.list.Media.Segments
-	if len(segs) == 0 {
-		return nil // line waits for the first
-	}
-	i := max(0, len(segs)-liveStart)
-	if !v.Time.IsZero() && !segs[0].Time.IsZero() {
-		i = 0
-		for i+1 < len(segs) && !segs[i+1].Time.IsZero() && !segs[i+1].Time.After(v.Time.Add(slack)) {
-			i++
-		}
-		t.take(t.list, i)
-		return nil
-	}
-	from, to := 0, len(segs) // where to look
-	if t.list.Media.Periods && h.main.list.Media.Periods {
-		// Timestamps compare only within a period.
-		for from < to && segs[from].Period < v.Period {
-			from++
-		}
-		for to > from && segs[to-1].Period > v.Period {
-			to--
-		}
-		if from == to {
-			t.take(t.list, from) // line sorts it out
-			return nil
-		}
-		i = max(i, from)
-		i = min(i, to-1)
-	}
-	missing := map[int]bool{}
-	// Only a download shows a segment's timestamp. Guess from the live
-	// edge, then step by the durations until the guess is right.
-	for tries := 0; tries < 10; tries++ {
-		for i < to && (segs[i].Gap || missing[i]) {
-			missing[i] = true
-			i++
-		}
-		if i == to {
-			t.take(t.list, to)
-			return nil
-		}
-		p, err := t.load(ctx, segs[i])
-		if err != nil && !final(ctx, err) {
-			missing[i] = true
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		d, err := offset(v, p)
-		if err != nil {
-			return err
-		}
-		next := i
-		for next > from && d < -slack {
-			next--
-			d += segs[next].Duration
-		}
-		for next+1 < to && d >= segs[next].Duration-slack {
-			d -= segs[next].Duration
-			next++
-		}
-		for next < i && (segs[next].Gap || missing[next]) {
-			next++
-		}
-		if next == i {
-			t.take(t.list, i+1)
-			h.held = &p
-			return nil
-		}
-		i = next
-	}
-	return errRealign
 }

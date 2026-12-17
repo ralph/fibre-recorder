@@ -5,12 +5,12 @@ import (
 	"context"
 	"io"
 	"time"
-
-	"fibre-recorder/internal/mpegts"
 )
 
 const (
-	packet = mpegts.PacketSize
+	// packet is the size of an MPEG-TS packet, syncByte its first byte.
+	packet   = 188
+	syncByte = 0x47
 	// syncPackets in a row have to start with a sync byte before we trust
 	// that they are packets.
 	syncPackets = 4
@@ -27,7 +27,7 @@ const (
 func tsStart(b []byte) (int, bool) {
 	for at := range min(packet, len(b)) {
 		n := 0
-		for i := at; i < len(b) && b[i] == mpegts.SyncByte; i += packet {
+		for i := at; i < len(b) && b[i] == syncByte; i += packet {
 			n++
 			if i+packet >= len(b) && n >= syncPackets {
 				return at, true
@@ -57,9 +57,9 @@ func (t *tsReader) next(ctx context.Context) (Chunk, error) {
 	}
 	c := Chunk{Data: data}
 	if !t.going {
-		c.Boundary, c.GapUnknown = true, t.l.last.valid
+		c.Boundary = true
 		t.l.info = Info{}
-		t.going, t.l.last = true, position{valid: true, seq: -1}
+		t.going = true
 	}
 	return c, nil
 }
@@ -95,7 +95,7 @@ func (t *tsReader) packets() ([]byte, error) {
 		}
 		b, _ := t.r.Peek(t.r.Buffered() / packet * packet)
 		n := 0
-		for n < len(b) && b[n] == mpegts.SyncByte {
+		for n < len(b) && b[n] == syncByte {
 			n += packet
 		}
 		if n == 0 {

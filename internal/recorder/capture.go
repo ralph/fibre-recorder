@@ -12,8 +12,6 @@ import (
 
 	"fibre-recorder/internal/ffmpeg"
 	"fibre-recorder/internal/fsutil"
-	"fibre-recorder/internal/mediatime"
-	"fibre-recorder/internal/mpegts"
 	"fibre-recorder/internal/source"
 )
 
@@ -30,9 +28,6 @@ const (
 	// keyframeTime is how long a connection may go without a picture to
 	// start with: it's scrambled, or there is no video where there should be.
 	keyframeTime = 30 * time.Second
-	// A stream with its own clock lags behind ours. Its end is waited for
-	// this long, and a clock further off than that isn't believed.
-	maxLag = 2 * time.Minute
 	// folderRetry is how soon a folder that can't be used is tried again.
 	folderRetry = 5 * time.Second
 	// mountWait is how long a folder that was there before a restart may be
@@ -60,17 +55,11 @@ type loop struct {
 	lead lead   // to the next run
 
 	feed     *feed
-	left     *read            // what the last connection still had for us
-	audio    bool             // the separate audio came too late for this run
-	split    *mpegts.Splitter // of the connection, for MPEG-TS with separate audio
-	cut      *cutting         // of the connection, for any other MPEG-TS
-	cuts     int              // how many there were
-	opened   time.Time        // when split or cut began
+	cut      *cutting  // stage A, for the connection
+	cuts     int       // how many there were
+	opened   time.Time // when cut began
 	retry    <-chan time.Time
 	failures int
-
-	dated  bool // the stream has a clock we believe
-	judged bool // we know whether it has
 
 	why   why       // it ended
 	endAt time.Time // the end it had then
@@ -177,11 +166,15 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 		case <-timer:
 			timer = l.Clock.After(tick)
 			if err := l.stageA(); err != nil {
-				l.broken(Internal, err)
+				reason := Internal
+				if errors.Is(err, errSource) {
+					reason = SourceUnavailable
+				}
+				l.broken(reason, err)
 				break
 			}
 			l.startRun()
-			if (l.split != nil || l.cut != nil) && l.cur == nil && l.Clock.Now().Sub(l.opened) >= keyframeTime {
+			if l.cut != nil && l.cur == nil && l.Clock.Now().Sub(l.opened) >= keyframeTime {
 				l.broken(Internal, fmt.Errorf("%w: no keyframe", ffmpeg.ErrNoMedia))
 			}
 			if l.update() {
@@ -202,14 +195,10 @@ func (l *loop) complete() bool {
 		return true
 	}
 	end, stop := l.c.target()
-	last := end
-	if l.dated {
-		last = end.Add(maxLag)
-	}
 	switch {
 	case stop:
 		l.end(stopped, end)
-	case !l.Clock.Now().Before(last):
+	case !l.Clock.Now().Before(end):
 		l.end(timeOver, end)
 	}
 	return l.why != goesOn
@@ -217,7 +206,6 @@ func (l *loop) complete() bool {
 
 // A feed reads one connection of the source.
 type feed struct {
-	left   *read // couldn't be handed over; once exited is closed
 	chunks chan read
 	cancel context.CancelFunc
 	exited chan struct{}
@@ -232,22 +220,16 @@ type read struct {
 
 func (l *loop) connect() {
 	ctx, cancel := context.WithCancel(l.ctx)
-	f := &feed{l.left, make(chan read), cancel, make(chan struct{})}
+	f := &feed{make(chan read), cancel, make(chan struct{})}
 	src, clk := l.job.Source, l.Clock
-	l.left = nil
 	l.feed = f
-	l.judged = false // it may be another server
 	go func() {
 		defer close(f.exited)
 		for {
-			if f.left == nil {
-				c, err := src.Next(ctx)
-				f.left = &read{c, src.Info(), clk.Now(), err}
-			}
-			got := *f.left
+			c, err := src.Next(ctx)
+			got := read{c, src.Info(), clk.Now(), err}
 			select {
 			case f.chunks <- got:
-				f.left = nil
 			case <-ctx.Done():
 				return
 			}
@@ -265,12 +247,6 @@ func (l *loop) disconnect() {
 	l.feed.cancel()
 	<-l.feed.exited
 	l.job.Source.Close()
-	// The source goes on after this one, so it would be lost. With separate
-	// audio it's of no use, since the rest of the audio is gone. MPEG-TS
-	// goes on with whatever is live then.
-	if c := l.feed.left; c != nil && c.err == nil && c.info.HLS && !c.info.SeparateAudio {
-		l.left = c
-	}
 	l.feed = nil
 }
 
@@ -311,54 +287,16 @@ func (l *loop) broken(reason Reason, err error) {
 	l.retry = l.Clock.After(wait)
 }
 
-// chunk takes media from the source.
+// chunk takes media from the source: MPEG-TS for stage A, or an HLS
+// stream for stage A to read.
 func (l *loop) chunk(c read) error {
-	if c.Time.IsZero() && !l.judged {
-		l.dated = false // unlike the connection before, maybe
-	}
-	if !c.Time.IsZero() {
-		if !l.judged {
-			off := l.Clock.Now().Sub(c.Time)
-			l.judged, l.dated = true, off.Abs() <= maxLag
-			if !l.dated {
-				l.Log.Warn("the stream's clock is off, using ours", "dir", l.job.Dir, "by", off.Round(time.Second))
-			}
-		}
-		if end, _ := l.c.target(); l.dated && !c.Time.Before(end) {
-			if c.Track == source.Main {
-				l.end(timeOver, end)
-			}
-			return nil
-		}
-	}
-	if c.Track == source.Audio {
-		if l.cur == nil {
-			return nil
-		}
-		l.audio = l.audio || l.cur.deaf()
-		return l.cur.add(source.Audio, c.Init, c.Data)
-	}
-	if l.recorded(c) {
-		return nil
-	}
-	if c.Boundary || l.audio {
+	if c.Boundary {
 		l.endStream()
-		l.lead.gap += c.Gap
 		l.lead.unknown = l.lead.unknown || c.GapUnknown
 	}
 	var err error
-	if c.Init != nil {
-		if l.cur == nil {
-			l.newRun(c, 0, nil)
-		}
-		err = l.cur.add(source.Main, c.Init, c.Data)
-	} else if c.info.SeparateAudio {
-		// Until ffmpeg reads HLS itself (step 4 of the ffmpeg-first plan):
-		// pieces would start at zero, and the audio wouldn't fit them.
-		if l.split == nil {
-			l.split, l.opened = &mpegts.Splitter{}, l.Clock.Now()
-		}
-		err = l.parts(c, l.split.Push(c.Data))
+	if c.Playlist != nil {
+		err = l.cutPlaylist(c)
 	} else {
 		err = l.cutChunk(c)
 	}
@@ -368,66 +306,19 @@ func (l *loop) chunk(c read) error {
 	return err
 }
 
-// recorded reports whether we had c before a restart: a new connection starts
-// behind the live edge. Only date-times can tell.
-func (l *loop) recorded(c read) bool {
-	if l.cur != nil || len(l.runs) == 0 || !l.dated || c.Time.IsZero() {
-		return false
-	}
-	last := l.runs[len(l.runs)-1]
-	return last.proc == nil && last.Dated && c.Time.Add(c.Duration/2).Before(last.end())
-}
-
-// parts hands MPEG-TS to the current run, and to a new one wherever the
-// format changes.
-func (l *loop) parts(c read, parts []mpegts.Part) error {
-	for _, part := range parts {
-		if part.Changed {
-			l.endRun()
-			l.newRun(c, offsetIn(c.Data, part.Data), part.Programme)
-		}
-		if l.cur == nil {
-			continue // before the first keyframe
-		}
-		if err := l.cur.add(source.Main, nil, part.Data); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// offsetIn is how long after the start of data a part of it starts.
-func offsetIn(data, part []byte) time.Duration {
-	a, ok1 := mediatime.First(nil, data)
-	b, ok2 := mediatime.First(nil, part)
-	if !ok1 || !ok2 {
-		return 0
-	}
-	return max(b.Sub(a), 0)
-}
-
-// newRun begins a run with the media at an offset in c.
-func (l *loop) newRun(c read, offset time.Duration, programme []int) {
-	l.begin(c, min(offset, c.Duration), programme)
-}
-
-// begin begins a run with media that starts at an offset in c: a segment
-// comes once it's over.
-func (l *loop) begin(c read, offset time.Duration, programme []int) {
-	dated := l.dated && !c.Time.IsZero()
-	start := c.at.Add(offset - c.Duration - c.Behind)
-	if dated {
-		start = c.Time.Add(offset)
-	}
+// begin begins a run with media that starts at an offset from the start
+// of the connection's media: c came with that start, or Behind after it.
+func (l *loop) begin(c read, offset time.Duration) {
+	start := c.at.Add(offset - c.Behind)
 	l.cur = &run{
 		Run: Run{
 			Number:   l.next,
 			Dir:      filepath.Join(l.job.Dir, runsDir, runName(l.next)),
-			Manifest: Manifest{Version: 1, StartedAt: start, Dated: dated},
+			Manifest: Manifest{Version: 1, StartedAt: start},
 		},
-		lead: l.lead, since: l.Clock.Now(), info: c.info, programme: programme,
+		lead: l.lead, since: l.Clock.Now(),
 	}
-	l.lead, l.audio = lead{}, false
+	l.lead = lead{}
 	l.next++
 }
 
@@ -438,21 +329,16 @@ func (l *loop) startRun() {
 	}
 	if err := l.launch(); err != nil {
 		l.broken(Internal, err)
-	} else if l.split != nil {
-		l.cur.settle(l.split)
 	}
 }
 
 // formats is what tells the current run whether its tracks have shown their
-// format: nil for fMP4.
+// format: nil once stage A has ended.
 func (l *loop) formats() formats {
-	switch {
-	case l.split != nil:
-		return l.split
-	case l.cut != nil:
-		return l.cut
+	if l.cut == nil {
+		return nil
 	}
-	return nil
+	return l.cut
 }
 
 // launch starts ffmpeg for the current run, which is gone if that fails.
@@ -490,14 +376,6 @@ func (l *loop) launch() error {
 
 // endStream ends the current run along with the stream it came from.
 func (l *loop) endStream() {
-	if l.split != nil {
-		if l.cur != nil {
-			for _, part := range l.split.Flush() {
-				l.cur.add(source.Main, nil, part.Data)
-			}
-		}
-		l.split = nil
-	}
 	l.endCut()
 	l.endRun()
 }

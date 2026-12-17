@@ -25,7 +25,7 @@ func proxyWorld(t *testing.T, h http.Handler) (w *world, p *Proxy, proxyURL stri
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { p.Close() })
-	proxyURL, revoke = p.Grant()
+	proxyURL, revoke = p.Grant(nil)
 	return w, p, proxyURL, revoke
 }
 
@@ -91,6 +91,30 @@ func TestProxyRelaysHTTP(t *testing.T) {
 	}
 	if seen.Get("Accept-Encoding") != "identity" {
 		t.Errorf("Accept-Encoding %q, want identity: the bytes go through as sent", seen.Get("Accept-Encoding"))
+	}
+}
+
+func TestProxyServesTheGrantsPlaylist(t *testing.T) {
+	_, p, proxyURL, _ := proxyWorld(t, http.NotFoundHandler())
+	withList, revoke := p.Grant([]byte("#EXTM3U\n"))
+	code, body, h := get(t, viaProxy(withList), PlaylistURL)
+	if code != 200 || body != "#EXTM3U\n" || h.Get("Content-Type") != "application/vnd.apple.mpegurl" {
+		t.Errorf("got %d %q %v", code, body, h)
+	}
+	if code, body, _ := get(t, viaProxy(withList), "http://playlist.fibre-recorder.invalid:80/master.m3u8"); code != 200 || body != "#EXTM3U\n" {
+		t.Errorf("with the port, as ffmpeg asks: %d", code)
+	}
+	for _, other := range []string{"/other", ":8080/master.m3u8"} {
+		if code, _, _ := get(t, viaProxy(withList), "http://playlist.fibre-recorder.invalid"+other); code != 404 {
+			t.Errorf("%s: %d", other, code)
+		}
+	}
+	if code, _, _ := get(t, viaProxy(proxyURL), PlaylistURL); code != 404 {
+		t.Errorf("a grant without a playlist: %d", code)
+	}
+	revoke()
+	if code, _, _ := get(t, viaProxy(withList), PlaylistURL); code != 407 {
+		t.Errorf("after revoke: %d", code)
 	}
 }
 

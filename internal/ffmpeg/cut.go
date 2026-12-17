@@ -3,8 +3,10 @@ package ffmpeg
 import (
 	"bytes"
 	"errors"
+	"fibre-recorder/internal/logging"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,44 +62,89 @@ type CutStreams struct {
 	// starts, where it can: further on, the stream may already have
 	// changed.
 	Probed int
+
+	// URL, if not "", is an HLS master playlist: ffmpeg reads the stream
+	// from there, not from its pipe, and cuts every stream it can (IDs,
+	// Known, Video and Probed don't count). It goes into ffmpeg's
+	// arguments, which other users of the host can read: the egress proxy's
+	// PlaylistURL keeps the stream's address out of them.
+	URL string
+	// Proxy is the egress proxy's address with this process's grant (plan
+	// decision 1). It goes into ffmpeg's environment, never into a log.
+	Proxy string
+	// HTTPS allows HTTPS, and with it the gap in ffmpeg's protocol
+	// whitelist that the plan's decision 1 names.
+	HTTPS bool
+	// Header is what ffmpeg sends along: User-Agent and Referer.
+	Header http.Header
 }
+
+// rwTimeout is how long ffmpeg waits for the source before it gives up on a
+// request (decision 24).
+const rwTimeout = 15 * time.Second
 
 // Cut starts cutting streams into pieces in dir, which must exist. The
 // pieces' timestamps start at zero; ffmpeg closes a jump in the stream's of
 // more than ten seconds (its default), and keeps a shorter one, such as one
 // track's gap, as it is. Their streams get PIDs of ffmpeg's. Without video,
 // every audio frame would be a keyframe: then a piece is about a second.
+//
+// With a URL, a piece is half a second at least: ffmpeg doesn't know
+// before whether there is video. That is every keyframe of most video.
 func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
-	every := "0.01" // every keyframe
-	if !s.Video {
-		every = "1"
-	}
-	var maps []string
-	for _, id := range s.IDs {
-		maps = append(maps, "-map", "0:i:"+strconv.Itoa(id))
-	}
 	args := []string{
 		// The streams ffmpeg found are information, a new one later a
 		// warning.
 		"-hide_banner", "-loglevel", "info", "-nostdin", "-nostats", "-y",
-		"-protocol_whitelist", "pipe,file",
 	}
-	if s.Probed > 0 {
-		args = append(args, "-probesize", strconv.Itoa(max(s.Probed, 32)))
+	var every string
+	inputs, env := 1, []string(nil)
+	if s.URL != "" {
+		whitelist := "http,tcp"
+		if s.HTTPS {
+			whitelist += ",https,tls,httpproxy"
+		}
+		args = append(args, "-protocol_whitelist", whitelist,
+			"-rw_timeout", strconv.FormatInt(rwTimeout.Microseconds(), 10))
+		if ua := s.Header.Get("User-Agent"); ua != "" {
+			args = append(args, "-user_agent", ua)
+		}
+		if ref := s.Header.Get("Referer"); ref != "" {
+			args = append(args, "-referer", ref)
+		}
+		// Segment addresses end in anything: .ts, .php, nothing.
+		args = append(args, "-allowed_segment_extensions", "ALL", "-extension_picky", "0",
+			"-f", "hls", "-i", s.URL, "-map", "0:u", "-sn", "-dn")
+		every, inputs, env = "0.5", 0, []string{"http_proxy=" + s.Proxy}
+	} else {
+		args = append(args, "-protocol_whitelist", "pipe,file")
+		if s.Probed > 0 {
+			args = append(args, "-probesize", strconv.Itoa(max(s.Probed, 32)))
+		}
+		args = append(args, "-f", string(TS), "-i", "pipe:0")
+		for _, id := range s.IDs {
+			args = append(args, "-map", "0:i:"+strconv.Itoa(id))
+		}
+		every = "0.01" // every keyframe
+		if !s.Video {
+			every = "1"
+		}
 	}
-	args = append(args, "-f", string(TS), "-i", "pipe:0")
-	args = append(append(args, maps...), "-c", "copy",
+	args = append(args, "-c", "copy",
 		"-f", "segment", "-segment_format", string(TS), "-segment_time", every,
 		"-segment_list", pieceList, "-segment_list_type", "csv",
 		"piece-%06d.ts")
-	c := &cutter{grew: newStreams{known: map[int]bool{}}}
-	for _, id := range s.Known {
-		c.grew.known[id] = true
+	c := &cutter{}
+	if s.URL == "" {
+		c.grew.known = map[int]bool{}
+		for _, id := range s.Known {
+			c.grew.known[id] = true
+		}
 	}
-	p, err := t.start(dir, 1, args, func(keep io.Writer) io.Writer {
+	p, err := t.start(dir, inputs, args, func(keep io.Writer) io.Writer {
 		c.grew.keep = keep
 		return &c.grew
-	})
+	}, env)
 	if err != nil {
 		return nil, err
 	}
@@ -109,8 +156,10 @@ func (c *cutter) Grew() bool { return c.grew.seen.Load() }
 
 // newStreams watches ffmpeg's log for audio or video it didn't know of: in
 // the streams it found at the start ("Stream #0:2[0x102]: Audio: ac3 …"),
-// or one that turns up later ("New audio stream with index 2 at pos:609872
-// and DTS:13.39s"). It keeps the rest, but for a line per piece.
+// unless known is nil, or one that turns up later ("New audio stream with
+// index 2 at pos:609872 and DTS:13.39s"). It keeps the rest, but for the
+// lines that name each piece or segment, and with every URL cut down to its
+// host.
 type newStreams struct {
 	known map[int]bool
 	keep  io.Writer
@@ -135,17 +184,24 @@ func (n *newStreams) Write(b []byte) (int, error) {
 		if strings.Contains(l, "New audio stream") || strings.Contains(l, "New video stream") {
 			n.seen.Store(true)
 		}
-		if m := found.FindStringSubmatch(l); m != nil {
+		if m := found.FindStringSubmatch(l); m != nil && n.known != nil {
 			if id, err := strconv.ParseInt(m[1], 16, 32); err == nil && !n.known[int(id)] {
 				n.seen.Store(true)
 			}
 		}
 		if !strings.Contains(l, "Opening '") {
-			n.keep.Write([]byte(l + "\n"))
+			n.keep.Write([]byte(redact(l) + "\n"))
 		}
 	}
 	return len(b), nil
 }
+
+// address is a URL in ffmpeg's log: it ends where a quote or a space does.
+var address = regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^\s'"]+`)
+
+// redact cuts every URL in a line of ffmpeg's log down to its scheme and
+// host: the rest may hold a token.
+func redact(line string) string { return address.ReplaceAllStringFunc(line, logging.RedactURL) }
 
 func (c *cutter) Pieces() ([]Piece, error) {
 	f, err := os.Open(filepath.Join(c.dir, pieceList))
