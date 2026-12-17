@@ -51,7 +51,7 @@ func Backup(ctx context.Context, o Options) (string, error) {
 		return "", hint(err)
 	}
 	defer ev.Close()
-	return backup.Once(ctx, clock.Real{}, backup.Both{DB: st, Events: ev}, cfg.BackupDir(), cfg.Backup.Keep)
+	return backup.Once(ctx, clock.Real{}, &backup.Both{DB: st, Events: ev}, cfg.BackupDir(), cfg.Backup.Keep)
 }
 
 // lockStopped takes the data folder's lock for a command that may only run

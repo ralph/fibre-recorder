@@ -29,6 +29,10 @@ var ErrNoServer = errors.New("no server is running")
 // more on Linux.
 const maxPath = 103
 
+// backupTimeout is how long a command waits for a snapshot: a second or two
+// on a NAS for years of recordings.
+const backupTimeout = 10 * time.Minute
+
 // Fits says why there can't be a socket at path, if there can't.
 func Fits(path string) error {
 	if len(path) > maxPath {
@@ -83,7 +87,15 @@ func Serve(ctx context.Context, ln net.Listener, h Handlers, log *slog.Logger) {
 		json.NewEncoder(w).Encode(backupResponse{path})
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	stop := context.AfterFunc(ctx, func() { srv.Close() })
+	// A snapshot that is being taken ends before the database and the
+	// event log close.
+	stop := context.AfterFunc(ctx, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if srv.Shutdown(ctx) != nil {
+			srv.Close()
+		}
+	})
 	defer stop()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("control socket", "err", err)
@@ -93,6 +105,8 @@ func Serve(ctx context.Context, ln net.Listener, h Handlers, log *slog.Logger) {
 // Backup asks the server on the socket at path for a snapshot, and returns
 // the database snapshot's path. Without a server it returns ErrNoServer.
 func Backup(ctx context.Context, path string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, backupTimeout)
+	defer cancel()
 	// Also a path too long for a socket (Fits): then the server has none
 	// either.
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {

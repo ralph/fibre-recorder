@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"fibre-recorder/internal/clock"
@@ -53,11 +54,14 @@ type Events interface {
 type Both struct {
 	DB     Snapshotter
 	Events Events
+	mu     sync.Mutex // one pair at a time: a second one in the same second finds the first complete
 }
 
 // Snapshot writes the database's snapshot to dest and the event log's next
 // to it (EventsPath).
-func (b Both) Snapshot(ctx context.Context, dest string) error {
+func (b *Both) Snapshot(ctx context.Context, dest string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	events := EventsPath(dest)
 	var buf bytes.Buffer // a few MB for years of recordings
 	if err := b.Events.Snapshot(ctx, &buf); err != nil {

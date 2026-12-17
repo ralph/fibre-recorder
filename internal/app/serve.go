@@ -140,7 +140,7 @@ func Serve(ctx context.Context, o Options) error {
 	current.Store(&cfg)
 
 	ctx, cancel := context.WithCancel(ctx)
-	snapshots := backup.Both{DB: st, Events: evlog}
+	snapshots := &backup.Both{DB: st, Events: evlog}
 	var snapshotters sync.WaitGroup
 	snapshotters.Go(func() {
 		backup.Run(ctx, clock.Real{}, snapshots, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)

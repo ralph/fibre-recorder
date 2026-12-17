@@ -224,7 +224,7 @@ func TestBothWritesAPair(t *testing.T) {
 	dir := t.TempDir()
 	made := make(chan string, 1)
 	dest := filepath.Join(dir, Name(t0))
-	if err := (Both{DB: fileSnapshotter{made}, Events: fakeEvents{}}).Snapshot(t.Context(), dest); err != nil {
+	if err := (&Both{DB: fileSnapshotter{made}, Events: fakeEvents{}}).Snapshot(t.Context(), dest); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "fibre-recorder-20261213T030000Z.events")); err != nil || string(b) != "events" {
@@ -234,7 +234,7 @@ func TestBothWritesAPair(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The same second again: both are there already, and stay.
-	err := (Both{DB: fileSnapshotter{made}, Events: fakeEvents{}}).Snapshot(t.Context(), dest)
+	err := (&Both{DB: fileSnapshotter{made}, Events: fakeEvents{}}).Snapshot(t.Context(), dest)
 	if !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("again: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestBothWritesAPair(t *testing.T) {
 }
 
 func TestBothLeavesNothingWhenOneFails(t *testing.T) {
-	for name, b := range map[string]Both{
+	for name, b := range map[string]*Both{
 		"events":   {DB: fileSnapshotter{make(chan string, 1)}, Events: fakeEvents{errors.New("no stream")}},
 		"database": {DB: failingDB{}, Events: fakeEvents{}},
 	} {
