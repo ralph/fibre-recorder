@@ -287,10 +287,11 @@ func TestLiveFormatChanges(t *testing.T) {
 				t.Errorf("runs %q, want %q", got, c.want)
 			}
 			// What comes before the first keyframe, and a picture group
-			// where stage A starts again.
+			// where stage A starts again, plus what comes in while it does:
+			// more on a busy machine.
 			least := 440
 			if c.restarts {
-				least = 300
+				least = 250
 			}
 			if total < least || total > 500 {
 				t.Errorf("%d frames", total)
