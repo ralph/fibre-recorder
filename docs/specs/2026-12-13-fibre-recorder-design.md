@@ -326,7 +326,7 @@ Universal binary, Developer ID signed and notarised. Homebrew tap: `brew install
 
 ### 10.3 Linux binary
 
-Tarballs for `amd64` and `arm64`. Needs `ffmpeg` and `ffprobe` on `PATH` (checked at start with a clear error). ffmpeg 7.1.1 or later (checked at start too). The systemd unit is in the archive.
+Tarballs for `amd64` and `arm64`. Needs `ffmpeg` and `ffprobe` on `PATH` (checked at start with a clear error). ffmpeg 9.1 or later (checked at start too; decision 43). The systemd unit is in the archive.
 
 ## 11. Releases (decision 16)
 

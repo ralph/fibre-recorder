@@ -378,7 +378,9 @@ func TestVersion(t *testing.T) {
 			t.Errorf("%q: %v %v", out, v, ok)
 		}
 	}
-	if v, _ := version([]byte("ffmpeg version 6.1.1-3ubuntu5")); slices.Compare(v[:], MinVersion[:]) >= 0 {
-		t.Error("6.1.1 is new enough")
+	for _, old := range []string{"ffmpeg version 8.0.1-1ubuntu1", "ffmpeg version 7.1.6-0+deb13u1"} {
+		if v, _ := version([]byte(old)); slices.Compare(v[:], MinVersion[:]) >= 0 {
+			t.Errorf("%s is new enough", old)
+		}
 	}
 }
