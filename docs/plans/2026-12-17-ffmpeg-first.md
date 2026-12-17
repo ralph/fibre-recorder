@@ -47,9 +47,10 @@ sequence numbers, a segment cut short, an added Dolby track) stay as tests of th
      that address directly and sends it a `CONNECT`, past the proxy. Only an HTTP proxy there would answer, so its
      reach is small, but it breaks "always refused". An `http://` source therefore gets `-protocol_whitelist
      http,tcp`: every request goes to our proxy, and `httpproxy` isn't allowed (a redirect to HTTPS then fails). An
-     `https://` source needs `https,tls,httpproxy` as well, and with them the gap. Step 4 closes it or states it as a
-     limit; candidates are a fix in FFmpeg's HLS check (it should match whole protocol names), or a network rule
-     around the ffmpeg process where there is one (Linux, Docker).
+     `https://` source needs `https,tls,httpproxy` as well, and with them the gap. **It stays a stated limit** (owner,
+     17 December 2026): the proxy stays for everything it does cover, and the gap isn't chased with an FFmpeg patch
+     or network rules. Step 4 writes it into spec §8.2 and the guide. The proxy costs next to nothing: it relayed a
+     stream at 37 Gbit/s on a Mac, about 0.1 % of a core for a 10 Mbit/s recording.
    - Decision 24 on ffmpeg's side: `-max_redirects 5`, `-rw_timeout` for stalls, and ffmpeg's stderr is redacted
      before it reaches a log, an error or an event (no token, playlist address or media URL in a log).
 2. **One ffmpeg process per run, Go supervises it.** It writes the run's fMP4 segments and playlist as today (`-f hls
