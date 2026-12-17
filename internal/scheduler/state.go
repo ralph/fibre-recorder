@@ -1,16 +1,14 @@
 package scheduler
 
 import (
-	"fmt"
-	"maps"
 	"slices"
 	"time"
 
 	"fibre-recorder/internal/recorder"
 )
 
-// State is where a recording is in its life (spec §5). Only advance changes
-// it, and steps says how.
+// State is where a recording is in its life (spec §5). Only events change
+// it (events.go), and steps says how.
 type State string
 
 const (
@@ -67,29 +65,12 @@ var steps = map[step]struct {
 // can reports whether a step is possible now.
 func (r *Recording) can(s step) bool { return slices.Contains(steps[s].from, r.State) }
 
-// advance takes a step, or returns an ErrState.
-func (r *Recording) advance(s step) error {
-	if !r.can(s) {
-		return fmt.Errorf("%w: %s while %s", ErrState, s, r.State)
-	}
-	r.State = steps[s].to
-	return nil
-}
-
-// conclude takes a step after which a recording shows its outcome.
-func (r *Recording) conclude(s step, o recorder.Outcome, now time.Time) error {
-	if err := r.advance(s); err != nil {
-		return err
-	}
-	r.Outcome, r.FinishedAt = o, now
-	return nil
-}
-
-// lapse ends a recording whose time is over. That's done whenever one is read,
-// so that StateRecording always means that its time is on.
+// lapse shows a recording whose time is over as ending, before its event
+// says so (unit.take): StateRecording always means that its time is on. Only
+// for what clients read.
 func (r *Recording) lapse(now time.Time) {
 	if r.State == StateRecording && !now.Before(r.EffectiveEnd) {
-		r.advance(stepEnd)
+		r.State = steps[stepEnd].to
 	}
 }
 
@@ -138,15 +119,6 @@ func (r *Recording) Status() Status {
 	}
 	return Status(r.Outcome)
 }
-
-// statusSQL is lapse and Status in SQL. The parameter is the time.
-var statusSQL = func() string {
-	expr := fmt.Sprintf(`CASE CASE WHEN r.state = '%s' AND r.effective_end <= ? THEN '%s' ELSE r.state END`, StateRecording, steps[stepEnd].to)
-	for _, state := range slices.Sorted(maps.Keys(statusOf)) {
-		expr += fmt.Sprintf(` WHEN '%s' THEN '%s'`, state, statusOf[state])
-	}
-	return expr + ` ELSE r.outcome END`
-}()
 
 // Waiting is the phase of a recording that others are in the way of. While
 // it's recording, the phase is the recorder's.

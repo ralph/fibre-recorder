@@ -326,7 +326,7 @@ func TestRecordingStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	if s, err = Open(t.Context(), path, backups); err != nil {
+	if s, err = open(t.Context(), path, backups, migrationsTo(t, 5)); err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
@@ -367,7 +367,7 @@ func TestPeopleMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	if s, err = Open(t.Context(), path, backups); err != nil {
+	if s, err = open(t.Context(), path, backups, migrationsTo(t, 6)); err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
@@ -385,5 +385,19 @@ func TestPeopleMigration(t *testing.T) {
 		if err := s.DB().QueryRow(query).Scan(&got); err != nil || got != want {
 			t.Errorf("%s: %q, %v; want %q", query, got, err, want)
 		}
+	}
+}
+
+// The recordings went to the event stream, without their tables (decision
+// 46).
+func TestRecordingsOnTheStream(t *testing.T) {
+	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "fr.db"), filepath.Join(t.TempDir(), "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var left string
+	if err := s.DB().QueryRow(`SELECT coalesce(group_concat(name), '') FROM sqlite_schema WHERE name LIKE '%recording%' OR name LIKE 'idempotency%'`).Scan(&left); err != nil || left != "" {
+		t.Errorf("%q, %v", left, err)
 	}
 }

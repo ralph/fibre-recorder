@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,16 +9,13 @@ import (
 	"time"
 
 	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/store"
 )
 
 // Whose recordings these are, and who may see them (decision 34). Nothing
 // below the functions for clients knows of people.
 
 // wantedBy reports whether a recording is somebody's, maybe among others'.
-func (r *Recording) wantedBy(person string) bool {
-	return slices.ContainsFunc(r.People, func(p auth.Person) bool { return p.ID == person })
-}
+func (r *Recording) wantedBy(person string) bool { return slices.Contains(r.people, person) }
 
 // view prepares a recording for somebody, or reports that it's none of their
 // business.
@@ -28,7 +24,7 @@ func (s *Scheduler) view(r *Recording, by string) bool {
 	if !s.separate(by) {
 		return true
 	}
-	r.shared = r.shared || len(r.People) > 1 // it may have been viewed before
+	r.shared = len(r.people) > 1
 	r.People = slices.DeleteFunc(r.People, func(p auth.Person) bool { return p.ID != by })
 	return r.Mine
 }
@@ -39,17 +35,27 @@ func (s *Scheduler) separate(by string) bool {
 }
 
 // loadFor returns a recording as somebody sees it.
-func (s *Scheduler) loadFor(ctx context.Context, q querier, now time.Time, by, id string) (*Recording, error) {
-	r, err := load(ctx, q, now, id)
-	if err == nil && !s.view(r, by) {
+func (s *Scheduler) loadFor(ctx context.Context, now time.Time, by, id string) (*Recording, error) {
+	r := s.proj.get(id)
+	if r == nil {
 		return nil, ErrNotFound
 	}
-	return r, err
+	r.lapse(now)
+	if err := s.enrich(ctx, []*Recording{r}, true); err != nil {
+		return nil, err
+	}
+	if !s.view(r, by) {
+		return nil, ErrNotFound
+	}
+	return r, nil
 }
 
 // discreet takes out of a ConflictError what isn't for somebody's eyes.
-func (s *Scheduler) discreet(err error, by string) error {
+func (s *Scheduler) discreet(ctx context.Context, err error, by string) error {
 	if conflict := new(ConflictError); errors.As(err, &conflict) {
+		if err := s.enrich(ctx, conflict.Recordings, true); err != nil {
+			return err
+		}
 		all := len(conflict.Recordings)
 		conflict.Recordings = slices.DeleteFunc(conflict.Recordings, func(r *Recording) bool { return !s.view(r, by) })
 		conflict.Others = all - len(conflict.Recordings)
@@ -58,7 +64,7 @@ func (s *Scheduler) discreet(err error, by string) error {
 }
 
 // hush takes out of the events which recordings of others were in the way.
-func (s *Scheduler) hush(ctx context.Context, events []Event, by string) error {
+func (s *Scheduler) hush(events []Event, by string) error {
 	for i, e := range events {
 		if e.Kind != EventConflict {
 			continue
@@ -67,31 +73,21 @@ func (s *Scheduler) hush(ctx context.Context, events []Event, by string) error {
 		if err := json.Unmarshal(e.Detail, &detail); err != nil {
 			return err
 		}
-		rows, err := s.DB.QueryContext(ctx, `SELECT value FROM json_each(?, '$.recordings') JOIN recording_people ON recording_id = value AND person_id = ?`,
-			string(e.Detail), by)
-		own, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
-		if err != nil {
-			return err
-		}
 		all, _ := detail["recordings"].([]any)
-		detail["recordings"], detail["others"] = append([]string{}, own...), len(all)-len(own)
+		own := []string{}
+		for _, id := range all {
+			id, _ := id.(string)
+			if r := s.proj.get(id); r != nil && r.wantedBy(by) {
+				own = append(own, id)
+			}
+		}
+		detail["recordings"], detail["others"] = own, len(all)-len(own)
+		var err error
 		if events[i].Detail, err = json.Marshal(detail); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// want notes that a recording is somebody's, too.
-func want(ctx context.Context, tx *sql.Tx, id, by string) error {
-	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO recording_people (recording_id, person_id) VALUES (?, ?)`, id, by)
-	return err
-}
-
-// leave takes somebody off a recording that others want, too.
-func leave(ctx context.Context, tx *sql.Tx, id, by string) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM recording_people WHERE recording_id = ? AND person_id = ?`, id, by)
-	return err
 }
 
 // errShared is a change to a recording that others want as it is.
@@ -121,7 +117,7 @@ func (s *Scheduler) same(ctx context.Context, open []*Recording, r *Recording) (
 
 // join makes o, which is open, what r would have been as well: it gets the
 // longer padding of the two.
-func (s *Scheduler) join(ctx context.Context, tx *sql.Tx, open []*Recording, o, r *Recording, now time.Time) error {
+func (s *Scheduler) join(u *unit, open []*Recording, o, r *Recording) error {
 	before, after := o.PaddingBefore, max(o.PaddingAfter, r.PaddingAfter)
 	if o.planned() {
 		before = max(before, r.PaddingBefore)
@@ -129,13 +125,10 @@ func (s *Scheduler) join(ctx context.Context, tx *sql.Tx, open []*Recording, o, 
 	if before == o.PaddingBefore && after == o.PaddingAfter {
 		return nil
 	}
-	blocked := s.unplaced(open, now)
-	if before != o.PaddingBefore {
-		o.AskedAt = now
-	}
-	o.PaddingBefore, o.PaddingAfter = before, after
-	if err := addEvent(ctx, tx, o.ID, now, EventChanged, map[string]any{"start": o.Start, "end": o.End}); err != nil {
+	blocked := s.unplaced(open, u.now)
+	if err := u.emit(o, changed{Start: o.Start, End: o.End, PaddingBefore: before, PaddingAfter: after, FollowGuide: o.FollowGuide,
+		Asked: before != o.PaddingBefore}); err != nil {
 		return err
 	}
-	return s.place(ctx, tx, open, blocked, o, now)
+	return s.place(u, open, blocked, o)
 }

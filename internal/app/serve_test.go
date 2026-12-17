@@ -69,12 +69,17 @@ func TestServeStartsAndStops(t *testing.T) {
 	}
 	waitForSnapshot(t, filepath.Join(data, "backups"))
 
-	// `fibre-recorder backup` asks the server for a snapshot of both.
-	path, err := Backup(t.Context(), Options{
+	// `fibre-recorder backup` asks the server for a snapshot of both, and
+	// `fibre-recorder busy` what it does.
+	cmd := Options{
 		ConfigPath: filepath.Join(data, "fibre-recorder.toml"),
 		Sets:       []string{"paths.data=" + data, "paths.recordings=" + filepath.Join(dir, "recordings")},
 		GOOS:       "linux",
-	})
+	}
+	if busy, err := Busy(t.Context(), cmd); err != nil || len(busy) != 0 {
+		t.Errorf("busy: %v, %v", busy, err)
+	}
+	path, err := Backup(t.Context(), cmd)
 	if err != nil {
 		t.Fatalf("backup: %v", err)
 	}

@@ -217,6 +217,16 @@ func (l *Log) Ping(context.Context) error {
 	return nil
 }
 
+// Last returns the stream's last sequence: what an append expects that
+// hasn't read the stream.
+func (l *Log) Last(ctx context.Context) (uint64, error) {
+	info, err := l.stream.Info(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("events: %w", err)
+	}
+	return info.State.LastSeq, nil
+}
+
 // Append writes c if the stream's last sequence is still last, and returns
 // the commit's sequence. Otherwise it returns ErrConflict and writes nothing;
 // also when c itself was written meanwhile, so a writer that tries again

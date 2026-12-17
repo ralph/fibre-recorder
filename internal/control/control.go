@@ -33,6 +33,9 @@ const maxPath = 103
 // on a NAS for years of recordings.
 const backupTimeout = 10 * time.Minute
 
+// busyTimeout is how long the server may take to say whether it's busy.
+const busyTimeout = 30 * time.Second
+
 // Fits says why there can't be a socket at path, if there can't.
 func Fits(path string) error {
 	if len(path) > maxPath {
@@ -46,6 +49,8 @@ type Handlers struct {
 	// Backup takes a snapshot of the database and the event log now, and
 	// returns the database snapshot's path.
 	Backup func(context.Context) (string, error)
+	// Busy returns what a restart now would harm (decision 36).
+	Busy func(context.Context) ([]Busy, error)
 }
 
 type backupResponse struct {
@@ -86,6 +91,16 @@ func Serve(ctx context.Context, ln net.Listener, h Handlers, log *slog.Logger) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(backupResponse{path})
 	})
+	mux.HandleFunc("GET /busy", func(w http.ResponseWriter, r *http.Request) {
+		busy, err := h.Busy(r.Context())
+		if err != nil {
+			log.Error("busy: the recordings can't be read", "err", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(busyResponse{Recordings: busy})
+	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	// A snapshot that is being taken ends before the database and the
 	// event log close.
@@ -108,15 +123,53 @@ func Serve(ctx context.Context, ln net.Listener, h Handlers, log *slog.Logger) {
 	}
 }
 
+// Busy is a recording that a restart now would harm.
+type Busy struct {
+	Title   string    `json:"title"`
+	Channel string    `json:"channel"`
+	Status  string    `json:"status"` // scheduled, recording, finalizing
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end"`
+}
+
+type busyResponse struct {
+	Recordings []Busy `json:"recordings"`
+}
+
+// AskBusy asks the server on the socket at path what a restart now would
+// harm. Without a server it returns ErrNoServer.
+func AskBusy(ctx context.Context, path string) ([]Busy, error) {
+	ctx, cancel := context.WithTimeout(ctx, busyTimeout)
+	defer cancel()
+	var b busyResponse
+	if err := call(ctx, path, http.MethodGet, "/busy", &b); err != nil {
+		return nil, err
+	}
+	return b.Recordings, nil
+}
+
 // Backup asks the server on the socket at path for a snapshot, and returns
 // the database snapshot's path. Without a server it returns ErrNoServer.
 func Backup(ctx context.Context, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, backupTimeout)
 	defer cancel()
+	var b backupResponse
+	if err := call(ctx, path, http.MethodPost, "/backup", &b); err != nil {
+		return "", err
+	}
+	if b.Database == "" {
+		return "", errors.New("the server's answer has no snapshot")
+	}
+	return b.Database, nil
+}
+
+// call sends a request to the server on the socket at path, and reads its
+// answer into v. Without a server it returns ErrNoServer.
+func call(ctx context.Context, path, method, route string, v any) error {
 	// Also a path too long for a socket (Fits): then the server has none
 	// either.
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return "", ErrNoServer
+		return ErrNoServer
 	}
 	client := &http.Client{Transport: &http.Transport{
 		DisableKeepAlives: true,
@@ -124,28 +177,27 @@ func Backup(ctx context.Context, path string) (string, error) {
 			return new(net.Dialer).DialContext(ctx, "unix", path)
 		},
 	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://fibre-recorder/backup", nil)
+	req, err := http.NewRequestWithContext(ctx, method, "http://fibre-recorder"+route, nil)
 	if err != nil {
-		return "", err
+		return err
 	}
 	resp, err := client.Do(req)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) { // gone meanwhile, or left by one that is
-		return "", ErrNoServer
+		return ErrNoServer
 	}
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", err
+		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("the server: %s", strings.TrimSpace(string(body)))
+		return fmt.Errorf("the server: %s", strings.TrimSpace(string(body)))
 	}
-	var b backupResponse
-	if err := json.Unmarshal(body, &b); err != nil || b.Database == "" {
-		return "", fmt.Errorf("the server's answer: %q", body)
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("the server's answer: %q", body)
 	}
-	return b.Database, nil
+	return nil
 }

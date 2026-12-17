@@ -426,9 +426,9 @@ func TestPing(t *testing.T) {
 // lastSeq is the stream's last sequence.
 func lastSeq(t *testing.T, l *Log) uint64 {
 	t.Helper()
-	info, err := l.stream.Info(t.Context())
+	last, err := l.Last(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return info.State.LastSeq
+	return last
 }

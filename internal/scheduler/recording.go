@@ -2,12 +2,10 @@ package scheduler
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"fmt"
+	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/finalize"
@@ -32,7 +30,8 @@ const (
 	Conflict recorder.Reason = "conflict"
 )
 
-// Events the scheduler adds to the recorder's.
+// Kinds of events that clients see, besides the recorder's. The stream has
+// kinds of its own (events.go).
 const (
 	EventScheduled      recorder.EventKind = "scheduled"       // no_guide
 	EventChanged        recorder.EventKind = "changed"         // by the user
@@ -98,97 +97,33 @@ type Recording struct {
 	// alone. Both are set by view.
 	shared bool
 
+	// Of the events:
+	people    []string // the ids of those whose recording it is
+	ambiguous bool     // the guide had the programme twice when it was last looked at
+	told      int      // how many events clients see
+
 	// Of the channel's playlist: its id, the address it's from, and how many
-	// streams that allows at once (0: any number).
+	// streams that allows at once (0: any number). Set by enrich.
 	playlist, source string
 	limit            int
 	// rival is who took some of the padding away (plan).
 	rival string
-
-	stored []any // the columns as they are in the database
 }
 
-// Event is something that happened to a recording.
+// clone is a copy that can be changed without changing r.
+func (r *Recording) clone() *Recording {
+	c := *r
+	c.Reasons, c.Tracks, c.Parts = slices.Clone(r.Reasons), slices.Clone(r.Tracks), slices.Clone(r.Parts)
+	c.People, c.people = slices.Clone(r.People), slices.Clone(r.people)
+	return &c
+}
+
+// Event is something that clients see of what happened to a recording.
 type Event struct {
 	At     time.Time
 	Kind   recorder.EventKind
 	Detail json.RawMessage
 }
-
-// columns are what changes over time, in the order of values and scan.
-const columns = `title, channel_id, follow_guide, guide_start, start_at, end_at, padding_before, padding_after, asked_at,
-	effective_start, effective_end, state, waited, stopped_at, outcome, reasons, apple_playable,
-	duration_ms, bytes, tracks, parts, pending_reason, dir, started_at, finished_at`
-
-var columnNames = strings.FieldsFunc(columns, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
-
-func (r *Recording) values() []any {
-	return []any{r.Title, store.Null(r.ChannelID), r.FollowGuide, when(r.GuideStart), when(r.Start), when(r.End),
-		int64(r.PaddingBefore / time.Second), int64(r.PaddingAfter / time.Second), when(r.AskedAt),
-		when(r.EffectiveStart), when(r.EffectiveEnd), string(r.State), r.Waited, when(r.StoppedAt), string(r.Outcome),
-		list(r.Reasons), r.ApplePlayable, r.Duration.Milliseconds(), r.Bytes,
-		list(r.Tracks), list(r.Parts), r.PendingReason, r.Dir, when(r.StartedAt), when(r.FinishedAt)}
-}
-
-// when is t for a column, or NULL.
-func when(t time.Time) any {
-	if t.IsZero() {
-		return nil
-	}
-	return store.Time(t)
-}
-
-// list is v as JSON, [] if there is nothing in it.
-func list[T any](v []T) any {
-	if len(v) == 0 {
-		return "[]"
-	}
-	return document(v)
-}
-
-func document(v any) any {
-	b, err := json.Marshal(v)
-	if err != nil {
-		panic(err) // only our own types get here
-	}
-	return string(b)
-}
-
-// moment reads a time column.
-type moment struct{ t *time.Time }
-
-func (m moment) Scan(v any) (err error) {
-	*m.t = time.Time{}
-	if v == nil {
-		return nil
-	}
-	s, ok := v.(string)
-	if !ok {
-		return fmt.Errorf("a time is stored as %T", v)
-	}
-	*m.t, err = store.ParseTime(s)
-	return err
-}
-
-// parsed reads a JSON column.
-type parsed struct{ v any }
-
-func (p parsed) Scan(v any) error {
-	if v == nil {
-		return nil
-	}
-	s, ok := v.(string)
-	if !ok {
-		return fmt.Errorf("JSON is stored as %T", v)
-	}
-	return json.Unmarshal([]byte(s), p.v)
-}
-
-const selectRecording = `SELECT id, origin, channel_name, programme, created_at, updated_at, ` + columns + `,
-	(SELECT json_group_array(json_object('id', id, 'name', name)) FROM
-		(SELECT p.id, p.name FROM recording_people w JOIN people p ON p.id = w.person_id WHERE w.recording_id = r.id ORDER BY p.id)),
-	coalesce(c.playlist_id, ''), ` + sourceColumns + `
-	FROM recordings r LEFT JOIN (SELECT id AS channel, playlist_id FROM channels) c ON c.channel = r.channel_id `
 
 // sourceColumns are the source and the limit of a channel c. Playlists can
 // come to the same address one after the other: it's the same subscription,
@@ -198,104 +133,68 @@ const sourceColumns = `
 	coalesce((SELECT min(q.id) FROM playlists p JOIN playlists q ON q.url = p.url WHERE p.id = c.playlist_id), ''),
 	coalesce((SELECT min(q.connection_limit) FROM playlists p JOIN playlists q ON q.url = p.url WHERE p.id = c.playlist_id), 0)`
 
-func scan(row store.Scanner) (*Recording, error) {
-	r := &Recording{}
-	var channel sql.NullString
-	var before, after, millis int64
-	err := row.Scan(&r.ID, &r.Origin, &r.ChannelName, parsed{&r.Programme}, moment{&r.CreatedAt}, moment{&r.UpdatedAt},
-		&r.Title, &channel, &r.FollowGuide, moment{&r.GuideStart}, moment{&r.Start}, moment{&r.End}, &before, &after, moment{&r.AskedAt},
-		moment{&r.EffectiveStart}, moment{&r.EffectiveEnd}, &r.State, &r.Waited, moment{&r.StoppedAt}, &r.Outcome, parsed{&r.Reasons},
-		&r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.PendingReason, &r.Dir,
-		moment{&r.StartedAt}, moment{&r.FinishedAt}, parsed{&r.People}, &r.playlist, &r.source, &r.limit)
-	if err != nil {
-		return nil, err
-	}
-	r.ChannelID = channel.String
-	r.PaddingBefore, r.PaddingAfter = time.Duration(before)*time.Second, time.Duration(after)*time.Second
-	r.Duration = time.Duration(millis) * time.Millisecond
-	r.stored = r.values()
-	return r, nil
-}
-
-// querier is a *sql.DB or *sql.Tx.
-type querier interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
-
-// load returns a recording as it is now.
-func load(ctx context.Context, q querier, now time.Time, id string) (*Recording, error) {
-	rs, err := find(ctx, q, now, `WHERE r.id = ?`, id)
-	if err == nil && len(rs) == 0 {
-		err = ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return rs[0], nil
-}
-
-// find returns the recordings that match where, which can have an order and a
-// limit, as they are now.
-func find(ctx context.Context, q querier, now time.Time, where string, args ...any) ([]*Recording, error) {
-	rows, err := q.QueryContext(ctx, selectRecording+where, args...)
-	rs, err := store.Collect(rows, err, scan)
-	for _, r := range rs {
-		r.lapse(now)
-	}
-	return rs, err
-}
-
-// findOpen returns the recordings with something left to do.
-func findOpen(ctx context.Context, q querier, now time.Time) ([]*Recording, error) {
-	return find(ctx, q, now, `WHERE state <> 'done' ORDER BY id`)
-}
-
-func insert(ctx context.Context, tx *sql.Tx, r *Recording) error {
-	var programme any
-	if r.Programme != nil {
-		programme = document(r.Programme)
-	}
-	r.stored = r.values()
-	_, err := tx.ExecContext(ctx, `INSERT INTO recordings (id, origin, channel_name, programme, created_at, updated_at, `+columns+`)
-		VALUES (?`+strings.Repeat(", ?", 5+len(r.stored))+`)`,
-		append([]any{r.ID, string(r.Origin), r.ChannelName, programme, when(r.CreatedAt), when(r.UpdatedAt)}, r.stored...)...)
-	return err
-}
-
-// save writes r if anything has changed since it was read in this
-// transaction.
-func save(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
-	v := r.values()
-	set, args := `updated_at = ?`, []any{when(now)}
-	for i, name := range columnNames { // an index is written even if its column stays the same
-		if v[i] != r.stored[i] {
-			set += `, ` + name + ` = ?`
-			args = append(args, v[i])
-		}
-	}
-	if len(args) == 1 {
+// enrich adds to recordings what the library and the people know: their
+// channel's playlist, and with names, who they are. A recording whose
+// playlist is deleted has no channel any more.
+func (s *Scheduler) enrich(ctx context.Context, rs []*Recording, names bool) error {
+	if len(rs) == 0 {
 		return nil
 	}
-	r.stored, r.UpdatedAt = v, now
-	_, err := tx.ExecContext(ctx, `UPDATE recordings SET `+set+` WHERE id = ?`, append(args, r.ID)...)
-	return err
-}
-
-// maxEvents is how many events a recording keeps. A stream that breaks all
-// night would fill the list with the same thing over and over.
-const maxEvents = 500
-
-func addEvent(ctx context.Context, tx *sql.Tx, id string, at time.Time, kind recorder.EventKind, detail map[string]any) error {
-	var d any
-	if len(detail) > 0 {
-		d = document(detail)
+	type source struct {
+		playlist, source string
+		limit            int
 	}
-	capped := true
-	switch kind { // how it ended is always told
-	case EventStopped, EventCancelled, EventMP4Pending, EventFinished, EventFailed:
-		capped = false
+	channels := map[string]source{}
+	var ids []any
+	for _, r := range rs {
+		if r.ChannelID != "" {
+			ids = append(ids, r.ChannelID)
+		}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO recording_events (recording_id, at, kind, detail) SELECT ?1, ?2, ?3, ?4
-		WHERE NOT ?5 OR (SELECT count(*) FROM recording_events WHERE recording_id = ?1) < ?6`, id, when(at), string(kind), d, capped, maxEvents)
-	return err
+	if len(ids) > 0 {
+		rows, err := s.DB.QueryContext(ctx, `SELECT c.id, c.playlist_id, `+sourceColumns+` FROM channels c WHERE c.id IN (?`+strings.Repeat(`, ?`, len(ids)-1)+`)`, ids...)
+		if _, err := store.Collect(rows, err, func(row store.Scanner) (struct{}, error) {
+			var id string
+			var c source
+			err := row.Scan(&id, &c.playlist, &c.source, &c.limit)
+			channels[id] = c
+			return struct{}{}, err
+		}); err != nil {
+			return err
+		}
+	}
+	who := map[string]string{}
+	if names {
+		var ids []any
+		for _, r := range rs {
+			for _, p := range r.people {
+				ids = append(ids, p)
+			}
+		}
+		if len(ids) > 0 {
+			rows, err := s.DB.QueryContext(ctx, `SELECT id, name FROM people WHERE id IN (?`+strings.Repeat(`, ?`, len(ids)-1)+`)`, ids...)
+			if _, err := store.Collect(rows, err, func(row store.Scanner) (struct{}, error) {
+				var id, name string
+				err := row.Scan(&id, &name)
+				who[id] = name
+				return struct{}{}, err
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range rs {
+		c, ok := channels[r.ChannelID]
+		if !ok {
+			r.ChannelID = ""
+		}
+		r.playlist, r.source, r.limit = c.playlist, c.source, c.limit
+		if names {
+			r.People = r.People[:0]
+			for _, p := range slices.Sorted(slices.Values(r.people)) {
+				r.People = append(r.People, auth.Person{ID: p, Name: who[p]})
+			}
+		}
+	}
+	return nil
 }

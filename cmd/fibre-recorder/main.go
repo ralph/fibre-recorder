@@ -105,17 +105,6 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	return 0
 }
 
-// openExisting opens the database read-only, for commands that may run
-// alongside the server.
-func openExisting(ctx context.Context, o app.Options) (config.Config, *store.Store, error) {
-	cfg, err := app.LoadConfig(o)
-	if err != nil {
-		return cfg, nil, err
-	}
-	st, err := store.OpenExisting(ctx, cfg.DatabasePath())
-	return cfg, st, err
-}
-
 func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
 	path, err := app.Backup(ctx, o)
 	if err != nil {
@@ -147,33 +136,28 @@ func runPair(ctx context.Context, o app.Options, stdout io.Writer) error {
 }
 
 // runBusy tells update.sh whether to wait (decision 36): it prints what an
-// update now would harm, or "idle". Like pair, it reads the database, so it
-// needs neither the port nor a token.
+// update now would harm, or "idle". It asks the server through its socket,
+// so it needs neither the port nor a token.
 func runBusy(ctx context.Context, o app.Options, stdout io.Writer) error {
-	_, st, err := openExisting(ctx, o)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	now := time.Now()
-	busy, err := scheduler.Busy(ctx, st.DB(), now)
+	busy, err := app.Busy(ctx, o)
 	if err != nil {
 		return err
 	}
 	if len(busy) == 0 {
 		fmt.Fprintln(stdout, "idle")
 	}
+	now := time.Now()
 	for _, r := range busy {
 		what := "is being finished"
 		switch {
-		case r.Status() == scheduler.StatusRecording:
-			what = "records until " + r.EffectiveEnd.Local().Format("15:04")
-		case r.EffectiveStart.After(now):
-			what = "starts at " + r.EffectiveStart.Local().Format("15:04")
-		case r.Status() == scheduler.StatusScheduled:
+		case r.Status == string(scheduler.StatusRecording):
+			what = "records until " + r.End.Local().Format("15:04")
+		case r.Start.After(now):
+			what = "starts at " + r.Start.Local().Format("15:04")
+		case r.Status == string(scheduler.StatusScheduled):
 			what = "waits for room to record"
 		}
-		fmt.Fprintf(stdout, "%q (%s) %s\n", r.Title, r.ChannelName, what)
+		fmt.Fprintf(stdout, "%q (%s) %s\n", r.Title, r.Channel, what)
 	}
 	return nil
 }

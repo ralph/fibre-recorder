@@ -213,12 +213,12 @@ func TestNeverGetsAPlace(t *testing.T) {
 		b.guide("one 20:15 23:45 Film", "two 00:30 01:00 Show")
 		b.book("One 20:15 Film")
 		two := b.create(Request{ChannelID: b.channels["Two"], Start: b.at("10:00"), End: b.at("11:00")})
-		if _, err := b.st.DB().Exec(`UPDATE recordings SET start_at = ?, end_at = ? WHERE id = ?`, when(b.at("21:00")), when(b.at("22:00")), two.ID); err != nil {
-			b.Fatal(err)
-		}
+		// Where no booking can go.
+		b.happen(two, changed{Start: b.at("21:00"), End: b.at("22:00"), PaddingBefore: two.PaddingBefore, PaddingAfter: two.PaddingAfter, Asked: true},
+			planned{Effective: window{b.at("21:00"), b.at("22:00")}})
 		b.skipTo("20:00")
 		b.goTo("22:11")
-		got := b.expect(two, "failed conflict", "scheduled conflict failed")
+		got := b.expect(two, "failed conflict", "scheduled changed conflict failed")
 		if got.State != StateDone {
 			b.Errorf("%+v", got)
 		}

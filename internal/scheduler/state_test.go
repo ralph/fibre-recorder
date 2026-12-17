@@ -1,8 +1,6 @@
 package scheduler
 
 import (
-	"cmp"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -59,7 +57,8 @@ func strs[T ~string](list []T) (out []string) {
 	return out
 }
 
-// Only advance changes a state, so that steps has all there is.
+// Only an event's step changes a state (take), so that steps has all there
+// is. lapse only shows what an event will say.
 func TestOnlyAdvance(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {
@@ -70,7 +69,9 @@ func TestOnlyAdvance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := len(regexp.MustCompile(`\.State\b[^=!<>\n]* = |UPDATE recordings SET state`).FindAll(b, -1)); n > 0 && f != "state.go" || n > 1 {
+		allowed := map[string]int{"events.go": 2, "state.go": 1} // take, and booked
+
+		if n := len(regexp.MustCompile(`\.State\b[^=!<>\n]* = `).FindAll(b, -1)); n != allowed[f] {
 			t.Errorf("%s sets the state in %d places", f, n)
 		}
 	}
@@ -122,7 +123,7 @@ func TestStates(t *testing.T) {
 	}
 }
 
-// The library asks in SQL what claims says.
+// The library asks what claims says.
 func TestPlaylistInUse(t *testing.T) {
 	onBench(t, func(b *bench) {
 		var recs []*Recording
@@ -132,9 +133,7 @@ func TestPlaylistInUse(t *testing.T) {
 		b.stop()
 		var want []string
 		for i, state := range []State{StateScheduled, StateWaiting, StateRecording, StateEnding, StateJoining, StatePending, StateTidying, StateDone, StateDeleting} {
-			if _, err := b.st.DB().Exec(`UPDATE recordings SET state = ? WHERE id = ?`, string(state), recs[i].ID); err != nil {
-				b.Fatal(err)
-			}
+			b.force(recs[i], func(r *Recording) { r.State = state })
 			if b.must(recs[i]).claims() {
 				want = append(want, recs[i].ID)
 			}
@@ -384,14 +383,17 @@ func TestDeleteWhileStarting(t *testing.T) {
 		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Minute})
 		b.goTo("00:05")
 		b.stop()
-		b.s = New(b.s.Options)
-		commits := 0
-		b.s.commit = func(tx *sql.Tx) error {
-			err := tx.Commit()
-			if commits++; commits == 1 { // pass has read it, and goes on afterwards
-				err = cmp.Or(err, b.delete(r.ID))
+		var err error
+		if b.s, err = New(b.Context(), b.s.Options); err != nil {
+			b.Fatal(err)
+		}
+		writes := 0
+		b.s.wrote = func() {
+			if writes++; writes == 1 { // pass has read it, and goes on afterwards
+				if err := b.delete(r.ID); err != nil {
+					b.Error(err)
+				}
 			}
-			return err
 		}
 		if _, err := b.s.pass(b.Context()); err != nil {
 			b.Fatal(err)
