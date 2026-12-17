@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"time"
 )
@@ -162,6 +161,9 @@ func (l *Log) Restore(ctx context.Context, r io.Reader) error {
 			return fmt.Errorf("events: the snapshot: %w", err)
 		}
 	}
+	if _, ok := files[Stream+metaSuffix]; !ok {
+		return fmt.Errorf("events: the snapshot has no %s", Stream)
+	}
 	var streams []string
 	for name := range files {
 		if stream, ok := strings.CutSuffix(name, metaSuffix); ok {
@@ -170,9 +172,6 @@ func (l *Log) Restore(ctx context.Context, r io.Reader) error {
 			}
 			streams = append(streams, stream)
 		}
-	}
-	if !slices.Contains(streams, Stream) {
-		return fmt.Errorf("events: the snapshot has no %s", Stream)
 	}
 	// The empty stream Open made gives way to the one in the snapshot.
 	if err := l.js.DeleteStream(ctx, Stream); err != nil {

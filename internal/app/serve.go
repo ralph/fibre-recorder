@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -140,28 +141,24 @@ func Serve(ctx context.Context, o Options) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	snapshots := backup.Both{DB: st, Events: evlog}
-	backupDone := make(chan struct{})
-	go func() {
-		defer close(backupDone)
+	var snapshotters sync.WaitGroup
+	snapshotters.Go(func() {
 		backup.Run(ctx, clock.Real{}, snapshots, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)
-	}()
+	})
 	// Commands next to the server, such as `fibre-recorder backup`, come in
 	// here. Without the socket, they don't reach the server, but it runs.
-	controlDone := make(chan struct{})
 	if ln, err := control.Listen(cfg.SocketPath()); err != nil {
 		log.Warn("commands such as backup can't reach the server", "err", err)
-		close(controlDone)
 	} else {
-		go func() {
-			defer close(controlDone)
+		snapshotters.Go(func() {
 			control.Serve(ctx, ln, control.Handlers{Backup: func(ctx context.Context) (string, error) {
 				return backup.Once(ctx, clock.Real{}, snapshots, cfg.BackupDir(), current.Load().Backup.Keep)
 			}}, log)
-		}()
+		})
 	}
 	// Runs before the deferred Closes: no snapshot may outlive the database
 	// or the event log.
-	defer func() { cancel(); <-backupDone; <-controlDone }()
+	defer func() { cancel(); snapshotters.Wait() }()
 
 	// One egress client for every fetch: it holds the connection pools.
 	fetcher := egress.New(egress.Options{

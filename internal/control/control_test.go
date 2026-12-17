@@ -9,16 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fibre-recorder/internal/testutil/shortdir"
 )
 
-// socketPath is short: macOS allows 104 bytes, and test folders are long.
 func socketPath(t *testing.T) string {
-	dir, err := os.MkdirTemp("/tmp", "fr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return filepath.Join(dir, "fibre-recorder.sock")
+	return filepath.Join(shortdir.New(t), "fibre-recorder.sock")
 }
 
 func serve(t *testing.T, path string, h Handlers) {
@@ -91,5 +87,15 @@ func TestServeRemovesTheSocket(t *testing.T) {
 	Serve(ctx, ln, Handlers{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("socket left: %v", err)
+	}
+}
+
+func TestAPathTooLongForASocket(t *testing.T) {
+	path := filepath.Join(shortdir.New(t), strings.Repeat("x", 100), "fibre-recorder.sock")
+	if _, err := Listen(path); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("listen: %v", err)
+	}
+	if _, err := Backup(t.Context(), path); !errors.Is(err, ErrNoServer) {
+		t.Fatalf("backup: %v", err)
 	}
 }

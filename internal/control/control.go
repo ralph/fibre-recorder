@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +24,18 @@ import (
 
 // ErrNoServer is what a command gets when no server answers on the socket.
 var ErrNoServer = errors.New("no server is running")
+
+// maxPath is the longest path a socket may have: 103 bytes on macOS, a bit
+// more on Linux.
+const maxPath = 103
+
+// Fits says why there can't be a socket at path, if there can't.
+func Fits(path string) error {
+	if len(path) > maxPath {
+		return fmt.Errorf("the data folder's path is too long for the control socket: %s has %d bytes, at most %d", path, len(path), maxPath)
+	}
+	return nil
+}
 
 // Handlers are what the server does for the commands.
 type Handlers struct {
@@ -38,6 +51,9 @@ type backupResponse struct {
 // Listen opens the socket at path, in place of one a server that is gone
 // left. The caller holds the data folder's lock.
 func Listen(path string) (net.Listener, error) {
+	if err := Fits(path); err != nil {
+		return nil, err
+	}
 	if fi, err := os.Lstat(path); err == nil && fi.Mode().Type() == fs.ModeSocket {
 		os.Remove(path)
 	}
@@ -62,7 +78,7 @@ func Serve(ctx context.Context, ln net.Listener, h Handlers, log *slog.Logger) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		log.Info("backup: snapshot written", "file", path[strings.LastIndexByte(path, os.PathSeparator)+1:])
+		log.Info("backup: snapshot written", "file", filepath.Base(path))
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(backupResponse{path})
 	})
@@ -77,7 +93,8 @@ func Serve(ctx context.Context, ln net.Listener, h Handlers, log *slog.Logger) {
 // Backup asks the server on the socket at path for a snapshot, and returns
 // the database snapshot's path. Without a server it returns ErrNoServer.
 func Backup(ctx context.Context, path string) (string, error) {
-	// Also a path too long for a socket: then the server has none either.
+	// Also a path too long for a socket (Fits): then the server has none
+	// either.
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return "", ErrNoServer
 	}

@@ -48,7 +48,7 @@ func MoveDurably(from, to string, mode os.FileMode) error {
 	if err := os.Rename(from, to); err != nil {
 		return err
 	}
-	syncFolder(filepath.Dir(to))
+	SyncFolder(filepath.Dir(to))
 	return nil
 }
 
@@ -71,14 +71,14 @@ func write(path string, data []byte, mode os.FileMode, sync bool, place func(fro
 		return err
 	}
 	if sync {
-		syncFolder(filepath.Dir(path))
+		SyncFolder(filepath.Dir(path))
 	}
 	return nil
 }
 
-// syncFolder brings new names to the disk. Not every file system can do that
+// SyncFolder brings new names to the disk. Not every file system can do that
 // for a folder, and the files are there either way.
-func syncFolder(dir string) {
+func SyncFolder(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		d.Sync()
 		d.Close()

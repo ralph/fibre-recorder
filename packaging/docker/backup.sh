@@ -1,9 +1,9 @@
 #!/bin/sh
 # Fibre Recorder: packs compose.yaml and the data folder (settings, admin
 # token, a snapshot of the database and the event log) into a dated archive
-# in DESTINATION, and keeps
-# the newest KEEP (14) there. Keep it next to compose.yaml and run it once a
-# day as a scheduled task, as root. The recordings aren't in it.
+# in DESTINATION, and keeps the newest KEEP (14) there. Keep it next to
+# compose.yaml and run it once a day as a scheduled task, as root. The
+# recordings aren't in it.
 # Usage: backup.sh DESTINATION [KEEP]
 # Guide: https://github.com/ralph/fibre-recorder/blob/main/docs/guide/backup.md
 set -eu

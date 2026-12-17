@@ -3,6 +3,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,11 +11,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"fibre-recorder/internal/clock"
+	"fibre-recorder/internal/fsutil"
 )
 
 const (
@@ -58,7 +59,11 @@ type Both struct {
 // to it (EventsPath).
 func (b Both) Snapshot(ctx context.Context, dest string) error {
 	events := EventsPath(dest)
-	if err := writeNew(events, func(w io.Writer) error { return b.Events.Snapshot(ctx, w) }); err != nil {
+	var buf bytes.Buffer // a few MB for years of recordings
+	if err := b.Events.Snapshot(ctx, &buf); err != nil {
+		return err
+	}
+	if err := fsutil.WriteNew(events, buf.Bytes()); err != nil {
 		return err // fs.ErrExist too: taken this second already
 	}
 	if err := b.DB.Snapshot(ctx, dest); err != nil {
@@ -68,30 +73,6 @@ func (b Both) Snapshot(ctx context.Context, dest string) error {
 		return err
 	}
 	return nil
-}
-
-// writeNew writes path through write, all or nothing, and never replaces
-// it: then the error is fs.ErrExist.
-func writeNew(path string, write func(io.Writer) error) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp") // 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = write(f)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Link(f.Name(), path)
 }
 
 func parse(name string) (time.Time, bool) {
@@ -110,21 +91,31 @@ func parse(name string) (time.Time, bool) {
 // snapshots lists the daily snapshots in dir, oldest first. Other files
 // (such as pre-migration snapshots) are ignored.
 func snapshots(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+	names, _, err := list(dir)
+	return names, err
+}
+
+// list lists the daily database snapshots in dir and the event log's, each
+// oldest first.
+func list(dir string) (dbs, events []string, err error) {
+	entries, err := os.ReadDir(dir) // sorted by name, and so by time stamp
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	var names []string
 	for _, e := range entries {
-		if _, ok := parse(e.Name()); ok && e.Type().IsRegular() {
-			names = append(names, e.Name())
+		n := e.Name()
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if _, ok := parse(n); ok {
+			dbs = append(dbs, n)
+		} else if base, ok := strings.CutSuffix(n, eventsSuffix); ok {
+			if _, ok := parse(base + suffix); ok {
+				events = append(events, n)
+			}
 		}
 	}
-	slices.Sort(names) // the time stamp sorts chronologically
-	return names, nil
+	return dbs, events, err
 }
 
 // Newest returns the time of the newest daily snapshot, or the zero time if
@@ -144,45 +135,32 @@ func Newest(dir string) (time.Time, error) {
 // log's snapshot older than every database snapshot that is left goes too:
 // a crash between the two left it alone.
 func Rotate(dir string, keep int, protect string) error {
-	names, err := snapshots(dir)
+	dbs, events, err := list(dir)
 	if err != nil {
 		return err
 	}
-	excess := len(names) - keep
-	for _, n := range names {
-		if excess <= 0 {
-			break
-		}
-		if n == protect {
+	var kept []string
+	excess := len(dbs) - keep
+	for _, n := range dbs {
+		if excess <= 0 || n == protect {
+			kept = append(kept, n)
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, n)); err != nil {
 			return err
 		}
-		if err := os.Remove(EventsPath(filepath.Join(dir, n))); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
 		excess--
 	}
-	return removeLoneEvents(dir)
-}
-
-func removeLoneEvents(dir string) error {
-	names, err := snapshots(dir)
-	if err != nil || len(names) == 0 {
-		return err
+	if len(kept) == 0 {
+		return nil
 	}
-	oldest := EventsPath(names[0])
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		n := e.Name()
-		if _, ok := parse(strings.TrimSuffix(n, eventsSuffix) + suffix); ok && strings.HasSuffix(n, eventsSuffix) && n < oldest {
-			if err := os.Remove(filepath.Join(dir, n)); err != nil {
-				return err
-			}
+	oldest := EventsPath(kept[0])
+	for _, n := range events {
+		if n >= oldest {
+			break
+		}
+		if err := os.Remove(filepath.Join(dir, n)); err != nil {
+			return err
 		}
 	}
 	return nil

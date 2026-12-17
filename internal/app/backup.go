@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"fibre-recorder/internal/backup"
@@ -31,7 +32,11 @@ func Backup(ctx context.Context, o Options) (string, error) {
 	if !errors.Is(err, control.ErrNoServer) {
 		return path, err
 	}
-	unlock, err := lockStopped(cfg)
+	locked := fmt.Sprintf("a server is running with the data folder %s, but doesn't answer on %s", cfg.Paths.Data, cfg.SocketPath())
+	if err := control.Fits(cfg.SocketPath()); err != nil {
+		locked = "a server is running, but " + err.Error()
+	}
+	unlock, err := lockStopped(cfg, locked)
 	if err != nil {
 		return "", err
 	}
@@ -50,12 +55,12 @@ func Backup(ctx context.Context, o Options) (string, error) {
 }
 
 // lockStopped takes the data folder's lock for a command that may only run
-// while no server does.
-func lockStopped(cfg config.Config) (func(), error) {
+// while no server does. locked says what to do if one does.
+func lockStopped(cfg config.Config, locked string) (func(), error) {
 	unlock, err := fsutil.Lock(cfg.LockPath())
 	switch {
 	case errors.Is(err, fsutil.ErrLocked):
-		return nil, fmt.Errorf("a server is running with the data folder %s, but doesn't answer on %s", cfg.Paths.Data, cfg.SocketPath())
+		return nil, errors.New(locked)
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, fmt.Errorf("no data folder at %s (start the server once first)", cfg.Paths.Data)
 	case err != nil:
@@ -82,12 +87,9 @@ func Restore(ctx context.Context, o Options, snapshot string, out io.Writer) err
 	if _, err := os.Stat(snapshot); errors.Is(err, fs.ErrNotExist) && !strings.ContainsRune(snapshot, os.PathSeparator) {
 		snapshot = filepath.Join(cfg.BackupDir(), snapshot)
 	}
-	unlock, err := fsutil.Lock(cfg.LockPath())
-	switch {
-	case errors.Is(err, fsutil.ErrLocked):
-		return errors.New("stop the server first")
-	case err != nil:
-		return hint(err)
+	unlock, err := lockStopped(cfg, "stop the server first")
+	if err != nil {
+		return err
 	}
 	defer unlock()
 
@@ -101,77 +103,107 @@ func Restore(ctx context.Context, o Options, snapshot string, out io.Writer) err
 	if err != nil {
 		return fmt.Errorf("%s: %w", snapshot, err)
 	}
+	db, err := os.ReadFile(snapshot)
+	if err != nil {
+		return err
+	}
 
-	// The event log first, into a folder of its own, so that a snapshot
-	// that fails leaves the current one.
+	// Everything new goes next to what is there, and then takes its place.
+	live := cfg.DatabasePath()
+	moves := []move{
+		{"", live + "-wal"}, // they belong to the database that goes
+		{"", live + "-shm"},
+		{live + ".restoring", live},
+	}
+	defer os.Remove(live + ".restoring")
+	if err := fsutil.ReplaceDurably(live+".restoring", db, 0o600); err != nil {
+		return hint(err)
+	}
 	restoring := cfg.EventsDir() + ".restoring"
 	if err := os.RemoveAll(restoring); err != nil {
-		return err
+		return hint(err)
 	}
 	defer os.RemoveAll(restoring)
-	if f, err := os.Open(backup.EventsPath(snapshot)); errors.Is(err, fs.ErrNotExist) {
+	switch err := restoreEvents(ctx, cfg, restoring, backup.EventsPath(snapshot)); {
+	case errors.Is(err, fs.ErrNotExist):
 		fmt.Fprintf(out, "%s has no event log next to it: the event log stays as it is\n", filepath.Base(snapshot))
-	} else if err != nil {
-		return err
-	} else {
-		err := restoreEvents(ctx, cfg, restoring, f)
-		f.Close()
-		if err != nil {
-			return fmt.Errorf("%s: %w", backup.EventsPath(snapshot), err)
-		}
+	case err != nil:
+		return fmt.Errorf("%s: %w", backup.EventsPath(snapshot), err)
+	default:
+		moves = append(moves, move{restoring, cfg.EventsDir()})
 	}
-
-	// Then the database: a copy next to it, renamed into place.
-	db := cfg.DatabasePath()
-	if err := copyFile(snapshot, db+".restoring"); err != nil {
+	if err := swap(moves); err != nil {
 		return hint(err)
 	}
-	defer os.Remove(db + ".restoring")
-	for _, f := range []string{db + "-wal", db + "-shm"} { // they belong to the database that goes
-		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return hint(err)
-		}
-	}
-	if err := os.Rename(db+".restoring", db); err != nil {
-		return hint(err)
-	}
-	if _, err := os.Stat(restoring); err == nil {
-		if err := os.RemoveAll(cfg.EventsDir()); err != nil {
-			return hint(err)
-		}
-		if err := os.Rename(restoring, cfg.EventsDir()); err != nil {
-			return hint(err)
-		}
-	}
+	fsutil.SyncFolder(cfg.Paths.Data)
 	fmt.Fprintf(out, "restored %s\n", filepath.Base(snapshot))
 	return nil
 }
 
-func restoreEvents(ctx context.Context, cfg config.Config, dir string, r io.Reader) error {
+// restoreEvents restores the event log's snapshot at path into dir. Without
+// one, the error is fs.ErrNotExist.
+func restoreEvents(ctx context.Context, cfg config.Config, dir, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
 	ev, err := events.Open(ctx, events.Options{Dir: dir, Sync: cfg.Storage.Sync.Duration})
 	if err != nil {
 		return err
 	}
 	defer ev.Close()
-	return ev.Restore(ctx, r)
+	return ev.Restore(ctx, f)
 }
 
-func copyFile(from, to string) error {
-	in, err := os.Open(from)
-	if err != nil {
-		return err
+// move puts next in the place of live. Without next, live only goes.
+type move struct{ next, live string }
+
+// swap makes all moves or none. What was live is moved aside first and
+// deleted only once every move is made; if one fails, the moves made are
+// undone.
+func swap(moves []move) error {
+	type done struct {
+		m             move
+		aside, placed bool
 	}
-	defer in.Close()
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
+	var made []done
+	undo := func() {
+		for _, d := range slices.Backward(made) {
+			if d.placed {
+				os.Rename(d.m.live, d.m.next)
+			}
+			if d.aside {
+				os.Rename(d.m.live+".old", d.m.live)
+			}
+		}
 	}
-	_, err = io.Copy(out, in)
-	if err == nil {
-		err = out.Sync()
+	for _, m := range moves {
+		d := done{m: m}
+		if err := os.RemoveAll(m.live + ".old"); err != nil {
+			undo()
+			return err
+		}
+		err := os.Rename(m.live, m.live+".old")
+		d.aside = err == nil
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			undo()
+			return err
+		}
+		if m.next != "" {
+			if err := os.Rename(m.next, m.live); err != nil {
+				made = append(made, d)
+				undo()
+				return err
+			}
+			d.placed = true
+		}
+		made = append(made, d)
 	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
+	for _, d := range made {
+		if d.aside {
+			os.RemoveAll(d.m.live + ".old")
+		}
 	}
-	return err
+	return nil
 }

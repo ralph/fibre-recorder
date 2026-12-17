@@ -22,12 +22,13 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/store"
+	"fibre-recorder/internal/testutil/shortdir"
 	"fibre-recorder/internal/testutil/streams"
 )
 
 func TestServeStartsAndStops(t *testing.T) {
 	streams.NeedFFmpeg(t)
-	dir := shortTempDir(t) // the control socket's path has to fit
+	dir := shortdir.New(t) // the control socket's path has to fit
 	data := filepath.Join(dir, "config")
 	addrc := make(chan string, 1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -117,18 +118,6 @@ func TestServeStartsAndStops(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(data, "fibre-recorder.sock")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the socket stayed: %v", err)
 	}
-}
-
-// shortTempDir is a temporary folder with a short path: macOS allows 104
-// bytes for a socket's, and t.TempDir is longer there.
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "fr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
 }
 
 func TestServeRejectsBadConfig(t *testing.T) {

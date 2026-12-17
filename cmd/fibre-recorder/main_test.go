@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/store"
 )
@@ -62,7 +63,7 @@ func TestBackupCommand(t *testing.T) {
 	if filepath.Dir(path) != filepath.Join(dir, "backups") {
 		t.Errorf("snapshot at %q", path)
 	}
-	for _, f := range []string{path, strings.TrimSuffix(path, ".db") + ".events"} {
+	for _, f := range []string{path, backup.EventsPath(path)} {
 		if _, err := os.Stat(f); err != nil {
 			t.Error(err)
 		}
