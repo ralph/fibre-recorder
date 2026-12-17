@@ -2,8 +2,12 @@ package ffmpeg
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -58,7 +62,9 @@ func TestBuilder(t *testing.T) {
 	if err := b.add(packet{stream: 7, pos: 1000}); err == nil {
 		t.Error("a packet of an unknown stream")
 	}
-	b.add(packet{stream: 0, dts: 400000, size: 10, pos: 1000})
+	if err := b.add(packet{stream: 0, dts: 400000, size: 10, pos: 1000}); err != nil {
+		t.Fatal(err)
+	}
 	if err := b.add(packet{stream: 0, dts: 0, size: 1, pos: 10}); err == nil {
 		t.Error("a packet out of order")
 	}
@@ -96,13 +102,31 @@ func TestToTime(t *testing.T) {
 	}
 }
 
-func TestInitSize(t *testing.T) {
-	box := func(kind string, size int) []byte {
-		b := make([]byte, size)
-		binary.BigEndian.PutUint32(b, uint32(size))
-		copy(b[4:], kind)
-		return b
+func box(kind string, size int) []byte {
+	b := make([]byte, size)
+	binary.BigEndian.PutUint32(b, uint32(size))
+	copy(b[4:], kind)
+	return b
+}
+
+// When we shut down, ffprobe doesn't go on reading.
+func TestLayoutStops(t *testing.T) {
+	tools := tools(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	path := filepath.Join(t.TempDir(), "a.mp4")
+	if err := os.WriteFile(path, append(box("ftyp", 16), box("moov", 16)...), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := tools.Layout(ctx, path); !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+	if _, err := tools.Measure(ctx, box("ftyp", 16), []string{path}); !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+}
+
+func TestInitSize(t *testing.T) {
 	file := append(append(box("ftyp", 28), box("moov", 1231)...), box("moof", 16)...)
 	if n, err := initSize(bytes.NewReader(file)); n != 1259 || err != nil {
 		t.Errorf("%d, %v", n, err)

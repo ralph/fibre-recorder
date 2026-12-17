@@ -270,6 +270,12 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 	var bytes, samples int64
 	var length time.Duration // the runs one after the other
 	for _, r := range runs {
+		bytes += r.Bytes()
+	}
+	// Even a slow disk reads and copies a megabyte per second.
+	ctx, cancel := context.WithTimeoutCause(ctx, 10*time.Minute+time.Duration(bytes/1e6)*time.Second, errors.New("it takes too long"))
+	defer cancel()
+	for _, r := range runs {
 		dir, err := filepath.Rel(work, r.Dir)
 		if err != nil {
 			return part, layout, err
@@ -296,12 +302,9 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 		}
 		run.Length = media.End
 		in = append(in, run)
-		bytes, samples, length = bytes+r.Bytes(), samples+media.Samples, length+media.End
+		samples, length = samples+media.Samples, length+media.End
 	}
 	tracks := runs[0].Tracks
-	// Even a slow disk copies a megabyte per second.
-	ctx, cancel := context.WithTimeoutCause(ctx, 10*time.Minute+time.Duration(bytes/1e6)*time.Second, errors.New("it takes too long"))
-	defer cancel()
 	if err := f.Tools.Join(ctx, work, in, hasVideo(tracks), name); err != nil {
 		return part, layout, err
 	}

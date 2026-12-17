@@ -21,6 +21,9 @@ type Media struct {
 	Video string // an ffmpeg encoder, default libx264; "none": no video
 	Audio string // an ffmpeg encoder, default aac; "none": no audio
 	Size  string // default 320x180
+	// BFrames lets libx264 use B-frames, as broadcasts do: decode and
+	// presentation times differ.
+	BFrames bool
 	// Channels of the audio, default 2.
 	Channels int
 	// Dolby adds a second audio track in AC-3, a higher tone.
@@ -96,6 +99,9 @@ func (m Media) args() []string {
 		switch video {
 		case "libx264":
 			out = append(out, "-preset", "ultrafast", "-sc_threshold", "0")
+			if m.BFrames {
+				out = append(out, "-bf", "2")
+			}
 		case "libx265":
 			out = append(out, "-preset", "ultrafast", "-tag:v", "hvc1", "-x265-params", "keyint=25:min-keyint=25:scenecut=0:log-level=error")
 		}

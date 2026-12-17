@@ -41,6 +41,7 @@ func TestJoin(t *testing.T) {
 	tools := tools(t)
 	for name, m := range map[string]streams.Media{
 		"H.264, AAC":    {},
+		"B-frames":      {BFrames: true},
 		"H.264, AC-3":   {Audio: "ac3"},
 		"HEVC, E-AC-3":  {Video: "libx265", Audio: "eac3", Channels: 6},
 		"MPEG-2, MP2":   {Video: "mpeg2video", Audio: "mp2"},
