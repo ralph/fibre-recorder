@@ -34,15 +34,25 @@ sequence numbers, a segment cut short, an added Dolby track) stay as tests of th
 
 1. **ffmpeg gets the network, through Go** (supersedes the media part of decision 11). ffmpeg opens the stream URL
    itself, also every playlist and segment of an HLS source. It does so through a forward proxy that the recorder
-   runs on `127.0.0.1` (`-http_proxy`), and the proxy dials with the `egress` dialer. So every connection, also
-   redirects and nested playlists, is checked at connect time as now (decisions 3 and 24), and Go relays bytes it
-   doesn't look into. HTTPS goes through `CONNECT`, so TLS stays between ffmpeg and the source. ffmpeg gets
-   `-protocol_whitelist http,https,tls,tcp,httpproxy`, and nothing else (no `file`, no `rtmp`). Checked on 17 December:
-   ffmpeg 9.1 sends an HLS source's playlist and segment requests through `-http_proxy`.
-   - The proxy accepts only its own captures: a random password per capture, asked for with a `407` challenge
-     (ffmpeg answered a plain request without credentials; it sends them after a challenge, to be checked in step 1).
-   - The stream URL is in ffmpeg's arguments and its stderr. Logs, errors and events redact it as they do now
-     (no token, playlist address or media URL in a log).
+   runs on `127.0.0.1`, and the proxy dials with the `egress` dialer. So every connection, also redirects and nested
+   playlists, is checked at connect time as now (decisions 3 and 24), and Go relays bytes it doesn't look into.
+   HTTPS goes through `CONNECT`, so TLS stays between ffmpeg and the source. Checked on 17 December with ffmpeg 9.1:
+   playlist and segment requests of an HLS source go through the proxy.
+   - ffmpeg finds the proxy in its environment (`http_proxy`), not in its arguments, which other users on the host
+     can read. The environment holds nothing else but `PATH`, so no `no_proxy` lets a request past it.
+   - The proxy accepts only its own captures: a random password per capture, asked for with a `407` challenge.
+     ffmpeg sends it after the challenge, for plain requests, `CONNECT` and every HLS request (checked).
+   - **The protocol whitelist has a gap** (Codex's review of step 1, checked on 17 December): ffmpeg's HLS demuxer
+     takes any segment URL whose protocol starts with `http`, so also `httpproxy://host:port/`, which connects to
+     that address directly and sends it a `CONNECT`, past the proxy. Only an HTTP proxy there would answer, so its
+     reach is small, but it breaks "always refused". An `http://` source therefore gets `-protocol_whitelist
+     http,tcp`: every request goes to our proxy, and `httpproxy` isn't allowed (a redirect to HTTPS then fails). An
+     `https://` source needs `https,tls,httpproxy` as well, and with them the gap. **It stays a stated limit** (owner,
+     17 December 2026): the proxy stays for everything it does cover, and the gap isn't chased with an FFmpeg patch
+     or network rules. Step 4 writes it into spec §8.2 and the guide. The proxy costs next to nothing: it relayed a
+     stream at 37 Gbit/s on a Mac, about 0.1 % of a core for a 10 Mbit/s recording.
+   - Decision 24 on ffmpeg's side: `-max_redirects 5`, `-rw_timeout` for stalls, and ffmpeg's stderr is redacted
+     before it reaches a log, an error or an event (no token, playlist address or media URL in a log).
 2. **One ffmpeg process per run, Go supervises it.** It writes the run's fMP4 segments and playlist as today (`-f hls
    -hls_segment_type fmp4 -hls_segment_options use_editlist=0`, decision 28). Go reads ffmpeg's playlist and
    `-progress pipe:1`, commits segments to `run.json` and restarts ffmpeg after an error, with backoff, and with a
@@ -51,9 +61,22 @@ sequence numbers, a segment cut short, an added Dolby track) stay as tests of th
 3. **One connection to the source.** No separate ffprobe of the remote URL: ffmpeg probes the stream it records
    (decision 13's connection limit). Track selection (spec §6.2) stays as it is, applied to what ffmpeg reports.
 4. **Format changes stay a run boundary** (spec §6.3, decisions 22 and 27). The guarantee stays; who detects the
-   change moves to ffmpeg. How exactly is the one real unknown (step 4): ffmpeg's per-packet output (`-f framecrc`
-   on a second output shows new extradata as side data), its log of new streams, or a small worker on libavformat.
-   Until it is solved, sources whose format changes keep the old path.
+   change, and who cuts there, moves to ffmpeg. Tried on 17 December with ffmpeg 9.1, on MPEG-TS that changes from
+   320×180 to 640×360 and from stereo to 5.1 AAC:
+   - With `-c copy`, ffmpeg's fMP4 HLS output keeps one init segment across a change: the pictures after it are
+     640×360 under a 320×180 init, and the 5.1 audio after a stereo init comes out as errors. ffmpeg alone doesn't
+     make the run boundary.
+   - Video changes show without decoding: `-bsf:v extract_extradata` on a second output `-f framecrc` reports a
+     checksum of the parameter sets at every keyframe, and it changes exactly at the switch. Go compares strings.
+   - Audio changes give no such signal with `-c copy`; only decoding the audio (cheap) does, as a log line. Open.
+   - Cutting there: ffmpeg's segment muxer cuts the stream into pieces at every keyframe (`-f segment
+     -segment_time 0.01`), each starting with its keyframe. Go groups the pieces into runs by the checksums, and one
+     ffmpeg per run writes fMP4 from them. Two ffmpeg stages, no media in Go. Prototyped on 17 December
+     ([`research/2026-12-17-format-changes.md`](../research/2026-12-17-format-changes.md)): Go tells pieces apart by
+     comparing ffprobe's answer for each; picture changes split cleanly, an audio change one picture group late, as
+     the spec accepts today. **Decided: two stages** (owner, 17 December 2026), not one ffmpeg with a looser spec:
+     with one ffmpeg, an AAC channel change makes all audio after it undecodable until the run ends (measured both
+     ways, stereo and 5.1; AC-3 decoded fine, on AVPlayer untested).
 5. **Packed AAC goes to ffmpeg's HLS demuxer** (supersedes decision 38): it reads the ID3 timestamps itself. Codex
    checked it with ffprobe 9.1: correct for normal segments, wrong first timestamp for very short ones unless
    `-seg_format_options` probes less. Decision 38's cases become acceptance tests.
@@ -72,16 +95,40 @@ Each step is one pull request, with tests, the review round and its own decision
 one.
 
 1. **Egress proxy for ffmpeg.** `internal/egress` gets a proxy (HTTP forward and `CONNECT`) on `127.0.0.1`, per
-   capture credentials, the same policy and timeouts as the client, redacted logs. Tests with the existing fake
-   servers: allowed, refused (loopback, link-local, own addresses, DNS rebinding), redirects, `CONNECT`.
-2. **MPEG-TS over HTTP with ffmpeg reading it.** A capture backend that gives ffmpeg the URL and the proxy;
-   supervision, gaps, the end of the window, `run.json` as now. Sources with a format change still go the old way
-   until step 4. Delete what only this path used.
-3. **HLS with ffmpeg reading it**, muxed and with separate audio (TS, fMP4, packed AAC): variant choice by
-   `sources.max_height` from ffmpeg's view of the master playlist, `-live_start_index`, program date-time for the end
-   of the window. Then `internal/hls`, `source/hls.go`, `source/track.go`, `source/packed.go`, `mpegts/writer.go` go.
-4. **Format changes detected by ffmpeg.** Prototype the candidates from decision 4 against the fixtures (resolution
-   change, added Dolby track, new PMT), pick one, then `internal/mpegts` and the pipe queues go.
+   capture credentials, the same policy as the client. Tests with the existing fake servers and with ffmpeg itself.
+2. **Format changes with ffmpeg** (before any source goes the new way, so none loses the guarantee). The two stages
+   of decision 4, still fed by Go's source through a pipe as now; step 3 then only changes where stage A reads from.
+   - **Stage A** (`ffmpeg.Cut`): ffmpeg reads the MPEG-TS from its pipe and writes pieces with `-c copy -f segment
+     -segment_format mpegts` and a CSV list into `runs/cut/`, which Go reads as it grows. With video it cuts at
+     every keyframe (`-segment_time 0.01`); without, every second (radio, where every audio frame is a keyframe).
+   - **Go** probes each finished piece with ffprobe (a local file). The fingerprint is, per track the run copies,
+     codec, profile, size, sample rate, channel layout and a hash of the decoder configuration, plus the list of the
+     programme's PIDs. Converted and skipped tracks don't count (as `Splitter.Settle` does now). Another fingerprint
+     ends the run and starts the next with that piece. Whether the tracks have shown their format (silent audio,
+     spec §6.2) is read from the same answers instead of the splitter.
+   - **Stage B**: one ffmpeg per run as now; Go copies whole pieces into its stdin and deletes each once written.
+   - fMP4 HLS segments (with `EXT-X-MAP`) keep their path; they already come with their init.
+   - Tests: the recorder's fixtures (resolution change, stereo to 5.1, an added Dolby track, a new PMT, radio,
+     silent audio), then `internal/mpegts`'s splitter and `mediatime` go.
+3. **MPEG-TS over HTTP stays read by Go** (changed 17 December, after the HLS spike,
+   [`research/2026-12-17-hls-with-ffmpeg.md`](../research/2026-12-17-hls-with-ffmpeg.md)). Go has to look at the first
+   bytes to tell MPEG-TS from HLS, and some providers count connections, so it can't hang up and let ffmpeg connect
+   again. It pipes the bytes into stage A as in step 2; what it does with them is transport only. This step is left
+   with dropping Go's packet sync (ffmpeg resyncs by itself) once step 4 no longer needs `internal/mpegts`, and
+   ffmpeg's options of decision 24 for stage A's input, if any apply to a pipe.
+4. **HLS with ffmpeg reading it**, muxed and with separate audio (TS, fMP4, packed AAC). Stage A gets the master
+   URL through the egress proxy and `-map 0:p:N:u`: ffmpeg makes a programme of each variant, with its audio
+   renditions, and fetches only the chosen one's segments (after one probe segment of each). Go picks N by
+   `sources.max_height` from the master's text, which it reads anyway to know it's HLS. ffmpeg lines separate audio
+   up itself. What changes and goes into the spec:
+   - gaps inside a connection show only as ffmpeg's "skipping" log lines, not in the piece times (stage A closes
+     time jumps); they count as unknown and are measured on our clock, unless counting the lines turns out exact
+     enough;
+   - runs of HLS sources are undated (ffmpeg doesn't hand on program date-time), so the window ends by our clock;
+   - the whitelist gap of decision 1 goes into spec §8.2 and the guide;
+   - then `internal/hls` shrinks to reading a master's variants, and `source/hls.go`, `source/track.go`,
+     `source/packed.go`, `mpegts/writer.go`, with the format changes of step 2 `internal/mpegts`'s splitter and
+     `mediatime` go.
 5. **Finalize without our MP4 reader, part 1:** validation (tracks, counts, durations) with ffprobe, counts taken
    at capture time where ffmpeg reports them.
 6. **Finalize without our MP4 reader, part 2:** the byte-range index from a tool (decision 6), checked on AVPlayer and
@@ -92,7 +139,7 @@ one.
 - RTP and UDP multicast sources aren't supported today. When they come, they are ffmpeg inputs too (`udp://`,
   `rtp://`), with a source policy of their own that's off by default.
 - The HLS client's exact guarantees (resume at the next sequence number across a restart, gaps counted to the second,
-  variant pinned when URLs change) may get looser with ffmpeg's demuxer. Step 3 says what changes, and the spec
+  variant pinned when URLs change) may get looser with ffmpeg's demuxer. Step 4 says what changes, and the spec
   follows.
 - Smaller things Codex saw outside the media code (scheduler persistence, mDNS, config reflection) aren't part of
   this plan.
