@@ -454,6 +454,7 @@ func (r *Recording) info() finalize.Info {
 func (s *Scheduler) update(ctx context.Context, r *Recording, f func(u *unit, r *Recording) error) bool {
 	write := context.WithoutCancel(ctx)
 	for {
+		var now *Recording
 		err := s.write(write, byRecorder, func(u *unit) error {
 			fresh, err := u.get(r.ID)
 			if err != nil {
@@ -462,11 +463,11 @@ func (s *Scheduler) update(ctx context.Context, r *Recording, f func(u *unit, r 
 			if fresh.State == StateDeleting {
 				return ErrNotFound
 			}
-			err = f(u, fresh)
-			*r = *fresh.clone()
-			return err
+			now = fresh
+			return f(u, fresh)
 		})
 		if err == nil {
+			*r = *now // only what is written
 			return true
 		}
 		if errors.Is(err, ErrNotFound) {

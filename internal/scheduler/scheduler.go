@@ -98,7 +98,8 @@ type Finalizer interface {
 }
 
 // New returns a Scheduler, once it has read the recordings' events. It keeps
-// up with the stream until ctx ends. Run does the work.
+// up with the stream until ctx ends, which must be after Run has returned:
+// jobs write as they stop. Run does the work.
 func New(ctx context.Context, o Options) (*Scheduler, error) {
 	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, statusEvery: 5 * time.Second,
 		proj: newProjection(), append: o.Events.Append}

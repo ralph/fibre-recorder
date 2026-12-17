@@ -148,6 +148,33 @@ func Serve(ctx context.Context, o Options) error {
 	// Runs before the deferred Closes: no snapshot may outlive the database
 	// or the event log.
 	defer func() { cancel(); snapshotters.Wait() }()
+	// Commands next to the server, such as `fibre-recorder backup`, come in
+	// here. Without the socket, they don't reach the server, but it runs.
+	// busy waits for the recordings, which are read from the stream first.
+	var recordings atomic.Pointer[scheduler.Scheduler]
+	if ln, err := control.Listen(cfg.SocketPath()); err != nil {
+		log.Warn("commands such as backup can't reach the server", "err", err)
+	} else {
+		snapshotters.Go(func() {
+			control.Serve(ctx, ln, control.Handlers{
+				Backup: func(ctx context.Context) (string, error) {
+					return backup.Once(ctx, clock.Real{}, snapshots, cfg.BackupDir(), current.Load().Backup.Keep)
+				},
+				Busy: func(ctx context.Context) ([]control.Busy, error) {
+					rec := recordings.Load()
+					if rec == nil {
+						return nil, errors.New("the server is starting; ask again in a minute")
+					}
+					busy, err := rec.Busy(ctx)
+					out := make([]control.Busy, len(busy))
+					for i, r := range busy {
+						out[i] = control.Busy{Title: r.Title, Channel: r.ChannelName, Status: string(r.Status()), Start: r.EffectiveStart, End: r.EffectiveEnd}
+					}
+					return out, err
+				},
+			}, log)
+		})
+	}
 
 	// One egress client for every fetch: it holds the connection pools.
 	fetcher := egress.New(egress.Options{
@@ -166,7 +193,11 @@ func Serve(ctx context.Context, o Options) error {
 	defer func() { cancel(); <-libDone }()
 
 	sessions := playback.New(func() string { return current.Load().Paths.Recordings }, clock.Real{})
-	rec, err := scheduler.New(ctx, scheduler.Options{
+	// The scheduler follows the stream until it has stopped: what its jobs
+	// write last, as they stop, has to reach it, too.
+	following, stopFollowing := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopFollowing()
+	rec, err := scheduler.New(following, scheduler.Options{
 		DB:      st.DB(),
 		Events:  evlog,
 		Clock:   clock.Real{},
@@ -187,31 +218,10 @@ func Serve(ctx context.Context, o Options) error {
 		return err
 	}
 	lib.Recordings = rec
+	recordings.Store(rec)
 	recDone := make(chan struct{})
 	go func() { defer close(recDone); rec.Run(ctx) }()
 	defer func() { cancel(); <-recDone }()
-
-	// Commands next to the server, such as `fibre-recorder backup`, come in
-	// here. Without the socket, they don't reach the server, but it runs.
-	if ln, err := control.Listen(cfg.SocketPath()); err != nil {
-		log.Warn("commands such as backup can't reach the server", "err", err)
-	} else {
-		snapshotters.Go(func() {
-			control.Serve(ctx, ln, control.Handlers{
-				Backup: func(ctx context.Context) (string, error) {
-					return backup.Once(ctx, clock.Real{}, snapshots, cfg.BackupDir(), current.Load().Backup.Keep)
-				},
-				Busy: func(ctx context.Context) ([]control.Busy, error) {
-					busy, err := rec.Busy(ctx)
-					out := make([]control.Busy, len(busy))
-					for i, r := range busy {
-						out[i] = control.Busy{Title: r.Title, Channel: r.ChannelName, Status: string(r.Status()), Start: r.EffectiveStart, End: r.EffectiveEnd}
-					}
-					return out, err
-				},
-			}, log)
-		})
-	}
 
 	srv := &http.Server{
 		Handler: api.NewHandler(api.Deps{
