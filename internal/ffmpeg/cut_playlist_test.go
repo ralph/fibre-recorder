@@ -97,7 +97,7 @@ func TestRedact(t *testing.T) {
 		"[hls @ 0x1] Error when loading first segment 'https://tv.example/live/1.ts?token=x' and http://ada:pw@tv.example:8080/a b": "[hls @ 0x1] Error when loading first segment 'https://tv.example/••• and http://tv.example:8080/••• b",
 		// A quote may be part of an address.
 		"Error when loading first segment 'https://tv.example/it's.ts?token=x'": "Error when loading first segment 'https://tv.example/•••",
-		"Opening 'HTTP://tv.example/a.ts?token=x' for reading":                    "Opening 'http://tv.example/••• for reading",
+		"Opening 'HTTP://tv.example/a.ts?token=x' for reading":                  "Opening 'http://tv.example/••• for reading",
 	} {
 		if got := redact(line); got != want || strings.Contains(got, "token") {
 			t.Errorf("%q: %q", line, got)
