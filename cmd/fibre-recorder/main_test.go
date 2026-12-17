@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -74,22 +73,9 @@ func TestBackupCommand(t *testing.T) {
 func TestPairCommand(t *testing.T) {
 	dir := t.TempDir()
 	args := []string{"pair", "--config", filepath.Join(dir, "fibre-recorder.toml"), "--set", "paths.data=" + dir}
-	if code, _, errOut := runCmd(t, args...); code == 0 || !strings.Contains(errOut, "start the server once") {
-		t.Fatalf("pair without a database: %d %q", code, errOut)
-	}
-	st, err := store.Open(t.Context(), filepath.Join(dir, "fibre-recorder.db"), filepath.Join(dir, "backups"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close() // the server keeps running while pair writes
-	code, out, errOut := runCmd(t, args...)
-	if code != 0 || !regexp.MustCompile(`^Pairing code: \d{6}\n`).MatchString(out) {
-		t.Fatalf("exit %d, out %q, err %q", code, out, errOut)
-	}
-	var n int
-	st.DB().QueryRow(`SELECT count(*) FROM pairing_codes`).Scan(&n)
-	if n != 1 {
-		t.Errorf("%d codes in the database, want 1", n)
+	// Only a running server can take a code (decision 47).
+	if code, _, errOut := runCmd(t, args...); code == 0 || !strings.Contains(errOut, "no server is running") {
+		t.Fatalf("pair without a server: %d %q", code, errOut)
 	}
 }
 
@@ -144,7 +130,7 @@ func TestRestoreCommand(t *testing.T) {
 
 	// What happens after the snapshot is what the restore undoes.
 	appendEvent(t, dir, 1, "after")
-	st, err = store.OpenCurrent(ctx, db)
+	st, err = store.Open(ctx, db, filepath.Join(dir, "backups"))
 	if err != nil {
 		t.Fatal(err)
 	}

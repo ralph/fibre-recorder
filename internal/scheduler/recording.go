@@ -133,7 +133,7 @@ const sourceColumns = `
 	coalesce((SELECT min(q.connection_limit) FROM playlists p JOIN playlists q ON q.url = p.url WHERE p.id = c.playlist_id), 0)`
 
 // enrich adds to recordings what the library and the people know: their
-// channel's playlist, and with names, who they are. A recording whose
+// channel's playlist, and with names, who they are (decision 47f). A recording whose
 // playlist is deleted has no channel any more.
 func (s *Scheduler) enrich(ctx context.Context, rs []*Recording, names bool) error {
 	if len(rs) == 0 {
@@ -159,22 +159,6 @@ func (s *Scheduler) enrich(ctx context.Context, rs []*Recording, names bool) err
 	for _, c := range sources {
 		channels[c.id] = c
 	}
-	who := map[string]string{}
-	if names {
-		var ids []string
-		for _, r := range rs {
-			ids = append(ids, r.people...)
-		}
-		in, args := store.In(ids)
-		rows, err := s.DB.QueryContext(ctx, `SELECT id, name FROM people WHERE id IN `+in, args...)
-		people, err := store.Collect(rows, err, func(row store.Scanner) (p [2]string, err error) { return p, row.Scan(&p[0], &p[1]) })
-		if err != nil {
-			return err
-		}
-		for _, p := range people {
-			who[p[0]] = p[1]
-		}
-	}
 	for _, r := range rs {
 		c, ok := channels[r.ChannelID]
 		if !ok {
@@ -184,7 +168,7 @@ func (s *Scheduler) enrich(ctx context.Context, rs []*Recording, names bool) err
 		if names {
 			r.People = r.People[:0]
 			for _, p := range slices.Sorted(slices.Values(r.people)) {
-				r.People = append(r.People, auth.Person{ID: p, Name: who[p]})
+				r.People = append(r.People, auth.Person{ID: p, Name: s.People.Name(p)})
 			}
 		}
 	}

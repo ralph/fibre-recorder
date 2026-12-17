@@ -97,7 +97,7 @@ func TestPairRejects(t *testing.T) {
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456","device_name":"x","person_name":"Ada","admin":true}`), http.StatusBadRequest, "invalid_request")
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456"} {}`), http.StatusBadRequest, "invalid_request")
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"123456","device_name":"`+strings.Repeat("x", 70<<10)+`"}`), http.StatusRequestEntityTooLarge, "body_too_large")
-	code, _, _ := f.auth.NewPairingCode(t.Context(), "")
+	code, _, _ := f.auth.NewPairingCode("")
 	wantProblem(t, f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"","person_name":"Ada"}`), http.StatusBadRequest, "invalid_request")
 	if rec := f.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","device_name":"ok","person_name":"Ada"}`); rec.Code != http.StatusCreated {
 		t.Errorf("a bad name must not use up the code: %d %s", rec.Code, rec.Body)
@@ -134,7 +134,7 @@ func TestAuthFailuresAreLimitedAndLogged(t *testing.T) {
 func TestDevicesPagingAndETag(t *testing.T) {
 	f := newFixture(t, nil)
 	for _, name := range []string{"a", "b", "c"} {
-		code, _, _ := f.auth.NewPairingCode(t.Context(), "")
+		code, _, _ := f.auth.NewPairingCode("")
 		if _, _, err := f.auth.Pair(t.Context(), code, name, "Ada"); err != nil {
 			t.Fatal(err)
 		}
@@ -244,7 +244,7 @@ func TestProof(t *testing.T) {
 	}
 
 	// Revoked: still a proof, which says so and can't be changed to say otherwise.
-	if err := f.auth.Revoke(t.Context(), d.ID); err != nil {
+	if err := f.auth.Revoke(t.Context(), auth.Admin, d.ID); err != nil {
 		t.Fatal(err)
 	}
 	revoked := auth.ProofFor(token, "test-server-id", d.ID, "192.168.1.20:8080", nonce, true)

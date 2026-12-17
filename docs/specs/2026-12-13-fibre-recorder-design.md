@@ -69,15 +69,16 @@ SQLite in WAL mode with a busy timeout and versioned migrations. Times are store
 
 | Table | Fields | Rules |
 |---|---|---|
-| `people` | id, name, created | `admin` is there from the start. A person stays when their devices are revoked. |
 | `playlists` | id, url†, guide_url†, the playlist's own `url-tvg`†, connection_limit, refresh state for playlist and guide (last success, next due, last error, failures in a row, generation), timestamps | † never returned in full (API shows `https://host/•••`), never logged. One row per address, whoever adds it (decision 34f). |
-| `playlist_people` | playlist_id, person_id, name, `client_ref`, and the url†, guide_url† and connection_limit this person last sent | Who has which playlist, and what they call it. A known `client_ref` of the same person replaces instead of adding (decision 25); what hasn't changed since doesn't change the playlist (decision 34g). Without people, a playlist is deleted. |
+| `playlist_people` | playlist_id, person_id (a person on the stream), name, `client_ref`, and the url†, guide_url† and connection_limit this person last sent | Who has which playlist, and what they call it. A known `client_ref` of the same person replaces instead of adding (decision 25); what hasn't changed since doesn't change the playlist (decision 34g). Without people, a playlist is deleted. |
 | `channels` | id, playlist_id, position, name, number, group, logo, tvg_id, tvg_name, stream_url†, user agent and referrer from the playlist, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL (five passes, decision 25c). Missing from a refresh → `gone_at` set, row kept; back again → same id. |
 | `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day; 14 days ahead at most. No XMLTV id: identity is (channel, start, title). A guide import stages in `guide_staging`, then swaps in one short transaction (decision 25f). |
-| `devices` | id, person_id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
-| `pairing_codes` | id, person_id (who made it), code_hash, created, expires, used_at, failures | In the database so `fibre-recorder pair` works next to the running server (decision 23). |
 
 Resume positions are M2.
+
+People and their devices are on the event stream (decision 47): a person `joined` with a name; a device was `paired`
+to a person with a name and its token's hash, `seen` at most hourly, and `revoked`, which is kept. `admin` is there from
+the start, with no event. A person stays when their devices are revoked. Pairing codes live only in the server's memory.
 
 The recordings are on the event stream (decision 46, `docs/specs/2026-12-17-event-sourcing.md` §5): a booking, with
 the programme as it was then (title, subtitle, description, episode, category, image, original start and end), its
@@ -255,7 +256,7 @@ Bonjour service `_fibre-recorder._tcp`, TXT `v=1`, `id=<server id>`, `name=<name
 
   The admin token sees and may do everything in both.
 - **Before the token goes out** (decision 35): a client proves an address it reaches by plain HTTP with `POST /api/v1/proof` first, so a device at the same address in another network never gets the token.
-- **Pairing codes:** 6 digits, 5 minutes, single use, five wrong tries void the code. They exist on demand (`fibre-recorder pair`, or `POST /api/v1/pairing-codes`) and, with `exposure = "lan"` only, on first start while no device is paired (printed to the log, so a NAS user can read it in the container log). With `exposure = "internet"` there is no first-start code (decision 8, amended), and starting in that mode voids unused codes (decision 23).
+- **Pairing codes:** 6 digits, 5 minutes, single use, five wrong tries void the code. They live in the server's memory, so a restart voids them (decision 47d). They exist on demand (`fibre-recorder pair`, which asks the running server through its control socket, or `POST /api/v1/pairing-codes`) and, with `exposure = "lan"` only, on first start while no device is paired (printed to the log, so a NAS user can read it in the container log). With `exposure = "internet"` there is no first-start code (decision 8, amended), and since codes live in memory, none from an earlier LAN start is left (decision 47).
 - **`exposure = "lan"`** (default): plain HTTP allowed. Requests from public IP addresses are refused (safety net for accidental port forwarding), except from an IPv6 /64 the host is on itself: with IPv6, devices at home have global addresses in the home network's prefix (decision 18). The check uses the TCP peer address; Docker's port publishing on Linux keeps the client's address, and the docs say so.
 - **`exposure = "internet"`**: refuses to start without TLS, either `tls.cert_file`/`tls.key_file` or `trusted_proxies` (a reverse proxy terminates TLS). With `trusted_proxies` the recorder becomes **proxy-only** (decision 18, amended): every request whose TCP peer isn't a listed proxy is refused with 403 (the one exception is `/healthz` from loopback, for the container health check), and proxied requests must carry `X-Forwarded-Proto: https`. The client address is the right-most `X-Forwarded-For` entry that isn't a trusted proxy (a proxied request without one is refused with 400); the proxy must overwrite, not append to, client-supplied forwarding headers (the docs show this for DSM). So a forgotten port mapping can't become a plain-HTTP route around the proxy. The compose sample for internet mode publishes the port on `127.0.0.1` only. On Synology: DSM's reverse proxy with its Let's Encrypt certificate for a DynDNS name. Built-in ACME is M2.
 - **Reload:** `SIGHUP` validates the whole new configuration first; if it's invalid, the old one stays active and the error is logged.

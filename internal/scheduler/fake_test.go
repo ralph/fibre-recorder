@@ -42,6 +42,11 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// idsAreNames are people whose ids are their names.
+type idsAreNames struct{}
+
+func (idsAreNames) Name(id string) string { return id }
+
 // fakeNet serves playlists and guides by URL, and counts.
 type fakeNet struct {
 	mu     sync.Mutex
@@ -208,16 +213,17 @@ func (f *fakeFinalizer) Thumbnail(_ context.Context, dir string) error {
 // fakes for what records and finalizes. It starts at midnight.
 type bench struct {
 	*testing.T
-	t0   time.Time
-	dir  string
-	st   *store.Store
-	ev   *events.Log
-	net  *fakeNet
-	lib  *library.Library
-	cfg  config.Config
-	logs bytes.Buffer
-	s    *Scheduler
-	stop func()
+	t0     time.Time
+	dir    string
+	st     *store.Store
+	ev     *events.Log
+	stream *events.Writer // of the scheduler that runs now
+	net    *fakeNet
+	lib    *library.Library
+	cfg    config.Config
+	logs   bytes.Buffer
+	s      *Scheduler
+	stop   func()
 
 	list     string            // the playlist's id
 	channels map[string]string // name → id
@@ -301,15 +307,15 @@ func (b *bench) start() {
 	b.viewers = playback.New(func() string { return b.cfg.Paths.Recordings }, clock.Real{})
 	// The recordings are read for as long as the test runs: also after a
 	// stop, they can be looked at.
-	var err error
-	b.s, err = New(b.Context(), Options{DB: b.st.DB(), Events: b.ev, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
+	b.stream = events.NewWriter(b.ev)
+	b.s = New(Options{DB: b.st.DB(), Stream: b.stream, People: idsAreNames{}, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
 		Config: b.config, Library: b.lib, Fetch: b.net, Free: fsutil.Free, Finalize: b.fin, Viewers: b.viewers})
-	if err != nil {
+	if err := b.stream.Start(b.Context()); err != nil {
 		b.Fatal(err)
 	}
 	b.lib.Recordings = b.s
 	b.s.statusEvery = time.Minute
-	b.s.append = func(ctx context.Context, last uint64, c events.Commit) (uint64, error) {
+	b.stream.Append = func(ctx context.Context, last uint64, c events.Commit) (uint64, error) {
 		b.mu.Lock()
 		if b.commits > 0 {
 			b.commits--

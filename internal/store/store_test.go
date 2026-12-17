@@ -221,36 +221,6 @@ func TestSnapshot(t *testing.T) {
 	}
 }
 
-func TestOpenCurrent(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "fr.db")
-	v1 := fstest.MapFS{"001_init.sql": {Data: []byte(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`)}}
-	v2 := fstest.MapFS{"001_init.sql": v1["001_init.sql"], "002_more.sql": {Data: []byte(`CREATE TABLE a (x INTEGER);`)}}
-	if _, err := openCurrent(ctx, path, v1); err == nil {
-		t.Fatal("no database: want an error")
-	}
-	if _, err := os.Stat(path); err == nil {
-		t.Fatal("OpenCurrent created a database")
-	}
-	s, err := open(ctx, path, dir, v1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	if _, err := openCurrent(ctx, path, v2); err == nil || !strings.Contains(err.Error(), "lacks migration 002_more") {
-		t.Fatalf("older schema: got %v, want a refusal", err)
-	}
-	s, err = openCurrent(ctx, path, v1)
-	if err != nil {
-		t.Fatalf("matching schema: %v", err)
-	}
-	defer s.Close()
-	if _, err := s.DB().Exec(`INSERT INTO meta (key, value) VALUES ('k', 'v')`); err != nil {
-		t.Errorf("OpenCurrent must allow writes: %v", err)
-	}
-}
-
 func TestTimeSortsAsText(t *testing.T) {
 	a := time.Date(2026, 12, 13, 9, 5, 0, 0, time.FixedZone("CET", 3600))
 	b := a.Add(1500 * time.Millisecond)
@@ -399,5 +369,48 @@ func TestRecordingsOnTheStream(t *testing.T) {
 	var left string
 	if err := s.DB().QueryRow(`SELECT coalesce(group_concat(name), '') FROM sqlite_schema WHERE name LIKE '%recording%' OR name LIKE 'idempotency%'`).Scan(&left); err != nil || left != "" {
 		t.Errorf("%q, %v", left, err)
+	}
+}
+
+// People and devices go to the stream (decision 47): their tables go, and so
+// do the playlists of anybody but the admin, whom only the stream knows now.
+func TestPeopleOnTheStream(t *testing.T) {
+	dir := t.TempDir()
+	path, backups := filepath.Join(dir, "fr.db"), filepath.Join(dir, "backups")
+	s, err := open(t.Context(), path, backups, migrationsTo(t, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`
+		INSERT INTO people (id, name, created_at) VALUES ('ada', 'Ada', '');
+		INSERT INTO devices (id, name, token_hash, created_at, person_id) VALUES ('d1', 'Tuner', x'01', '', 'ada');
+		INSERT INTO pairing_codes (code_hash, created_at, expires_at) VALUES (x'03', '', '');
+		INSERT INTO playlists (id, url, created_at, updated_at, playlist_next_at, guide_next_at)
+			VALUES ('p1', 'http://one.example.invalid/', '', '', '', ''), ('p2', 'http://two.example.invalid/', '', '', '', '');
+		INSERT INTO playlist_people (playlist_id, person_id, name, client_ref, url, guide_url, connection_limit)
+			VALUES ('p1', 'admin', 'Mine', 'ref', 'http://one.example.invalid/', NULL, 2), ('p1', 'ada', 'Hers', NULL, 'http://one.example.invalid/', NULL, NULL),
+				('p2', 'ada', 'Ada''s', NULL, 'http://two.example.invalid/', NULL, NULL);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(t.Context(), path, backups); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for q, want := range map[string]string{
+		`SELECT coalesce(group_concat(name), '') FROM sqlite_schema WHERE name IN ('people', 'devices', 'pairing_codes', 'playlist_people_new')`: "",
+		`SELECT group_concat(id) FROM playlists`: "p1",
+		`SELECT group_concat(playlist_id || ' ' || person_id || ' ' || name || ' ' || client_ref || ' ' || connection_limit) FROM playlist_people`: "p1 admin Mine ref 2",
+		`SELECT count(*) FROM pragma_foreign_key_list('playlist_people') WHERE "table" = 'people'`:                                                 "0",
+	} {
+		var got string
+		if err := s.DB().QueryRow(q).Scan(&got); err != nil || got != want {
+			t.Errorf("%s: %q, %v; want %q", q, got, err, want)
+		}
+	}
+	// Anybody's id will do now.
+	if _, err := s.DB().Exec(`INSERT INTO playlist_people (playlist_id, person_id, name, url) VALUES ('p1', 'someone', 'X', 'http://one.example.invalid/')`); err != nil {
+		t.Error(err)
 	}
 }

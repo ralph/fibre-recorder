@@ -14,6 +14,7 @@ import (
 
 	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/playback"
@@ -383,8 +384,10 @@ func TestDeleteWhileStarting(t *testing.T) {
 		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Minute})
 		b.goTo("00:05")
 		b.stop()
-		var err error
-		if b.s, err = New(b.Context(), b.s.Options); err != nil {
+		o := b.s.Options
+		o.Stream = events.NewWriter(b.ev)
+		b.s = New(o)
+		if err := o.Stream.Start(b.Context()); err != nil {
 			b.Fatal(err)
 		}
 		open, now, err := b.s.decide(b.Context())

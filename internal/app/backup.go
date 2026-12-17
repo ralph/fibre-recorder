@@ -62,12 +62,34 @@ func Busy(ctx context.Context, o Options) ([]control.Busy, error) {
 	if !errors.Is(err, control.ErrNoServer) {
 		return busy, err
 	}
-	unlock, err := lockStopped(cfg, notAnswering(cfg))
+	return nil, noServer(cfg)
+}
+
+// Pair asks the running server for a pairing code (decision 47). Only a
+// running server can take one, so without one there is none.
+func Pair(ctx context.Context, o Options) (string, time.Time, error) {
+	cfg, err := LoadConfig(o)
 	if err != nil {
-		return nil, err
+		return "", time.Time{}, err
 	}
-	unlock()
-	return nil, nil
+	code, expires, err := control.Pair(ctx, cfg.SocketPath())
+	if !errors.Is(err, control.ErrNoServer) {
+		return code, expires, err
+	}
+	if err := noServer(cfg); err != nil {
+		return "", time.Time{}, err
+	}
+	return "", time.Time{}, errors.New("no server is running with this data folder: start it, then ask for a code again")
+}
+
+// noServer makes sure that no server runs, after its socket didn't answer:
+// one that runs, but without a socket, is an error.
+func noServer(cfg config.Config) error {
+	unlock, err := lockStopped(cfg, notAnswering(cfg))
+	if err == nil {
+		unlock()
+	}
+	return err
 }
 
 // notAnswering says that a server runs, but has no socket for commands.

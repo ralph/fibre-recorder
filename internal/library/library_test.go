@@ -859,7 +859,7 @@ func TestClientRefAtCapUpdates(t *testing.T) {
 		t.Errorf("one more: %v", err)
 	}
 	// What is there already can be had by somebody else.
-	if _, created, err := f.lib.Add(ctx, f.person(t, "Ada"), Input{Name: ptr("C"), URL: ptr(plURL)}); err != nil || created {
+	if _, created, err := f.lib.Add(ctx, "Ada", Input{Name: ptr("C"), URL: ptr(plURL)}); err != nil || created {
 		t.Errorf("%v, %v", created, err)
 	}
 }
@@ -887,19 +887,10 @@ func TestSameNamedChannelsKeepTheirURLs(t *testing.T) {
 	}
 }
 
-// person makes a person, whose id is the name.
-func (f *fixture) person(t *testing.T, name string) string {
-	t.Helper()
-	if _, err := f.lib.db.Exec(`INSERT INTO people (id, name, created_at) VALUES (?1, ?1, '')`, name); err != nil {
-		t.Fatal(err)
-	}
-	return name
-}
-
 func TestSharedPlaylist(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
-	ada, ben := f.person(t, "ada"), f.person(t, "ben")
+	ada, ben := "ada", "ben" // people are on the stream: here only ids
 	const newURL, otherGuide = plURL + "&new=1", guideURL + "&other=1"
 	add := func(by string, in Input, created bool) Playlist {
 		t.Helper()
@@ -1059,7 +1050,7 @@ func TestSharedPlaylist(t *testing.T) {
 func TestOwnLibrary(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
-	ada, ben := f.person(t, "ada"), f.person(t, "ben")
+	ada, ben := "ada", "ben" // people are on the stream: here only ids
 	p, _, err := f.lib.Add(ctx, ada, Input{Name: ptr("A"), URL: ptr(plURL), GuideURL: ptr(guideURL)})
 	if err != nil {
 		t.Fatal(err)
