@@ -56,7 +56,12 @@ jobs:
           go-version-file: go.mod
           check-latest: true
       - run: ffmpeg -version | head -1
-      - run: go test -race ./...
+      # The recorder's live tests replay streams faster than real time and
+      # need the machine to themselves: with the other packages encoding
+      # test media at the same time, ffmpeg falls behind and the recorder
+      # drops input, as it must live.
+      - run: go test -race $(go list ./... | grep -v /internal/recorder$)
+      - run: go test -race ./internal/recorder
       - name: Everything that can happen to a recording, three steps deep
         run: go test ./internal/scheduler -run TestExplore
         env:
