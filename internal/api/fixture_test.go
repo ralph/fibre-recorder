@@ -46,6 +46,7 @@ type fixture struct {
 	net    fakeNet
 	events *events.Log
 	stream *events.Writer
+	done   chan struct{} // closed: the server stops
 	rec    *scheduler.Scheduler
 }
 
@@ -76,7 +77,7 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(tokenFile)
-	f := &fixture{admin: strings.TrimSpace(string(raw)), clk: clock.NewFake(t0), cfg: config.Defaults("linux", "")}
+	f := &fixture{admin: strings.TrimSpace(string(raw)), clk: clock.NewFake(t0), cfg: config.Defaults("linux", ""), done: make(chan struct{})}
 	f.cfg.Paths.Recordings = dir
 	f.cfg.Name = "Test Recorder"
 	if change != nil {
@@ -99,6 +100,7 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	if err := f.stream.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	f.rec.StartFeed()
 	f.lib.Recordings = f.rec
 	f.h = NewHandler(Deps{
 		DB:         st,
@@ -112,6 +114,7 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 		Limiter:    auth.NewLimiter(f.clk),
 		Config:     func() *config.Config { return &f.cfg },
 		ServerID:   "test-server-id",
+		Done:       f.done,
 		Log:        log,
 		LocalNetworks: func() []netip.Prefix {
 			return []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("2001:db8:1:2::/64")}

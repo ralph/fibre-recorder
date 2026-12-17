@@ -31,6 +31,8 @@ type Deps struct {
 	Clock      clock.Clock
 	// LocalNetworks are the networks the host is on; nil: its interfaces'.
 	LocalNetworks func() []netip.Prefix
+	// Done is closed when the server stops: event channels end then.
+	Done <-chan struct{}
 }
 
 type server struct {
@@ -64,6 +66,7 @@ func (s *server) routes() []route {
 		{"POST", "/api/v1/pair", pairing, s.pair},
 		{"POST", "/api/v1/proof", pairing, s.proof},
 		{"GET", "/api/v1/info", token, s.info},
+		{"GET", "/api/v1/events", token, s.events},
 		{"POST", "/api/v1/pairing-codes", token, s.newPairingCode},
 		{"GET", "/api/v1/devices", token, s.listDevices},
 		{"DELETE", "/api/v1/devices/{id}", token, s.revokeDevice},

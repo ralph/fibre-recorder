@@ -24,6 +24,7 @@ type projection struct {
 	keys    map[key]booking
 	// gone are the recordings that are deleted, but still on the stream.
 	gone map[string]bool
+	feed *feed
 }
 
 // key is somebody's idempotency key.
@@ -37,7 +38,7 @@ type booking struct {
 }
 
 func newProjection() *projection {
-	return &projection{recs: map[string]*Recording{}, history: map[string][]Event{}, keys: map[key]booking{}, gone: map[string]bool{}}
+	return &projection{recs: map[string]*Recording{}, history: map[string][]Event{}, keys: map[key]booking{}, gone: map[string]bool{}, feed: newFeed()}
 }
 
 // apply takes over a commit. Events about what it doesn't know, a recording
@@ -45,6 +46,22 @@ func newProjection() *projection {
 func (p *projection) apply(c events.Commit) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// For the feed: which recording changed (a commit is about one thing),
+	// and whose it was before or after, so that somebody who leaves it
+	// hears that too. Under p.mu, so that who reads a change sees it.
+	changed, who := "", []string(nil)
+	if c.Events[0].Topic == topic {
+		changed = c.Events[0].ID
+	}
+	if r := p.recs[changed]; r != nil {
+		who = slices.Clone(r.people)
+	}
+	defer func() {
+		if r := p.recs[changed]; r != nil {
+			who = append(who, r.people...)
+		}
+		p.feed.note(c.Seq, changed, who)
+	}()
 	for _, ev := range c.Events {
 		if ev.Topic != topic {
 			continue
