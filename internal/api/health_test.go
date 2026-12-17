@@ -71,6 +71,9 @@ func TestReadyzNeedsAFolder(t *testing.T) {
 	if code, body := get(t, healthHandler(fakeDB{}, file), "/readyz"); code != http.StatusServiceUnavailable {
 		t.Errorf("recordings path is a file: got %d %s", code, body)
 	}
+	if os.Geteuid() == 0 {
+		return // root enters any folder (CI runs the tests in a container)
+	}
 	noSearch := t.TempDir()
 	if err := os.Chmod(noSearch, 0o200); err != nil { // writable, but can't be entered
 		t.Fatal(err)

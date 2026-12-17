@@ -60,9 +60,10 @@ In this order, so that nobody else can start a release once the secrets are ther
 
 ## The image's base
 
-`Dockerfile` names the exact Debian and Go images. Update both before a release, so that it has the latest security fixes:
+`Dockerfile` names the base images by tag, without a digest (decision 43): `debian:forky-slim` and `golang:1.27-trixie`. Every release build pulls their current state, with the latest security fixes and ffmpeg. Before a release, check which ffmpeg the image gets (the recorder needs 9.1 or later):
 
 ```bash
-docker buildx imagetools inspect debian:trixie-slim --format '{{json .Manifest.Digest}}'
-docker buildx imagetools inspect golang:1.27-trixie --format '{{json .Manifest.Digest}}'
+docker run --rm debian:forky-slim sh -c 'apt-get update -q >/dev/null && apt-cache policy ffmpeg | sed -n 3p'
 ```
+
+When Debian 14 is released, forky stays the tag until the next codename is worth moving to.
