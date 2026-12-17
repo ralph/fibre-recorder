@@ -3,7 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"database/sql"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,10 +22,14 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/egress"
+	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/playback"
+	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/scheduler"
 	"fibre-recorder/internal/store"
+
+	"github.com/google/uuid"
 )
 
 // lanClient is a private address: the default exposure "lan" lets it in.
@@ -32,15 +38,16 @@ const lanClient = "192.168.1.10:50000"
 var t0 = time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
 
 type fixture struct {
-	h     http.Handler
-	admin string // the admin token
-	auth  *auth.Store
-	clk   *clock.Fake
-	cfg   config.Config
-	logs  bytes.Buffer
-	lib   *library.Library
-	net   fakeNet
-	db    *sql.DB
+	h      http.Handler
+	admin  string // the admin token
+	auth   *auth.Store
+	clk    *clock.Fake
+	cfg    config.Config
+	logs   bytes.Buffer
+	lib    *library.Library
+	net    fakeNet
+	events *events.Log
+	rec    *scheduler.Scheduler
 }
 
 // fakeNet serves bodies by URL to the library; a missing URL is a 404.
@@ -71,7 +78,6 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	}
 	raw, _ := os.ReadFile(tokenFile)
 	f := &fixture{admin: strings.TrimSpace(string(raw)), clk: clock.NewFake(t0), cfg: config.Defaults("linux", "")}
-	f.db = st.DB()
 	f.cfg.Paths.Recordings = dir
 	f.cfg.Name = "Test Recorder"
 	if change != nil {
@@ -82,13 +88,24 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	f.net = fakeNet{}
 	f.lib = library.New(st.DB(), f.clk, f.net, func() *config.Config { return &f.cfg }, log)
 	sessions := playback.New(func() string { return dir }, f.clk)
+	ev, err := events.Open(t.Context(), events.Options{Dir: filepath.Join(dir, "events")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ev.Close)
+	f.events = ev
+	// It isn't running: bookings stay what they are.
+	f.rec, err = scheduler.New(t.Context(), scheduler.Options{DB: st.DB(), Events: ev, Clock: f.clk, Log: log, Config: func() *config.Config { return &f.cfg }, Library: f.lib, Viewers: sessions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.lib.Recordings = f.rec
 	f.h = NewHandler(Deps{
-		DB:      st,
-		Events:  fakeDB{},
-		Auth:    f.auth,
-		Library: f.lib,
-		// It isn't running: bookings stay what they are.
-		Recordings: scheduler.New(scheduler.Options{DB: st.DB(), Clock: f.clk, Log: log, Config: func() *config.Config { return &f.cfg }, Library: f.lib, Viewers: sessions}),
+		DB:         st,
+		Events:     fakeDB{},
+		Auth:       f.auth,
+		Library:    f.lib,
+		Recordings: f.rec,
 		Playback:   sessions,
 		Clock:      f.clk,
 		Admin:      admin,
@@ -144,4 +161,46 @@ func (f *fixture) pair(t *testing.T, person string) (auth.Device, string) {
 		t.Fatal(err)
 	}
 	return d, token
+}
+
+// happen writes a recording's events on the stream, kind and data, as if the
+// scheduler had: it doesn't run here.
+func (f *fixture) happen(t *testing.T, id string, kindsAndData ...string) {
+	t.Helper()
+	c := events.Commit{ID: uuid.Must(uuid.NewV7()).String(), By: "recorder", At: f.clk.Now()}
+	for i := 0; i < len(kindsAndData); i += 2 {
+		c.Events = append(c.Events, events.Event{Topic: "recording", ID: id, Kind: kindsAndData[i], Data: json.RawMessage(kindsAndData[i+1])})
+	}
+	last, err := f.events.Last(t.Context())
+	if err == nil {
+		_, err = f.events.Append(t.Context(), last, c)
+	}
+	if err == nil {
+		err = f.rec.Sync(t.Context())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// lifeTo is what a recording that has media goes through to a state.
+func lifeTo(state scheduler.State, outcome recorder.Outcome, dir string) []string {
+	media := []string{"media", `{"tracks":[{}]}`}
+	began := slices.Concat(media, []string{"began", `{"dir":` + strconv.Quote(dir) + `}`})
+	if outcome == recorder.Failed {
+		return slices.Concat(began, []string{"failed", `{"reasons":["source_unavailable"]}`})
+	}
+	joining := slices.Concat(began, []string{"ended", `{}`, "captured", `{"outcome":"` + string(outcome) + `","tracks":[{}]}`})
+	tidying := slices.Concat(joining, []string{"finished", `{}`, "made", `{"parts":[{}]}`})
+	done := slices.Concat(tidying, []string{"tidied", `{}`})
+	return map[scheduler.State][]string{
+		scheduler.StateWaiting:   slices.Concat(media, []string{"blocked", `{}`}),
+		scheduler.StateRecording: began,
+		scheduler.StateEnding:    slices.Concat(began, []string{"stopped", `{}`}),
+		scheduler.StateJoining:   joining,
+		scheduler.StatePending:   slices.Concat(joining, []string{"finished", `{}`, "deferred", `{"reason":"no_space"}`}),
+		scheduler.StateTidying:   tidying,
+		scheduler.StateDone:      done,
+		scheduler.StateDeleting:  slices.Concat(done, []string{"deleting", `{}`}),
+	}[state]
 }

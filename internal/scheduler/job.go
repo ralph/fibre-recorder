@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
@@ -125,7 +124,7 @@ func (s *Scheduler) start(ctx context.Context, r *Recording, end time.Time, src 
 		select {
 		case events <- e:
 		default:
-			s.Log.Warn("an event is lost: the database is too slow", "recording", id, "kind", e.Kind)
+			s.Log.Warn("an event is lost: the disk is too slow", "recording", id, "kind", e.Kind)
 		}
 	}})
 	return liveCapture{c, events, cancel}
@@ -156,23 +155,27 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (don
 		if over {
 			res = c.Result()
 			status = res.Status
+		} else if len(batch) == 0 && !r.newMedia(status) {
+			continue // nothing to store
 		}
-		ok := s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
+		ok := s.update(ctx, r, func(u *unit, r *Recording) error {
 			for _, e := range batch {
-				if err := addEvent(ctx, tx, r.ID, e.At, e.Kind, e.Detail); err != nil {
+				if err := u.emit(r, noted{e.At, e.Kind, e.Detail}); err != nil {
 					return err
 				}
 			}
-			r.progress(status)
+			if err := r.progress(u, status); err != nil {
+				return err
+			}
 			again = false
 			if !over || res.Interrupted {
 				return nil
 			}
-			if r.State == StateRecording && r.EffectiveEnd.After(res.End) && now.Before(r.EffectiveEnd) {
+			if r.State == StateRecording && r.EffectiveEnd.After(res.End) && u.now.Before(r.EffectiveEnd) {
 				again = true
 				return nil
 			}
-			return s.captured(ctx, tx, r, res, now)
+			return s.captured(u, r, res)
 		})
 		if !ok {
 			c.cancel()
@@ -187,27 +190,33 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (don
 	}
 }
 
-// progress takes over what there is so far.
-func (r *Recording) progress(s recorder.Status) {
-	if s.Tracks == nil {
-		return
+// progress takes over the tracks there are so far, if they changed. How long
+// it is, and how big, isn't stored until it's over.
+func (r *Recording) progress(u *unit, s recorder.Status) error {
+	if !r.newMedia(s) {
+		return nil
 	}
-	r.ApplePlayable = s.ApplePlayable
-	r.Duration, r.Bytes, r.Tracks = s.Duration, s.Bytes, s.Tracks
+	return u.emit(r, media{s.Tracks, s.ApplePlayable})
+}
+
+// newMedia reports whether a capture has other tracks than a recording
+// knows of.
+func (r *Recording) newMedia(s recorder.Status) bool {
+	return s.Tracks != nil && (!slices.Equal(s.Tracks, r.Tracks) || s.ApplePlayable != r.ApplePlayable)
 }
 
 // captured stores how a capture ended.
-func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res recorder.Result, now time.Time) error {
+func (s *Scheduler) captured(u *unit, r *Recording, res recorder.Result) error {
 	stopped := !r.StoppedAt.IsZero()
 	if res.Outcome == recorder.Failed {
 		if stopped {
-			return callOff(ctx, tx, r, now)
+			return u.emit(r, cancelled{})
 		}
-		detail := map[string]any{}
+		why := ""
 		if res.Err != nil {
-			detail["error"] = res.Err.Error()
+			why = res.Err.Error()
 		}
-		return s.fail(ctx, tx, r, now, res.Reasons[0], detail)
+		return s.fail(u, r, res.Reasons[0], why)
 	}
 	reasons := slices.Clone(res.Reasons)
 	if i := slices.Index(reasons, recorder.LateStart); i >= 0 && r.Waited {
@@ -221,15 +230,17 @@ func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res 
 	if late := r.EffectiveEnd.Sub(res.End); !stopped && late > 0 && res.Missing+late > s.Config().Recording.GapTolerance.Duration && !slices.Contains(reasons, recorder.Gaps) {
 		reasons = append(reasons, recorder.Gaps)
 	}
+	r.live(res.Status)
+	e := capturedFrom(r, r.Outcome, r.Reasons)
 	// After a restart the runs are judged again, but they don't tell
 	// everything: why it ended, for one.
 	if r.Outcome != recorder.Partial {
-		r.Outcome, r.Reasons = recorder.Completed, reasons
+		e.Outcome, e.Reasons = recorder.Completed, reasons
 		if len(reasons) > 0 {
-			r.Outcome = recorder.Partial
+			e.Outcome = recorder.Partial
 		}
 	}
-	return r.advance(stepCapture)
+	return u.emit(r, e)
 }
 
 // removeEmpty deletes the folder of a recording without media.
@@ -252,10 +263,12 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 		if r.Outcome != "" {
 			return true
 		}
-		// The database is an older copy: the files know more.
-		return s.update(ctx, r, func(context.Context, *sql.Tx, time.Time) error {
-			r.Outcome, r.Reasons = info.Outcome, info.Reasons
-			return r.advance(stepCapture)
+		// The stream is an older copy: the files know more.
+		return s.update(ctx, r, func(u *unit, r *Recording) error {
+			if len(r.Tracks) == 0 { // the stream may be older than the media, too
+				r.Tracks, r.ApplePlayable = info.Tracks()
+			}
+			return u.emit(r, capturedFrom(r, info.Outcome, info.Reasons))
 		})
 	}
 	if r.PlaybackAvailable() { // there was media, so there has to be a folder
@@ -294,20 +307,17 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 		s.lost(ctx, r, "the recording's media is missing")
 		return false
 	}
-	return s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
-		r.progress(res.Status)
+	return s.update(ctx, r, func(u *unit, r *Recording) error {
 		if r.State == StatePending {
-			return nil // it has its outcome; only the files are missing
+			return r.progress(u, res.Status) // it has its outcome; only the files are missing
 		}
-		return s.captured(ctx, tx, r, res, now)
+		return s.captured(u, r, res)
 	})
 }
 
 // lost gives up on a recording whose media is gone.
 func (s *Scheduler) lost(ctx context.Context, r *Recording, why string) {
-	s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
-		return s.fail(ctx, tx, r, now, recorder.Internal, map[string]any{"error": why})
-	})
+	s.update(ctx, r, func(u *unit, r *Recording) error { return s.fail(u, r, recorder.Internal, why) })
 }
 
 // finish makes the recording's files and cleans up.
@@ -320,13 +330,7 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 				reason = "no_space"
 			}
 			// It can be played as it is.
-			s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
-				if err := r.settle(ctx, tx, now, stepDefer); err != nil {
-					return err
-				}
-				r.PendingReason = reason
-				return addEvent(ctx, tx, r.ID, now, EventMP4Pending, map[string]any{"reason": reason})
-			})
+			s.update(ctx, r, func(u *unit, r *Recording) error { return r.settle(u, deferred{reason}) })
 		}})
 		if errors.Is(err, finalize.ErrNoMedia) {
 			s.lost(ctx, r, "the recording's media is missing")
@@ -335,9 +339,8 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 		if err != nil {
 			return // interrupted
 		}
-		if !s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
-			r.Parts, r.Duration, r.Bytes, r.PendingReason = info.Parts, info.Duration(), info.Bytes(), ""
-			return r.settle(ctx, tx, now, stepJoin)
+		if !s.update(ctx, r, func(u *unit, r *Recording) error {
+			return r.settle(u, made{info.Parts, info.Duration(), info.Bytes()})
 		}) {
 			return
 		}
@@ -367,23 +370,18 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 	if failed {
 		return
 	}
-	s.update(ctx, r, func(context.Context, *sql.Tx, time.Time) error { return r.advance(stepTidy) })
+	s.update(ctx, r, func(u *unit, r *Recording) error { return u.emit(r, tidied{}) })
 }
 
 // settle takes a step out of StateJoining: from now on, the recording shows
 // its outcome.
-func (r *Recording) settle(ctx context.Context, tx *sql.Tx, now time.Time, next step) error {
-	if r.State != StateJoining {
-		return r.advance(next) // it does already
+func (r *Recording) settle(u *unit, next stepper) error {
+	if r.State == StateJoining {
+		if err := u.emit(r, finished{r.Reasons}); err != nil {
+			return err
+		}
 	}
-	if err := r.conclude(next, r.Outcome, now); err != nil {
-		return err
-	}
-	var detail map[string]any
-	if len(r.Reasons) > 0 {
-		detail = map[string]any{"reasons": r.Reasons}
-	}
-	return addEvent(ctx, tx, r.ID, now, EventFinished, detail)
+	return u.emit(r, next)
 }
 
 // erase has a recording's files deleted, and then the recording. The job
@@ -426,10 +424,20 @@ func (s *Scheduler) remove(r *Recording) error {
 		}
 	}
 	ctx := context.Background() // the files are gone
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM recordings WHERE id = ? AND state = ?`, r.ID, string(StateDeleting))
-		return err
+	err := s.write(ctx, byRecorder, func(u *unit) error {
+		r, err := u.get(r.ID)
+		if err != nil || r.State != StateDeleting {
+			return err
+		}
+		return u.emit(r, deleted{})
 	})
+	if errors.Is(err, ErrNotFound) {
+		err = nil
+	}
+	if err == nil {
+		s.purgeLater(ctx)
+	}
+	return err
 }
 
 // info describes the recording for its folder.
@@ -442,33 +450,43 @@ func (r *Recording) info() finalize.Info {
 	return i
 }
 
-// update changes a recording in the database and in r. f gets it as it is
-// now. If the database can't be written, it's tried again: what a capture
+// update changes a recording, on the stream and in r. f gets it as it is
+// now. If the stream can't be written, it's tried again: what a capture
 // came to mustn't get lost. It returns false if the recording is gone or is
 // being deleted, or if ctx ended first; the first try is made even then.
-func (s *Scheduler) update(ctx context.Context, r *Recording, f func(ctx context.Context, tx *sql.Tx, now time.Time) error) bool {
+func (s *Scheduler) update(ctx context.Context, r *Recording, f func(u *unit, r *Recording) error) bool {
 	write := context.WithoutCancel(ctx)
+	unsure := false
 	for {
-		now := s.now()
-		err := s.tx(write, func(tx *sql.Tx) error {
-			fresh, err := load(write, tx, now, r.ID)
+		var now *Recording
+		err := s.write(write, byRecorder, func(u *unit) error {
+			fresh, err := u.get(r.ID)
 			if err != nil {
 				return err
 			}
-			if *r = *fresh; r.State == StateDeleting {
+			if fresh.State == StateDeleting {
 				return ErrNotFound
 			}
-			if err := f(write, tx, now); err != nil {
-				return err
-			}
-			return save(write, tx, r, now)
+			now = fresh
+			return f(u, fresh)
 		})
 		if err == nil {
+			*r = *now // only what is written
 			return true
 		}
 		if errors.Is(err, ErrNotFound) {
 			return false
 		}
+		if errors.Is(err, ErrState) && unsure {
+			// The try before was written after all: what it decided is
+			// past now.
+			if now := s.proj.get(r.ID); now != nil {
+				*r = *now
+				return true
+			}
+			return false
+		}
+		unsure = unsure || errors.Is(err, errUnsure)
 		s.Log.Error("a recording can't be stored", "recording", r.ID, "err", err)
 		if errors.Is(err, ErrState) {
 			return false // trying again won't help

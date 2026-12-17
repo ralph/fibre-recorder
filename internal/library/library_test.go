@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -56,6 +57,7 @@ func (f *fakeNet) Fetch(ctx context.Context, req egress.Request) (*egress.Respon
 
 type fixture struct {
 	lib  *Library
+	recs *fakeRecordings
 	net  *fakeNet
 	clk  *clock.Fake
 	logs *bytes.Buffer
@@ -72,7 +74,28 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(func() { st.Close() })
 	f := &fixture{net: &fakeNet{bodies: map[string][]byte{}}, clk: clock.NewFake(t0), logs: &bytes.Buffer{}, cfg: config.Defaults("linux", "")}
 	f.lib = New(st.DB(), f.clk, f.net, func() *config.Config { return &f.cfg }, slog.New(slog.NewTextHandler(f.logs, nil)))
+	f.recs = &fakeRecordings{claims: map[string][]Claim{}}
+	f.lib.Recordings = f.recs
 	return f
+}
+
+// fakeRecordings are the recordings that need a playlist's channels.
+type fakeRecordings struct{ claims map[string][]Claim }
+
+func (r *fakeRecordings) Hold(_ context.Context, playlist string, f func(claims []Claim) error) error {
+	return f(r.claims[playlist])
+}
+
+// claim has a recording need a playlist's channels.
+func (r *fakeRecordings) claim(playlist, id string, people ...string) {
+	r.claims[playlist] = append(r.claims[playlist], Claim{id, people})
+}
+
+// over has a recording need nothing any more.
+func (r *fakeRecordings) over(id string) {
+	for p, cs := range r.claims {
+		r.claims[p] = slices.DeleteFunc(cs, func(c Claim) bool { return c.ID == id })
+	}
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -512,41 +535,25 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
-// recording puts a recording of a channel into the database.
-func (f *fixture) recording(t *testing.T, id, channel, state string, end time.Time) {
-	t.Helper()
-	if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
-		asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', ?, ?, '', '')`,
-		id, channel, store.Time(end), state); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Recordings that are scheduled or running keep their playlist; others
 // outlive it.
 func TestDeleteWithRecordings(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	p := f.add(t)
-	f.net.set(plURL, list1)
-	f.lib.RefreshPlaylist(ctx, p.ID)
-	channel := f.channels(t, p.ID)["One"].ID
-	for i, state := range []string{"scheduled", "waiting", "recording", "ending", "done", "recording"} { // the last one is over
-		f.recording(t, string(rune('a'+i)), channel, state, t0.Add(time.Duration(5-i)*time.Hour))
+	for _, id := range []string{"a", "b", "c"} {
+		f.recs.claim(p.ID, id)
 	}
+	f.recs.claim("other", "d")
 	var used *InUseError
 	if err := f.lib.Delete(ctx, auth.Admin, p.ID); !errors.As(err, &used) || strings.Join(used.Recordings, " ") != "a b c" {
 		t.Errorf("%v", err)
 	}
-	if _, err := f.lib.db.Exec(`DELETE FROM recordings WHERE id IN ('a', 'b', 'c')`); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"a", "b", "c"} {
+		f.recs.over(id)
 	}
 	if err := f.lib.Delete(ctx, auth.Admin, p.ID); err != nil {
 		t.Fatal(err)
-	}
-	var n int
-	if err := f.lib.db.QueryRow(`SELECT count(*) FROM recordings WHERE channel_id IS NULL`).Scan(&n); err != nil || n != 3 {
-		t.Errorf("%d recordings left, %v", n, err)
 	}
 }
 
@@ -991,12 +998,8 @@ func TestSharedPlaylist(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	channel := f.channels(t, p.ID)["One"].ID
 	for _, r := range []string{ada, ben} {
-		f.recording(t, r, channel, "scheduled", t0.Add(time.Hour))
-		if _, err := f.lib.db.Exec(`INSERT INTO recording_people (recording_id, person_id) VALUES (?1, ?1)`, r); err != nil {
-			t.Fatal(err)
-		}
+		f.recs.claim(p.ID, r, r)
 	}
 	inUse := func(by, want string) {
 		t.Helper()
@@ -1005,19 +1008,12 @@ func TestSharedPlaylist(t *testing.T) {
 			t.Errorf("%s deletes it: %v", by, err)
 		}
 	}
-	over := func(id string) {
-		if _, err := f.lib.db.Exec(`UPDATE recordings SET state = 'done' WHERE id = ?`, id); err != nil {
-			t.Fatal(err)
-		}
-	}
+	over := f.recs.over
 	inUse(ada, "ada")
 	inUse(auth.Admin, "ada ben")
 	// One that Ben wants, too, goes on without her. If everybody has their
 	// own, she can leave it to him first.
-	f.recording(t, "both", channel, "scheduled", t0.Add(time.Hour))
-	if _, err := f.lib.db.Exec(`INSERT INTO recording_people (recording_id, person_id) VALUES ('both', 'ada'), ('both', 'ben')`); err != nil {
-		t.Fatal(err)
-	}
+	f.recs.claim(p.ID, "both", ada, ben)
 	inUse(ada, "ada")
 	f.cfg.Recording.Separate = true
 	inUse(ada, "ada both")
@@ -1035,7 +1031,7 @@ func TestSharedPlaylist(t *testing.T) {
 	over("both")
 	inUse(ben, "ben")
 	over(ben)
-	f.recording(t, "admin's", channel, "scheduled", t0.Add(time.Hour))
+	f.recs.claim(p.ID, "admin's")
 	inUse(ben, "admin's")
 	f.cfg.Recording.Separate = true
 	inUse(ben, "")
@@ -1103,5 +1099,13 @@ func TestOwnLibrary(t *testing.T) {
 	}
 	if err := f.lib.Delete(ctx, ben, p.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Ben deletes it: %v", err)
+	}
+}
+
+// Hidden recordings in the way still make a list, an empty one.
+func TestInUseHidden(t *testing.T) {
+	used, ok := inUse([]Claim{{"r", []string{"ben"}}}, "ada", false, true)
+	if !ok || used == nil || len(used) != 0 {
+		t.Errorf("%#v, %v", used, ok)
 	}
 }

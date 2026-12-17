@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"context"
-	"database/sql"
 	"time"
 
 	"fibre-recorder/internal/library"
@@ -18,12 +17,12 @@ const (
 
 // follow moves a recording with its programme, if the guide has it at
 // another time now (spec §6.5).
-func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
+func (s *Scheduler) follow(u *unit, r *Recording) error {
 	if !r.FollowGuide || !r.claims() {
 		return nil
 	}
 	running := r.State == StateRecording || r.Origin == Now
-	best, ambiguous, err := s.showing(ctx, r)
+	best, ambiguous, err := s.showing(u.ctx, r)
 	if err != nil {
 		// The times it has are good enough to record for now.
 		s.followed = false
@@ -31,16 +30,12 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 		return nil
 	}
 	if ambiguous {
-		// Once is enough, until it's clear again.
-		var last string
-		err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT kind FROM recording_events WHERE recording_id = ? AND kind IN (?, ?) ORDER BY id DESC LIMIT 1), '')`,
-			r.ID, string(EventGuideAmbiguous), string(EventMovedByGuide)).Scan(&last)
-		if err != nil || last == string(EventGuideAmbiguous) {
-			return err
+		if r.ambiguous {
+			return nil
 		}
-		return addEvent(ctx, tx, r.ID, now, EventGuideAmbiguous, nil)
+		return u.emit(r, guideSeen{Ambiguous: true})
 	}
-	if best == nil || !best.End.After(now) {
+	if best == nil || !best.End.After(u.now) {
 		return nil
 	}
 	start, end := best.Start, best.End
@@ -48,17 +43,14 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 		start, end = r.Start, later(r.End, best.End)
 	}
 	end = earlier(end, start.Add(s.Config().Recording.MaxDuration.Duration))
-	r.GuideStart = best.Start
 	if start.Equal(r.Start) && end.Equal(r.End) || running && !end.After(r.End) {
-		return nil
+		if best.Start.Equal(r.GuideStart) && !r.ambiguous {
+			return nil
+		}
+		return u.emit(r, guideSeen{GuideStart: best.Start})
 	}
 	s.Log.Info("a recording moves with the guide", "recording", r.ID, "start", start, "end", end)
-	detail := map[string]any{
-		"from": map[string]any{"start": r.Start, "end": r.End},
-		"to":   map[string]any{"start": start, "end": end},
-	}
-	r.Start, r.End = start, end
-	return addEvent(ctx, tx, r.ID, now, EventMovedByGuide, detail)
+	return u.emit(r, movedByGuide{From: window{r.Start, r.End}, To: window{start, end}, GuideStart: best.Start})
 }
 
 // showing is where the guide has a recording's programme now. Nil: nowhere.

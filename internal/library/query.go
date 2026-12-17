@@ -146,10 +146,9 @@ func (l *Library) Guide(ctx context.Context, by string, channels []string, from,
 		WHERE start < ? AND start > ? AND end > ? AND (channel_id, start, title) > (?, ?, ?)`
 	args := []any{store.Time(to), store.Time(from.Add(-maxProgramme)), store.Time(from), after.ChannelID, after.Start, after.Title}
 	if len(channels) > 0 {
-		q += ` AND channel_id IN (?` + strings.Repeat(", ?", len(channels)-1) + `)`
-		for _, c := range channels {
-			args = append(args, c)
-		}
+		in, ids := store.In(channels)
+		q += ` AND channel_id IN ` + in
+		args = append(args, ids...)
 	}
 	// Whose channels these are: each is looked up if there are few. Otherwise
 	// the person's channels lead to the programmes, already in order.

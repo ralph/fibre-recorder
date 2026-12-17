@@ -60,6 +60,23 @@ type Library struct {
 	refreshMu sync.Mutex
 
 	guides atomic.Uint64 // see GuideChanges
+
+	// Recordings tells which recordings need a playlist's channels. Without
+	// it, none do.
+	Recordings Recordings
+}
+
+// Recordings is the scheduler, for Delete.
+type Recordings interface {
+	// Hold runs f while nobody can book, with the recordings that are
+	// scheduled or record on a playlist's channels.
+	Hold(ctx context.Context, playlist string, f func(claims []Claim) error) error
+}
+
+// Claim is a recording that needs a channel, and whose it is.
+type Claim struct {
+	ID     string
+	People []string
 }
 
 // New returns a Library. cfg gives the live settings (refresh intervals).
@@ -506,42 +523,54 @@ func (e *InUseError) Error() string {
 // deletes it, it's gone with its channels and guide. Finished recordings
 // stay.
 func (l *Library) Delete(ctx context.Context, by, id string) error {
-	return l.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := holder(ctx, tx, by, id); err != nil {
-			return err
-		}
-		others := false
-		if by != auth.Admin {
-			if err := tx.QueryRowContext(ctx, `SELECT count(*) > 0 FROM playlist_people WHERE playlist_id = ? AND person_id <> ?`, id, by).Scan(&others); err != nil {
+	del := func(claims []Claim) error {
+		return l.tx(ctx, func(tx *sql.Tx) error {
+			if _, err := holder(ctx, tx, by, id); err != nil {
 				return err
 			}
-		}
-		// Those are the scheduler's Recording.claims, after its lapse. Those of
-		// others can go on if the playlist does. So can one that others want,
-		// too, if it's shared: then nobody can leave it to them. With separate
-		// recordings, which ones of others are in the way stays a secret.
-		separate := l.cfg().Recording.Separate
-		rows, err := tx.QueryContext(ctx, `SELECT iif(?5 OR mine, id, '') FROM (
-			SELECT r.id, EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND person_id = ?4) AS mine,
-				EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND person_id <> ?4) AS theirs
-			FROM recordings r JOIN channels c ON c.id = r.channel_id
-			WHERE c.playlist_id = ?1 AND r.state <> 'done' AND (r.state IN ('scheduled', 'waiting') OR r.state = 'recording' AND r.effective_end > ?2))
-			WHERE NOT ?3 OR mine AND (?6 OR NOT theirs) ORDER BY id`,
-			id, store.Time(l.clk.Now()), others, by, !separate || by == auth.Admin, separate)
-		used, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
-		if err != nil {
+			others := false
+			if by != auth.Admin {
+				if err := tx.QueryRowContext(ctx, `SELECT count(*) > 0 FROM playlist_people WHERE playlist_id = ? AND person_id <> ?`, id, by).Scan(&others); err != nil {
+					return err
+				}
+			}
+			if used, ok := inUse(claims, by, others, l.cfg().Recording.Separate); ok {
+				return &InUseError{used}
+			}
+			var err error
+			if others {
+				_, err = tx.ExecContext(ctx, `DELETE FROM playlist_people WHERE playlist_id = ? AND person_id = ?`, id, by)
+			} else {
+				_, err = tx.ExecContext(ctx, `DELETE FROM playlists WHERE id = ?`, id)
+			}
 			return err
+		})
+	}
+	if l.Recordings == nil {
+		return del(nil)
+	}
+	return l.Recordings.Hold(ctx, id, del)
+}
+
+// inUse reports whether recordings keep somebody from deleting a playlist,
+// and which of them they may see. Those of others can go on if the playlist
+// does. So can one that others want, too, if it's shared: then nobody can
+// leave it to them. With separate recordings, which ones of others are in
+// the way stays a secret.
+func inUse(claims []Claim, by string, others, separate bool) (used []string, ok bool) {
+	used = []string{}
+	for _, c := range claims {
+		mine := slices.Contains(c.People, by)
+		theirs := slices.ContainsFunc(c.People, func(p string) bool { return p != by })
+		if others && !(mine && (separate || !theirs)) {
+			continue
 		}
-		if len(used) > 0 {
-			return &InUseError{slices.DeleteFunc(used, func(id string) bool { return id == "" })}
+		ok = true
+		if !separate || by == auth.Admin || mine {
+			used = append(used, c.ID)
 		}
-		if others {
-			_, err = tx.ExecContext(ctx, `DELETE FROM playlist_people WHERE playlist_id = ? AND person_id = ?`, id, by)
-		} else {
-			_, err = tx.ExecContext(ctx, `DELETE FROM playlists WHERE id = ?`, id)
-		}
-		return err
-	})
+	}
+	return used, ok
 }
 
 // RequestRefresh makes one of somebody's playlists and its guide due now.

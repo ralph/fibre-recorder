@@ -14,6 +14,7 @@ import (
 
 	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/events"
+	"fibre-recorder/internal/fsutil"
 	"fibre-recorder/internal/store"
 )
 
@@ -108,16 +109,18 @@ func TestHealthcheckCommand(t *testing.T) {
 func TestBusyCommand(t *testing.T) {
 	dir := t.TempDir()
 	args := []string{"busy", "--config", filepath.Join(dir, "fibre-recorder.toml"), "--set", "paths.data=" + dir}
-	if code, _, _ := runCmd(t, args...); code == 0 {
-		t.Fatal("busy without a database should fail")
+	// Without a server, nothing records.
+	if code, out, errOut := runCmd(t, args...); code != 0 || out != "idle\n" {
+		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
 	}
-	st, err := store.Open(t.Context(), filepath.Join(dir, "fibre-recorder.db"), filepath.Join(dir, "backups"))
+	// A server that doesn't answer may record.
+	unlock, err := fsutil.Lock(filepath.Join(dir, "server.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close() // the server keeps running
-	if code, out, errOut := runCmd(t, args...); code != 0 || out != "idle\n" {
-		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
+	defer unlock()
+	if code, _, errOut := runCmd(t, args...); code != 1 || !strings.Contains(errOut, "doesn't answer") {
+		t.Errorf("exit %d, %q", code, errOut)
 	}
 }
 

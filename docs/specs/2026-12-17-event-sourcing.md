@@ -141,21 +141,33 @@ From today's steps and event kinds (spec §4, §5):
 |---|---|---|
 | `booked` | step: created, event `scheduled` | origin, channel and its name, programme snapshot, asked window, padding, effective window, `follow_guide`, person |
 | `wanted` / `unwanted` | `recording_people` | another person books the same programme (decision 34d), or leaves it |
-| `changed` | `changed` | title, padding, times, by whom |
-| `moved_by_guide`, `guide_ambiguous` | same | old and new times |
+| `changed` | `changed` | padding and times |
+| `renamed` | | title |
+| `moved_by_guide`, `guide_seen` | `moved_by_guide`; `guide_seen` shows as `guide_ambiguous` when the guide has the programme twice | old and new times, where the guide has the programme, whether it's ambiguous |
 | `planned` | effective window, `conflict` | effective window after padding gives way, and the neighbours; only when it changes |
 | `blocked`, `unblocked` | steps `block`, `unblock` | the recordings in the way |
-| `started` | step `start`, `late_start` | seconds late |
-| `run_started`, `reconnected`, `gap`, `part_started`, `audio_converted`, `track_skipped` | same | as today |
+| `began` | step `start` | whether it waited, its folder. Not `started`: that is the recorder's, when media come |
+| `late_start` | same | seconds late |
+| `started`, `reconnected`, `gap`, `part_started`, `audio_converted`, `track_skipped` | same | as today: the recorder's events, with `at` (when the recorder saw it) and `detail` |
+| `media` | progress, every 5 s | the tracks, whenever they change. Duration and bytes stay in memory |
 | `ended`, `stopped` | steps `end`, `stop` | by whom (stop) |
 | `captured` | step `capture` | outcome, reasons, tracks, duration, bytes, missing time |
 | `deferred` | step `defer`, `mp4_pending` | reason, next try |
-| `made` | step `join` | parts, `apple_playable`, bytes |
+| `finished` | same | reasons: it shows its outcome from now on |
+| `made` | step `join` | parts, duration, bytes |
 | `tidied` | step `tidy` | |
 | `failed`, `cancelled` | steps `fail`, `cancel` | reason |
 | `deleting`, `deleted` | step `delete` | then the subject is purged (§8) |
 
+The API shows its own kinds, as before (decision 46): `booked` as `scheduled`, `deferred` as `mp4_pending`, a
+`planned` or `blocked` with others in the way as `conflict`. What only the scheduler needs (`began`, `ended`,
+`media`, `captured`, `made`, `tidied`, `deleting`, `deleted`, …) it doesn't show.
+
 What a stream can repeat all night (`gap`, `reconnected`) stops at 500 per recording, as now: `decide` refuses more.
+A unit whose commits may be written in part (an append or the wait for the follower failed) makes the next one wait
+until the projection has what the stream has, before it decides. A job that tries again and finds its step taken
+knows that the try before was written. Deleted recordings' events are purged beside the scheduler's pass, not in
+it: a purge waits for a running backup.
 
 ## 6. Time
 
@@ -282,7 +294,8 @@ Each step is one pull request, as usual.
    projection runner, the `storage.sync` setting, and the server in the app and in `/readyz`.
 2. Backups of the stream: a snapshot next to the database's, also in `backup.sh`'s archive; `fibre-recorder restore`;
    the control socket for `fibre-recorder backup` (decision 45).
-3. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor. The recording tables go.
+3. Recordings on the stream: the events of §5, `decide`/`evolve`, the reactor. The recording tables go. `busy` asks the
+   server over the socket (decision 46).
 4. People, devices, playlist memberships; the `secrets` and `idempotency` buckets.
 5. `GET /api/v1/events`; then Fibre Tuner uses it.
 6. Maybe: the library in buckets, SQLite goes (§10). Not planned.

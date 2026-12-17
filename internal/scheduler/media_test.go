@@ -15,6 +15,7 @@ import (
 	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
+	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/ffmpeg"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/fsutil"
@@ -65,11 +66,19 @@ func TestRecordsForReal(t *testing.T) {
 		t.Fatal(channels, err)
 	}
 
+	ev, err := events.Open(t.Context(), events.Options{Dir: filepath.Join(dir, "events")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
 	start := func() (*Scheduler, func()) {
-		s := New(Options{DB: st.DB(), Clock: clock.Real{}, Log: log, Config: func() *config.Config { return &cfg }, Library: lib, Fetch: srv.Client(), Runner: tools, Free: fsutil.Free,
+		ctx, cancel := context.WithCancel(t.Context())
+		s, err := New(ctx, Options{DB: st.DB(), Events: ev, Clock: clock.Real{}, Log: log, Config: func() *config.Config { return &cfg }, Library: lib, Fetch: srv.Client(), Runner: tools, Free: fsutil.Free,
 			Finalize: finalize.New(finalize.Options{Tools: tools, Clock: clock.Real{}, Log: log, Free: fsutil.Free, Reserve: func() int64 { return 0 }}),
 			Viewers:  playback.New(func() string { return dir }, clock.Real{})})
-		ctx, cancel := context.WithCancel(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
 		done := make(chan struct{})
 		go func() { defer close(done); s.Run(ctx) }()
 		return s, func() { cancel(); <-done }
@@ -84,9 +93,9 @@ func TestRecordsForReal(t *testing.T) {
 	s, stop = start()
 	defer stop()
 
-	var events []Event
+	var history []Event
 	for deadline := time.Now().Add(40 * time.Second); r.State != StateDone; time.Sleep(50 * time.Millisecond) {
-		if r, events, err = s.Get(t.Context(), auth.Admin, r.ID); err != nil {
+		if r, history, err = s.Get(t.Context(), auth.Admin, r.ID); err != nil {
 			t.Fatal(err)
 		}
 		if time.Now().After(deadline) {
@@ -94,7 +103,7 @@ func TestRecordsForReal(t *testing.T) {
 		}
 	}
 	var kinds []recorder.EventKind
-	for _, e := range events {
+	for _, e := range history {
 		kinds = append(kinds, e.Kind)
 	}
 	if r.Status() != StatusCompleted || !r.PlaybackAvailable() || !r.ApplePlayable || r.Duration < 9*time.Second || len(r.Parts) != 1 || len(r.Tracks) != 2 {

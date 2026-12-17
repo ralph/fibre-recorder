@@ -33,11 +33,7 @@ func Backup(ctx context.Context, o Options) (string, error) {
 	if !errors.Is(err, control.ErrNoServer) {
 		return path, err
 	}
-	locked := fmt.Sprintf("a server is running with the data folder %s, but doesn't answer on %s", cfg.Paths.Data, cfg.SocketPath())
-	if err := control.Fits(cfg.SocketPath()); err != nil {
-		locked = "a server is running, but " + err.Error()
-	}
-	unlock, err := lockStopped(cfg, locked)
+	unlock, err := lockStopped(cfg, notAnswering(cfg))
 	if err != nil {
 		return "", err
 	}
@@ -53,6 +49,33 @@ func Backup(ctx context.Context, o Options) (string, error) {
 	}
 	defer ev.Close()
 	return backup.Once(ctx, clock.Real{}, &backup.Both{DB: st, Events: ev}, cfg.BackupDir(), cfg.Backup.Keep)
+}
+
+// Busy returns what a restart now would harm (decision 36). A running server
+// says it, through its socket. Without one, nothing records.
+func Busy(ctx context.Context, o Options) ([]control.Busy, error) {
+	cfg, err := LoadConfig(o)
+	if err != nil {
+		return nil, err
+	}
+	busy, err := control.AskBusy(ctx, cfg.SocketPath())
+	if !errors.Is(err, control.ErrNoServer) {
+		return busy, err
+	}
+	unlock, err := lockStopped(cfg, notAnswering(cfg))
+	if err != nil {
+		return nil, err
+	}
+	unlock()
+	return nil, nil
+}
+
+// notAnswering says that a server runs, but has no socket for commands.
+func notAnswering(cfg config.Config) string {
+	if err := control.Fits(cfg.SocketPath()); err != nil {
+		return "a server is running, but " + err.Error()
+	}
+	return fmt.Sprintf("a server is running with the data folder %s, but doesn't answer on %s", cfg.Paths.Data, cfg.SocketPath())
 }
 
 // lockStopped takes the data folder's lock for a command that may only run

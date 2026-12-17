@@ -74,18 +74,23 @@ SQLite in WAL mode with a busy timeout and versioned migrations. Times are store
 | `playlist_people` | playlist_id, person_id, name, `client_ref`, and the url†, guide_url† and connection_limit this person last sent | Who has which playlist, and what they call it. A known `client_ref` of the same person replaces instead of adding (decision 25); what hasn't changed since doesn't change the playlist (decision 34g). Without people, a playlist is deleted. |
 | `channels` | id, playlist_id, position, name, number, group, logo, tvg_id, tvg_name, stream_url†, user agent and referrer from the playlist, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL (five passes, decision 25c). Missing from a refresh → `gone_at` set, row kept; back again → same id. |
 | `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day; 14 days ahead at most. No XMLTV id: identity is (channel, start, title). A guide import stages in `guide_staging`, then swaps in one short transaction (decision 25f). |
-| `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, description, episode, category, image, original start/end), follow_guide, where the guide last had it, start/end, padding before/after, when its times were asked for, effective start/end, whether it had to wait for a slot, `state` (§5), outcome and reasons, why its files wait, apple_playable, tracks, parts, duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). The status isn't stored: it follows from state and outcome. A deleted playlist leaves finished recordings with no channel_id. |
-| `recording_people` | recording_id, person_id | Whose recording it is: usually one person's, more if several booked the same programme (decision 34d). |
-| `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `changed`, `moved_by_guide`, `guide_ambiguous`, `conflict`, `late_start`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `cancelled`, `mp4_pending`, `finished`, `failed`. What a stream can repeat all night stops at 500 per recording. |
 | `devices` | id, person_id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
 | `pairing_codes` | id, person_id (who made it), code_hash, created, expires, used_at, failures | In the database so `fibre-recorder pair` works next to the running server (decision 23). |
-| `idempotency_keys` | person_id, key, fingerprint (SHA-256 of the booking as it was understood), recording_id, created | Kept 24 h. |
 
 Resume positions are M2.
 
+The recordings are on the event stream (decision 46, `docs/specs/2026-12-17-event-sourcing.md` §5): a booking, with
+the programme as it was then (title, subtitle, description, episode, category, image, original start and end), its
+times, padding and whose it is; then each change, guide move, step and what the recorder told. What clients see of it
+follows from those events: the status from state and outcome, the history from the events they may see (kinds:
+`scheduled`, `changed`, `moved_by_guide`, `guide_ambiguous`, `conflict`, `late_start`, `started`, `gap`,
+`reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `cancelled`, `mp4_pending`, `finished`,
+`failed`). What a stream can repeat all night stops at 500 per recording. An idempotency key goes with its booking and
+counts 24 h. A deleted playlist leaves finished recordings with no channel.
+
 ## 5. Recording states
 
-One column, `state`, says where a recording is. Clients see the coarser `status`, which follows from it (decision 33).
+One field, `state`, says where a recording is. Clients see the coarser `status`, which follows from it (decision 33).
 
 | State | Meaning | Status |
 |---|---|---|

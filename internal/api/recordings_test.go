@@ -169,21 +169,17 @@ func TestRecordingStates(t *testing.T) {
 	for _, c := range []struct {
 		state                             scheduler.State
 		outcome                           recorder.Outcome
-		reason, parts                     string
 		status, phase, actions, file, why string
 	}{
-		{scheduler.StateWaiting, "", "", "[]", "scheduled", "waiting", "edit cancel delete play", "", ""},
-		{scheduler.StateRecording, "", "", "[]", "recording", "connecting", "extend cancel play", "", ""},
-		{scheduler.StateEnding, "", "", "[]", "finalizing", "", "delete play", "", ""},
-		{scheduler.StateJoining, recorder.Partial, "", "[]", "finalizing", "", "delete play", "making", ""},
-		{scheduler.StatePending, recorder.Partial, "no_space", "[]", "partial", "", "delete play", "waiting", "no_space"},
-		{scheduler.StateTidying, recorder.Completed, "", "[{}]", "completed", "", "delete play", "ready", ""},
-		{scheduler.StateDone, recorder.Failed, "", "[]", "failed", "", "delete", "", ""},
+		{scheduler.StateWaiting, "", "scheduled", "waiting", "edit cancel delete play", "", ""},
+		{scheduler.StateRecording, "", "recording", "connecting", "extend cancel play", "", ""},
+		{scheduler.StateEnding, "", "finalizing", "", "delete play", "", ""},
+		{scheduler.StateJoining, recorder.Partial, "finalizing", "", "delete play", "making", ""},
+		{scheduler.StatePending, recorder.Partial, "partial", "", "delete play", "waiting", "no_space"},
+		{scheduler.StateTidying, recorder.Completed, "completed", "", "delete play", "ready", ""},
+		{scheduler.StateDone, recorder.Failed, "failed", "", "delete", "", ""},
 	} {
 		id := f.withMedia(t, one, c.state, c.outcome, nil)
-		if _, err := f.db.Exec(`UPDATE recordings SET tracks = '[{}]', parts = ?, pending_reason = ? WHERE id = ?`, c.parts, c.reason, id); err != nil {
-			t.Fatal(err)
-		}
 		page := decode[pageJSON[recordingResp]](t, f.do("GET", "/api/v1/recordings", f.admin, "").Body.String())
 		for _, r := range []recordingResp{page.Items[len(page.Items)-1], decode[recordingResp](t, f.do("GET", "/api/v1/recordings/"+id, f.admin, "").Body.String())} {
 			file := videoFileJSON{}
@@ -201,12 +197,11 @@ func TestRecordingStates(t *testing.T) {
 func TestDeleteLater(t *testing.T) {
 	f := newFixture(t, nil)
 	_, one, _ := f.withChannels(t)
-	id := f.withMedia(t, one, scheduler.StateDone, recorder.Completed, nil)
+	rec := f.do("POST", "/api/v1/recordings", f.admin, `{"channel_id":"`+one+`","now":true,"duration_seconds":60}`)
+	id := decode[recordingResp](t, rec.Body.String()).ID
 	// Not its folder: it's not touched.
-	if _, err := f.db.Exec(`UPDATE recordings SET dir = '2026/other' WHERE id = ?`, id); err != nil {
-		t.Fatal(err)
-	}
-	rec := f.do("DELETE", "/api/v1/recordings/"+id, f.admin, "")
+	f.happen(t, id, lifeTo(scheduler.StateDone, recorder.Completed, "2026/other")...)
+	rec = f.do("DELETE", "/api/v1/recordings/"+id, f.admin, "")
 	if r := decode[recordingResp](t, rec.Body.String()); rec.Code != http.StatusAccepted || r.Status != "deleting" || r.Actions == nil || len(r.Actions) != 0 {
 		t.Errorf("%d %s", rec.Code, rec.Body)
 	}
