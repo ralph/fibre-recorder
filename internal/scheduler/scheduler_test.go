@@ -695,7 +695,7 @@ func TestReleasedRuns(t *testing.T) {
 		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg" {
 			b.Errorf("files: %s", f)
 		}
-		b.goTo("01:13") // then it's paused, and doesn't keep them
+		b.goTo("01:17") // then it's paused, and doesn't keep them
 		if f := b.files(r); strings.Contains(f, "runs") || b.must(r).State != StateDone {
 			b.Errorf("files: %s", f)
 		}

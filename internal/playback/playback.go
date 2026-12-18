@@ -25,8 +25,9 @@ const (
 	// and at the latest this long after it began.
 	longest = 24 * time.Hour
 	// A session that plays the runs of a finished recording keeps them only
-	// while it is used: they are the recording a second time.
-	runsIdle = 2 * time.Minute
+	// while it is used: they are the recording a second time. Longer than
+	// a player buffers ahead, so one that plays on isn't cut off.
+	runsIdle = 5 * time.Minute
 	// MaxSessions is far more than anybody watches: it only keeps a broken
 	// client from filling the memory.
 	MaxSessions = 1000
@@ -220,6 +221,8 @@ func (s *Sessions) End(recording string) {
 // runs, which can be deleted once nobody does. It ends the sessions that play
 // them but haven't been used for runsIdle: a player that was paused gets a
 // 404 when it goes on, and a new session plays the finished files from there.
+// Call it only once the recording is finished: before, it would end the
+// sessions of paused players that the runs are all there is for.
 func (s *Sessions) RunsPlayed(recording string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
