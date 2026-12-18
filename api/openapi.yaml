@@ -86,6 +86,54 @@ paths:
         "403": { $ref: "#/components/responses/Refused" }
         "429": { $ref: "#/components/responses/TooManyFailures" }
 
+  /api/v1/events:
+    get:
+      tags: [recordings]
+      operationId: events
+      summary: Recordings as they change, as server-sent events
+      description: |
+        Server-sent events (decision 48). Each carries state, not the
+        stream's history, and only what this caller may see (with
+        `separate`, their own recordings):
+
+        - `reset`, data `{}`: load the recordings list now; what changes
+          after it comes here. The first event of a connection without
+          `Last-Event-ID`, and of one whose id the server can't resume from
+          (too old, from before a restart, unknown).
+        - `recording`, data a `Recording` as the list shows it: it was
+          booked or changed. Several changes come as one, with the newest
+          state.
+        - `recording_removed`, data `{"id": "…"}`: it was deleted, or this
+          caller may no longer see it.
+
+        Ids are opaque; a new one comes after a restart, and when
+        `separate` changes. With `Last-Event-ID`, the server sends the
+        current state of each recording that changed since, oldest change
+        first; only the last event of such a batch carries an id. When
+        nothing changed for this caller, a line with only an id moves its
+        last id on without an event. A comment
+        comes every 25 seconds. A running recording's duration and bytes
+        aren't events: poll the recording while it records. The channel ends
+        when the server stops or the device is revoked; reconnect then
+        (`retry: 3000`). At most 64 channels are open at once.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: The id of the last event received, to resume after.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The events, until the connection ends.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "409": { $ref: "#/components/responses/LimitReached" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
   /api/v1/pair:
     post:
       tags: [pairing]
@@ -961,12 +1009,13 @@ components:
         capabilities:
           type: object
           description: Only what works in this version; later versions switch more on.
-          required: [sources, protocols, watch_while_recording, record_now]
+          required: [sources, protocols, watch_while_recording, record_now, events]
           properties:
             sources: { type: array, items: { type: string, enum: [m3u] } }
             protocols: { type: array, items: { type: string, enum: [ts, hls] } }
             watch_while_recording: { type: boolean }
             record_now: { type: boolean }
+            events: { type: boolean, description: "`GET /api/v1/events` is there (decision 48)." }
         limits:
           type: object
           required: [max_concurrent, max_duration_seconds]

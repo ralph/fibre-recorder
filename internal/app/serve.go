@@ -184,6 +184,7 @@ func Serve(ctx context.Context, o Options) error {
 			Config:     current.Load,
 			ServerID:   serverID,
 			Log:        log,
+			Done:       ctx.Done(), // ends the event channels, so that Shutdown needn't wait for them
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -243,6 +244,7 @@ func Serve(ctx context.Context, o Options) error {
 			return err
 		case <-hup:
 			reload(o, &current, log)
+			rec.Reconfigured()
 		}
 	}
 }

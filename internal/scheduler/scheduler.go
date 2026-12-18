@@ -70,6 +70,8 @@ type Scheduler struct {
 	guide    uint64
 	followed bool // false until the first pass, and after an error
 
+	feed *feed // for the event channel
+
 	// For tests.
 	capture     func(ctx context.Context, j recorder.Job) capture
 	statusEvery time.Duration // how often a capture's progress is stored
@@ -93,7 +95,7 @@ type Finalizer interface {
 
 // New returns a Scheduler. Run does the work.
 func New(o Options) *Scheduler {
-	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, statusEvery: 5 * time.Second, commit: (*sql.Tx).Commit}
+	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, statusEvery: 5 * time.Second, commit: (*sql.Tx).Commit, feed: newFeed()}
 	s.capture = func(ctx context.Context, j recorder.Job) capture {
 		r := o.Config().Recording
 		rec := &recorder.Recorder{Runner: o.Runner, Clock: o.Clock, Log: o.Log, Free: o.Free,
@@ -376,10 +378,21 @@ func (s *Scheduler) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
 		return err
 	}
 	defer tx.Rollback()
+	t := &touched{people: map[string][]string{}}
+	pending.Store(tx, t)
+	defer pending.Delete(tx)
 	if err := f(tx); err != nil {
 		return err
 	}
-	return s.commit(tx)
+	if err := s.commit(tx); err != nil {
+		return err
+	}
+	// Two commits may reach the feed the other way round. That's no harm:
+	// an event carries the recording as it is when it's sent, not the change.
+	for _, id := range t.ids {
+		s.feed.note(id, t.people[id])
+	}
+	return nil
 }
 
 // folder is where a recording's files are.

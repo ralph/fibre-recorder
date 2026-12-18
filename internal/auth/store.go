@@ -250,6 +250,13 @@ func (s *Store) Devices(ctx context.Context, after string, limit int) ([]Device,
 	return out, rows.Err()
 }
 
+// Active reports whether a device is paired and not revoked.
+func (s *Store) Active(ctx context.Context, id string) (bool, error) {
+	var active bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL)`, id).Scan(&active)
+	return active, err
+}
+
 // HasDevices reports whether any device is paired and not revoked.
 func (s *Store) HasDevices(ctx context.Context) (bool, error) {
 	var n int

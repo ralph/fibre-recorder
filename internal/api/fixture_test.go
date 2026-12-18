@@ -41,6 +41,8 @@ type fixture struct {
 	lib   *library.Library
 	net   fakeNet
 	db    *sql.DB
+	done  chan struct{} // closed: the server stops
+	srv   *server
 }
 
 // fakeNet serves bodies by URL to the library; a missing URL is a 404.
@@ -82,7 +84,8 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	f.net = fakeNet{}
 	f.lib = library.New(st.DB(), f.clk, f.net, func() *config.Config { return &f.cfg }, log)
 	sessions := playback.New(func() string { return dir }, f.clk)
-	f.h = NewHandler(Deps{
+	f.done = make(chan struct{})
+	f.srv, f.h = newHandler(Deps{
 		DB:      st,
 		Auth:    f.auth,
 		Library: f.lib,
@@ -94,6 +97,7 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 		Limiter:    auth.NewLimiter(f.clk),
 		Config:     func() *config.Config { return &f.cfg },
 		ServerID:   "test-server-id",
+		Done:       f.done,
 		Log:        log,
 		LocalNetworks: func() []netip.Prefix {
 			return []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("2001:db8:1:2::/64")}
