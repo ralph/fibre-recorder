@@ -158,13 +158,20 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (don
 			res = c.Result()
 			status = res.Status
 		}
+		if !over && len(batch) == 0 && status.Phase == phase && !r.findsMedia(status) {
+			continue // nothing for the database, nor for clients
+		}
 		ok := s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
 			for _, e := range batch {
 				if err := addEvent(ctx, tx, r.ID, e.At, e.Kind, e.Detail); err != nil {
 					return err
 				}
 			}
-			r.progress(status)
+			if over {
+				r.progress(status)
+			} else {
+				r.media(status)
+			}
 			if status.Phase != phase { // clients see it, but it isn't stored
 				if err := touch(ctx, tx, r.ID); err != nil {
 					return err
@@ -201,8 +208,25 @@ func (r *Recording) progress(s recorder.Status) {
 	if s.Tracks == nil {
 		return
 	}
-	r.ApplePlayable = s.ApplePlayable
-	r.Duration, r.Bytes, r.Tracks = s.Duration, s.Bytes, s.Tracks
+	r.media(s)
+	r.Duration, r.Bytes = s.Duration, s.Bytes
+}
+
+// findsMedia reports whether a capture has found tracks, or playability,
+// that r doesn't have yet.
+func (r *Recording) findsMedia(s recorder.Status) bool {
+	c := *r
+	c.media(s)
+	return !slices.Equal(c.values(), r.values())
+}
+
+// media takes over what a capture has found: its tracks, and whether Apple
+// devices can play it. Its duration and size stay with the capture until it
+// ends (decision 49): observe shows them meanwhile.
+func (r *Recording) media(s recorder.Status) {
+	if s.Tracks != nil {
+		r.ApplePlayable, r.Tracks = s.ApplePlayable, s.Tracks
+	}
 }
 
 // captured stores how a capture ended.

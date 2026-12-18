@@ -115,7 +115,7 @@ func (s *Scheduler) Create(ctx context.Context, by string, req Request, key stri
 		if r, err = s.book(ctx, tx, by, req, now); err != nil {
 			return err
 		}
-		open, err := findOpen(ctx, tx, now)
+		open, err := findNear(ctx, tx, now, r.Start, r.End)
 		if err != nil {
 			return err
 		}
@@ -157,14 +157,8 @@ func (s *Scheduler) Create(ctx context.Context, by string, req Request, key stri
 
 // add stores a new recording, if there's room for it.
 func (s *Scheduler) add(ctx context.Context, tx *sql.Tx, open []*Recording, r *Recording, req Request, now time.Time) error {
-	scheduled := 0
-	for _, o := range open {
-		if o.planned() {
-			scheduled++
-		}
-	}
-	if scheduled >= MaxScheduled {
-		return ErrTooMany
+	if scheduled, err := countScheduled(ctx, tx); err != nil || scheduled >= MaxScheduled {
+		return cmp.Or(err, ErrTooMany)
 	}
 	before := s.unplaced(open, now)
 	open = append(open, r)
@@ -411,7 +405,17 @@ type Change struct {
 func (s *Scheduler) Update(ctx context.Context, by, id string, c Change) (r *Recording, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
-		open, err := findOpen(ctx, tx, now)
+		if r, err = load(ctx, tx, now, id); err != nil {
+			return err
+		}
+		start, end := r.Start, r.End // and where it may go
+		if c.Start != nil {
+			start = earlier(start, *c.Start)
+		}
+		if c.End != nil {
+			end = later(end, *c.End)
+		}
+		open, err := findNear(ctx, tx, now, start, end)
 		if err != nil {
 			return err
 		}

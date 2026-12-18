@@ -38,6 +38,14 @@ func TestProgramme(t *testing.T) {
 		if got, _ = b.get(r); !got.PlaybackAvailable() || !got.ApplePlayable || got.Duration < 17*time.Minute || got.Bytes == 0 || len(got.Tracks) != 1 {
 			b.Errorf("%+v", got)
 		}
+		// Its tracks are stored; its duration and size only at the end.
+		var stored struct {
+			millis, bytes int64
+			tracks        string
+		}
+		if err := b.st.DB().QueryRow(`SELECT duration_ms, bytes, tracks FROM recordings WHERE id = ?`, r.ID).Scan(&stored.millis, &stored.bytes, &stored.tracks); err != nil || stored.millis != 0 || stored.bytes != 0 || stored.tracks == "[]" {
+			b.Errorf("stored while recording: %+v %v", stored, err)
+		}
 		b.goTo("21:55")
 		if got := b.expect(r, "finalizing", "scheduled started"); got.State != StateEnding {
 			b.Errorf("%+v", got)

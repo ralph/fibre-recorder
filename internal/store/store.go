@@ -134,7 +134,9 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 }
 
 // serverParams are the server's connection settings.
-const serverParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+// journal_size_limit trims the WAL back to 256 KB after a checkpoint, so the
+// data folder doesn't keep megabytes of old WAL (decision 49).
+const serverParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(262144)&_txlock=immediate"
 
 // toolParams are for CLI tools that write to the server's database.
 const toolParams = "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
