@@ -134,6 +134,7 @@ The results go into the comparison doc as a third column.
 - **`last_seen_at` stays as it was:** written at most once an hour per device, on a request. No timer, so idle stays at 0 bytes; a flush on shutdown would add more than it saves.
 - **`journal_size_limit`** is 256 KB: the data folder after the run is 1.0 MB instead of 4.8.
 - **Two targets aren't met.** A booking still writes 35 KB: one commit of about nine 4 KB pages. A 2-minute recording writes 123 KB (was 225). Both are a few commits a day for a household; smaller pages would need every database rebuilt. Batching isn't worth it either.
+- **One known cost of the single connection:** the scheduler's writes now wait one after the other. If another connection held the write lock for the whole shutdown, the final writes of many captures could add up their 5-second waits. The library's and the devices' transactions take milliseconds, so this stays theoretical (Codex).
 - The NAS numbers come with the next NAS test.
 
 ## After the steps

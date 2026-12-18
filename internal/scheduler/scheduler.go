@@ -342,7 +342,7 @@ func (s *Scheduler) observe(r *Recording) *Recording {
 	switch r.State {
 	case StateWaiting:
 		r.Phase = Waiting
-	case StateRecording, StateEnding: // an ending capture may still be at it
+	case StateRecording, StateEnding, StateDeleting: // a capture may still be at it
 		if r.State == StateRecording {
 			r.Phase = recorder.Connecting
 		}

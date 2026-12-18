@@ -25,9 +25,8 @@ type Store struct {
 	db  *sql.DB
 	dsn string
 
-	writerOnce sync.Once
-	writer     *sql.DB
-	writerErr  error
+	mu     sync.Mutex
+	writer *sql.DB
 }
 
 // Open opens (or creates) the database at path and applies pending
@@ -163,6 +162,8 @@ func connect(ctx context.Context, path, params string) (*Store, error) {
 
 // Close closes the database.
 func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.writer != nil {
 		s.writer.Close()
 	}
@@ -175,15 +176,22 @@ func (s *Store) Close() error {
 // connection the next transaction finds the pages it read last time
 // (decision 49).
 func (s *Store) Writer(ctx context.Context) (*sql.DB, error) {
-	s.writerOnce.Do(func() {
-		db, err := sql.Open("sqlite", s.dsn)
-		if err == nil {
-			db.SetMaxOpenConns(1) // and it's kept: idle connections stay by default
-			err = db.PingContext(ctx)
-		}
-		s.writer, s.writerErr = db, err
-	})
-	return s.writer, s.writerErr
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writer != nil {
+		return s.writer, nil
+	}
+	db, err := sql.Open("sqlite", s.dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // and it's kept: idle connections stay by default
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	s.writer = db
+	return db, nil
 }
 
 // DB is the handle for packages that own their own tables.
