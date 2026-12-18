@@ -233,6 +233,49 @@ func TestRunsPlayed(t *testing.T) {
 	b.expect(s, map[string]string{"index.m3u8": "not found"})
 }
 
+// Asking for what isn't there doesn't keep the runs, and each player keeps
+// them only for itself.
+func TestRunsPlayedBy(t *testing.T) {
+	b := newBench(t)
+	b.write("runs/live.m3u8", over)
+	b.write("runs/001/seg-00000.m4s", "media")
+	broken, playing := b.create(""), b.create("")
+	for range 3 {
+		b.clk.Advance(runsIdle - time.Second)
+		b.expect(broken, map[string]string{"001/seg-00009.m4s": "not found"})
+		b.expect(playing, map[string]string{"001/seg-00000.m4s": "media"})
+		if !b.RunsPlayed("r1") {
+			t.Fatal("they are released while they are played")
+		}
+	}
+	b.expect(broken, map[string]string{"index.m3u8": "not found"})
+	b.expect(playing, map[string]string{"index.m3u8": over})
+	b.clk.Advance(runsIdle)
+	if b.RunsPlayed("r1") {
+		t.Error("an idle player keeps them")
+	}
+}
+
+// Somebody who asks just as the runs are let go gets the files.
+func TestCreatedWhileReleased(t *testing.T) {
+	b := newBench(t)
+	b.write("runs/live.m3u8", over)
+	once := false
+	b.Sessions.root = func() string {
+		if !once {
+			once = true
+			b.write("index.m3u8", "index")
+			b.clk.Advance(runsIdle)
+			if b.RunsPlayed("r1") {
+				t.Error("nobody plays them yet")
+			}
+		}
+		return b.root
+	}
+	s := b.create("")
+	b.expect(s, map[string]string{"index.m3u8": "index"})
+}
+
 func TestEnd(t *testing.T) {
 	b := newBench(t)
 	b.write("index.m3u8", "index")

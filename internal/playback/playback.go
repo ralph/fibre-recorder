@@ -99,13 +99,21 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 	}
 	runs, live, err := s.look(r.Dir)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	n.runs = runs
 	if err == nil {
 		err = s.refused(n) // it may have ended already
 	}
-	if err != nil {
+	// If looking took long, the runs may have been let go meanwhile; the
+	// files are there then.
+	ended := err == nil && n.until.IsZero()
+	if err != nil || ended {
 		delete(s.sessions, key)
+	}
+	s.mu.Unlock()
+	if ended {
+		return s.Create(r, device)
+	}
+	if err != nil {
 		return Session{}, err
 	}
 	return Session{Token: token, Expires: now.Add(idle), Live: live}, nil
@@ -239,15 +247,19 @@ func (s *Sessions) RunsPlayed(recording string) bool {
 	return false
 }
 
-// use extends a session, and reports false if it has ended.
-func (s *Sessions) use(n *session) bool {
+// use extends a session, and reports false if it has ended. A file that is
+// read is played; asking for one counts only once it is open, so a player
+// that asks for what isn't there doesn't keep the runs.
+func (s *Sessions) use(n *session, played bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.clk.Now()
 	if !now.Before(n.until) {
 		return false
 	}
-	n.used = now
+	if played {
+		n.used = now
+	}
 	if n.until = now.Add(idle); n.until.After(n.last) {
 		n.until = n.last
 	}
@@ -261,7 +273,7 @@ func (s *Sessions) File(token, name string, stop func()) (*File, error) {
 	s.mu.Lock()
 	n := s.sessions[sha256.Sum256([]byte(token))]
 	s.mu.Unlock()
-	if n == nil || !s.use(n) {
+	if n == nil || !s.use(n, false) {
 		return nil, ErrNotFound
 	}
 	run, isRun := recorder.RunFile(name)
@@ -287,6 +299,7 @@ func (s *Sessions) File(token, name string, stop func()) (*File, error) {
 		return nil, ErrNotFound
 	}
 	n.files[f] = stop
+	n.used = s.clk.Now()
 	return &File{f: f, sessions: s, session: n, Modified: info.ModTime()}, nil
 }
 
@@ -334,7 +347,7 @@ type File struct {
 }
 
 func (f *File) Read(p []byte) (int, error) {
-	if !f.sessions.use(f.session) {
+	if !f.sessions.use(f.session, true) {
 		return 0, ErrNotFound
 	}
 	n, err := f.f.Read(p)

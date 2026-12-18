@@ -680,17 +680,21 @@ func TestReleasedRuns(t *testing.T) {
 			}
 			return r.ID, s.Token
 		}
+		// play asks for a part every minute.
+		play := func(token string, from, to int) {
+			b.Helper()
+			for m := from; m <= to; m++ {
+				b.goTo(fmt.Sprintf("%02d:%02d", m/60, m%60))
+				f, err := b.viewers.File(token, "001/seg-00000.m4s", func() {})
+				if err != nil {
+					b.Fatal(err)
+				}
+				f.Close()
+			}
+		}
 		id, token := watch("00:30")
 		r := &Recording{ID: id}
-		// The player goes on asking past the end.
-		for m := 31; m <= 70; m++ {
-			b.goTo(fmt.Sprintf("%02d:%02d", m/60, m%60))
-			f, err := b.viewers.File(token, "001/seg-00000.m4s", func() {})
-			if err != nil {
-				b.Fatal(err)
-			}
-			f.Close()
-		}
+		play(token, 31, 70) // past the end
 		b.expect(r, "completed", "scheduled started finished")
 		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg" {
 			b.Errorf("files: %s", f)
@@ -702,10 +706,23 @@ func TestReleasedRuns(t *testing.T) {
 		if _, err := b.viewers.File(token, "index.m3u8", func() {}); err == nil {
 			b.Error("the session plays on without its runs")
 		}
+		// A new one plays the files.
+		again, err := b.viewers.Create(playback.Recording{ID: id, Dir: b.must(r).Dir}, "")
+		if err != nil || again.Live {
+			b.Fatalf("%+v, %v", again, err)
+		}
+		f, err := b.viewers.File(again.Token, "recording.mp4", func() {})
+		if err != nil {
+			b.Fatal(err)
+		}
+		f.Close()
 
-		// It can be deleted all the same.
-		id, token = watch("08:30")
-		b.goTo("10:00")
+		// It can be deleted all the same, while its runs are played.
+		id, token = watch("01:30")
+		play(token, 91, 140)
+		if f := b.files(&Recording{ID: id}); !strings.Contains(f, "runs") {
+			b.Errorf("files: %s", f)
+		}
 		if err := b.delete(id); err != nil {
 			b.Fatal(err)
 		}

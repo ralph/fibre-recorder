@@ -827,9 +827,10 @@ paths:
 
         Sessions end 6 hours after their last use, at the latest after 24,
         when the recording is deleted, when the device that asked is revoked,
-        and when the server restarts. A session that began while the recording
-        was running ends a few minutes (5 to 6) after its last use once the
-        recording is finished, so the parts it played can be deleted. Then their files are a 404: ask for a
+        and when the server restarts. A session that began before the video
+        files were there (`live`, or right after the end) ends a few minutes
+        (5 to 6) after its last use once they are, so the parts it played can
+        be deleted. Then their files are a 404: ask for a
         new one and go on at the same position, which stays the same.
       parameters:
         - $ref: "#/components/parameters/ID"
