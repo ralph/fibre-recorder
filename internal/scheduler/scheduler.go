@@ -40,9 +40,12 @@ const lookEvery = 30 * time.Second
 // is locked for long: a recording may be about to start.
 const passRetry = 2 * time.Second
 
-// Options configures New. All are required.
+// Options configures New. All but Writer are required.
 type Options struct {
-	DB      *sql.DB
+	DB *sql.DB
+	// Writer runs the scheduler's transactions: store.Writer. Without it,
+	// DB does.
+	Writer  *sql.DB
 	Clock   clock.Clock
 	Log     *slog.Logger
 	Config  func() *config.Config
@@ -95,6 +98,7 @@ type Finalizer interface {
 
 // New returns a Scheduler. Run does the work.
 func New(o Options) *Scheduler {
+	o.Writer = cmp.Or(o.Writer, o.DB)
 	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, statusEvery: 5 * time.Second, commit: (*sql.Tx).Commit, feed: newFeed()}
 	s.capture = func(ctx context.Context, j recorder.Job) capture {
 		r := o.Config().Recording
@@ -338,12 +342,16 @@ func (s *Scheduler) observe(r *Recording) *Recording {
 	switch r.State {
 	case StateWaiting:
 		r.Phase = Waiting
-	case StateRecording:
-		r.Phase = recorder.Connecting
+	case StateRecording, StateEnding, StateDeleting: // a capture may still be at it
+		if r.State == StateRecording {
+			r.Phase = recorder.Connecting
+		}
 		if c := s.captureOf(r); c != nil {
 			status := c.Status()
-			r.Phase = status.Phase
-			r.progress(status) // it's stored only now and then
+			if r.State == StateRecording {
+				r.Phase = status.Phase
+			}
+			r.progress(status) // it's stored when the capture ends
 		}
 	}
 	return r
@@ -373,7 +381,7 @@ func (s *Scheduler) saveAll(ctx context.Context, tx *sql.Tx, recs []*Recording, 
 // tx runs f in a transaction that has the write lock from the start, so
 // that what f reads is still true when it writes.
 func (s *Scheduler) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.Writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -21,7 +22,11 @@ var migrations embed.FS
 
 // Store is the open database.
 type Store struct {
-	db *sql.DB
+	db  *sql.DB
+	dsn string
+
+	mu     sync.Mutex
+	writer *sql.DB
 }
 
 // Open opens (or creates) the database at path and applies pending
@@ -134,7 +139,9 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 }
 
 // serverParams are the server's connection settings.
-const serverParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+// journal_size_limit trims the WAL back to 256 KB after a checkpoint, so the
+// data folder doesn't keep megabytes of old WAL (decision 49).
+const serverParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(262144)&_txlock=immediate"
 
 // toolParams are for CLI tools that write to the server's database.
 const toolParams = "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
@@ -150,11 +157,42 @@ func connect(ctx context.Context, path, params string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, dsn: dsn}, nil
 }
 
 // Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writer != nil {
+		s.writer.Close()
+	}
+	return s.db.Close()
+}
+
+// Writer is a handle with one connection, for a package whose transactions
+// come one after the other and read much of the same: SQLite keeps a
+// connection's cache only until another connection writes, so on its own
+// connection the next transaction finds the pages it read last time
+// (decision 49).
+func (s *Store) Writer(ctx context.Context) (*sql.DB, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writer != nil {
+		return s.writer, nil
+	}
+	db, err := sql.Open("sqlite", s.dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // and it's kept: idle connections stay by default
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	s.writer = db
+	return db, nil
+}
 
 // DB is the handle for packages that own their own tables.
 func (s *Store) DB() *sql.DB { return s.db }
