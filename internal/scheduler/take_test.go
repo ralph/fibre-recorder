@@ -87,7 +87,6 @@ func TestTake(t *testing.T) {
 				r.Outcome = recorder.Partial // it shows it already
 			}
 			tx := stored(t, st, r)
-			defer tx.Rollback()
 			m := move{step: s, detail: map[string]any{"x": 1}}
 			if s == stepCapture {
 				m.outcome, m.reasons = recorder.Completed, r.Reasons
@@ -157,7 +156,6 @@ func TestListedStatus(t *testing.T) {
 			n++
 			r := &Recording{ID: fmt.Sprintf("s%03d", n), State: state, Outcome: recorder.Partial, EffectiveStart: now.Add(-time.Hour), EffectiveEnd: end}
 			tx := stored(t, st, r)
-			defer tx.Rollback()
 			got, err := load(t.Context(), tx, now, r.ID)
 			if err != nil {
 				t.Fatal(err)

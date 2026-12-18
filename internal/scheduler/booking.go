@@ -533,11 +533,11 @@ func (s *Scheduler) Delete(ctx context.Context, by, id string) (left *Recording,
 			left = nil
 			return leave(ctx, tx, id, by)
 		}
-		if err := left.take(ctx, tx, now, move{step: stepDelete}); errors.Is(err, ErrState) {
+		err := left.take(ctx, tx, now, move{step: stepDelete})
+		if errors.Is(err, ErrState) {
 			return fmt.Errorf("%w: stop the recording first", ErrState)
-		} else {
-			return err
 		}
+		return err
 	})
 	if err != nil || left == nil {
 		return nil, err
