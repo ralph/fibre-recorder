@@ -3,11 +3,8 @@ package auth
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
 	"errors"
-	"fmt"
-	"math/big"
 	"net/netip"
 	"slices"
 	"sync"
@@ -63,9 +60,9 @@ type request struct {
 	secret   []byte // its hash
 	number   string
 	wrong    int
-	approval *Approval
-	denied   bool
-	settled  chan struct{} // closed once it's approved, turned down or gone
+	answered bool
+	by       *Approval     // once answered; nil: turned down
+	settled  chan struct{} // closed once it's answered or gone
 }
 
 // Requests keeps the open pair requests in memory: a restart voids them, and
@@ -108,7 +105,7 @@ func (q *Requests) sweep() {
 func (q *Requests) drop(id string) {
 	r := q.all[id]
 	delete(q.all, id)
-	if r.approval == nil && !r.denied {
+	if !r.answered {
 		close(r.settled)
 		q.changed()
 	}
@@ -140,11 +137,10 @@ func (q *Requests) Ask(device, person string, client netip.Addr) (Request, strin
 	}
 	var number string
 	for number == "" || numbers[number] { // unique, so an approval can't hit another one
-		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
-		if err != nil {
+		var err error
+		if number, err = newNumber(); err != nil {
 			return Request{}, "", "", err
 		}
-		number = fmt.Sprintf("%06d", n.Int64())
 	}
 	now := q.clk.Now()
 	secret := newToken("")
@@ -165,7 +161,7 @@ func (q *Requests) Open() []Request {
 	q.sweep()
 	var out []Request
 	for _, r := range q.all {
-		if r.approval == nil && !r.denied {
+		if !r.answered {
 			out = append(out, r.Request)
 		}
 	}
@@ -177,7 +173,7 @@ func (q *Requests) Open() []Request {
 func (q *Requests) open(id string) (*request, error) {
 	q.sweep()
 	r := q.all[id]
-	if r == nil || r.approval != nil || r.denied {
+	if r == nil || r.answered {
 		return nil, ErrRequestGone
 	}
 	return r, nil
@@ -202,28 +198,19 @@ func (q *Requests) Check(id, number string) (Request, error) {
 }
 
 // Approve lets the request's device pair. Check its number first.
-func (q *Requests) Approve(id string, by Approval) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	r, err := q.open(id)
-	if err != nil {
-		return err
-	}
-	r.approval = &by
-	close(r.settled)
-	q.changed()
-	return nil
-}
+func (q *Requests) Approve(id string, by Approval) error { return q.answer(id, &by) }
 
 // Deny turns a request down. Its device learns that when it waits next.
-func (q *Requests) Deny(id string) error {
+func (q *Requests) Deny(id string) error { return q.answer(id, nil) }
+
+func (q *Requests) answer(id string, by *Approval) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	r, err := q.open(id)
 	if err != nil {
 		return err
 	}
-	r.denied = true
+	r.answered, r.by = true, by
 	close(r.settled)
 	q.changed()
 	return nil
@@ -253,13 +240,12 @@ func (q *Requests) Wait(ctx context.Context, id, secret string) (Request, *Appro
 	if q.all[id] != r { // expired, or taken by another call
 		return Request{}, nil, ErrRequestGone
 	}
-	switch {
-	case r.denied:
-		delete(q.all, id)
-		return Request{}, nil, ErrDenied
-	case r.approval != nil:
-		delete(q.all, id)
-		return r.Request, r.approval, nil
+	if !r.answered {
+		return r.Request, nil, nil
 	}
-	return r.Request, nil, nil
+	delete(q.all, id)
+	if r.by == nil {
+		return Request{}, nil, ErrDenied
+	}
+	return r.Request, r.by, nil
 }

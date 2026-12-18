@@ -31,6 +31,28 @@ func (f *fixture) wait(a asked, secret string) *httptest.ResponseRecorder {
 	return f.do("POST", "/api/v1/pair-requests/"+a.ID+"/wait", "", `{"secret":"`+secret+`"}`)
 }
 
+// approve approves a request with number, as the device of token.
+func (f *fixture) approve(a asked, token, number string) *httptest.ResponseRecorder {
+	return f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", token, `{"number":"`+number+`"}`)
+}
+
+// wrongNumber is the i-th number that isn't the request's.
+func wrongNumber(a asked, i int) string {
+	n := fmt.Sprintf("%06d", i)
+	if n == a.Number {
+		n = fmt.Sprintf("%06d", 999_999-i)
+	}
+	return n
+}
+
+// waiting returns once a wait for a request has begun: it waits for the end
+// of the wait and the request's expiry.
+func (f *fixture) waiting() {
+	for f.clk.Waiters() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestPairRequestFlow(t *testing.T) {
 	f := newFixture(t, nil)
 	ada, adaToken := f.pair(t, "Ada")
@@ -54,15 +76,11 @@ func TestPairRequestFlow(t *testing.T) {
 	}
 
 	// Only the number the new device shows approves it.
-	wrong := "000000"
-	if a.Number == wrong {
-		wrong = "000001"
-	}
-	wantProblem(t, f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", adaToken, `{"number":"`+wrong+`"}`), http.StatusForbidden, "number_wrong")
-	if rec := f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", adaToken, `{"number":"`+a.Number+`"}`); rec.Code != http.StatusNoContent {
+	wantProblem(t, f.approve(a, adaToken, wrongNumber(a, 0)), http.StatusForbidden, "number_wrong")
+	if rec := f.approve(a, adaToken, a.Number); rec.Code != http.StatusNoContent {
 		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
 	}
-	wantProblem(t, f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", adaToken, `{"number":"`+a.Number+`"}`), http.StatusNotFound, "pair_request_gone")
+	wantProblem(t, f.approve(a, adaToken, a.Number), http.StatusNotFound, "pair_request_gone")
 
 	// The secret is needed, and the token comes once.
 	wantProblem(t, f.wait(a, "x"+a.Secret), http.StatusNotFound, "pair_request_gone")
@@ -97,13 +115,10 @@ func TestPairRequestPerson(t *testing.T) {
 	f := newFixture(t, nil)
 	_, adaToken := f.pair(t, "Ada")
 	bob, _ := f.pair(t, "Bob")
-	approve := func(a asked, token string) *httptest.ResponseRecorder {
-		return f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", token, `{"number":"`+a.Number+`"}`)
-	}
 
 	a := f.ask(t, "bob", lanClient)
-	wantProblem(t, approve(a, adaToken), http.StatusConflict, "person_taken")
-	if rec := approve(a, f.admin); rec.Code != http.StatusNoContent {
+	wantProblem(t, f.approve(a, adaToken, a.Number), http.StatusConflict, "person_taken")
+	if rec := f.approve(a, f.admin, a.Number); rec.Code != http.StatusNoContent {
 		t.Fatalf("the admin: %d %s", rec.Code, rec.Body)
 	}
 	rec := f.wait(a, a.Secret)
@@ -113,7 +128,7 @@ func TestPairRequestPerson(t *testing.T) {
 
 	// Somebody new is fine, and the probe for a name doesn't make one.
 	a = f.ask(t, "Cy", lanClient)
-	if rec := approve(a, adaToken); rec.Code != http.StatusNoContent {
+	if rec := f.approve(a, adaToken, a.Number); rec.Code != http.StatusNoContent {
 		t.Fatalf("new: %d %s", rec.Code, rec.Body)
 	}
 	var people int
@@ -140,19 +155,15 @@ func TestPairRequestDenyAndVoid(t *testing.T) {
 	// Three wrong numbers void it.
 	a = f.ask(t, "Eve", lanClient)
 	for i := range 3 {
-		number := "00000" + string(rune('0'+i))
-		if number == a.Number {
-			number = "99999" + string(rune('0'+i))
-		}
-		wantProblem(t, f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", token, `{"number":"`+number+`"}`), http.StatusForbidden, "number_wrong")
+		wantProblem(t, f.approve(a, token, wrongNumber(a, i)), http.StatusForbidden, "number_wrong")
 	}
-	wantProblem(t, f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", token, `{"number":"`+a.Number+`"}`), http.StatusNotFound, "pair_request_gone")
+	wantProblem(t, f.approve(a, token, a.Number), http.StatusNotFound, "pair_request_gone")
 	wantProblem(t, f.wait(a, a.Secret), http.StatusNotFound, "pair_request_gone")
 
 	// It expires.
 	a = f.ask(t, "Eve", "192.168.1.11:50000")
 	f.clk.Advance(10 * time.Minute)
-	wantProblem(t, f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", token, `{"number":"`+a.Number+`"}`), http.StatusNotFound, "pair_request_gone")
+	wantProblem(t, f.approve(a, token, a.Number), http.StatusNotFound, "pair_request_gone")
 }
 
 // A device that waits gets "pending" when the wait is over, and the token as
@@ -163,9 +174,7 @@ func TestPairRequestWaits(t *testing.T) {
 	a := f.ask(t, "Ada", lanClient)
 	done := make(chan *httptest.ResponseRecorder)
 	go func() { done <- f.wait(a, a.Secret) }()
-	for f.clk.Waiters() < 2 { // the wait and the request's expiry
-		time.Sleep(time.Millisecond)
-	}
+	f.waiting()
 	f.clk.Advance(waitFor)
 	rec := <-done
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"pending"`) {
@@ -173,10 +182,8 @@ func TestPairRequestWaits(t *testing.T) {
 	}
 
 	go func() { done <- f.wait(a, a.Secret) }()
-	for f.clk.Waiters() < 2 {
-		time.Sleep(time.Millisecond)
-	}
-	if rec := f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", token, `{"number":"`+a.Number+`"}`); rec.Code != http.StatusNoContent {
+	f.waiting()
+	if rec := f.approve(a, token, a.Number); rec.Code != http.StatusNoContent {
 		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
 	}
 	if rec := <-done; rec.Code != http.StatusCreated {
@@ -184,17 +191,21 @@ func TestPairRequestWaits(t *testing.T) {
 	}
 }
 
+// At most 3 requests from one address, and 10 in all.
 func TestPairRequestLimits(t *testing.T) {
 	f := newFixture(t, nil)
+	tryAsk := func(client string) *httptest.ResponseRecorder {
+		return f.do("POST", "/api/v1/pair-requests", "", `{"device_name":"x","person_name":"Ada"}`, from(client))
+	}
 	for range 3 {
 		f.ask(t, "Ada", lanClient)
 	}
-	wantProblem(t, f.do("POST", "/api/v1/pair-requests", "", `{"device_name":"x","person_name":"Ada"}`), http.StatusConflict, "limit_reached")
+	wantProblem(t, tryAsk(lanClient), http.StatusConflict, "limit_reached")
 	wantProblem(t, f.do("POST", "/api/v1/pair-requests", "", `{"device_name":"","person_name":"Ada"}`, from("192.168.1.20:1")), http.StatusBadRequest, "invalid_request")
-	for i := range 7 {
+	for i := 3; i < 10; i++ { // one each from 7 more addresses
 		f.ask(t, "Ada", fmt.Sprintf("192.168.1.%d:1", 30+i))
 	}
-	wantProblem(t, f.do("POST", "/api/v1/pair-requests", "", `{"device_name":"x","person_name":"Ada"}`, from("192.168.1.99:1")), http.StatusConflict, "limit_reached")
+	wantProblem(t, tryAsk("192.168.1.99:1"), http.StatusConflict, "limit_reached")
 }
 
 // Each request counts against the address, so one can't send many.

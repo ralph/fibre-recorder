@@ -56,6 +56,7 @@ func (s *server) askToPair(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.internalError(w, r, err)
 	default:
+		// Not s.failed: that logs the line fail2ban bans on, for an honest ask.
 		s.Limiter.Fail(ip)
 		s.Log.Info("pair request", "request", asked.ID, "name", asked.DeviceName, "client", ip.String())
 		writeJSON(w, http.StatusCreated, map[string]any{
@@ -86,7 +87,7 @@ func (s *server) waitToPair(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, auth.ErrRequestGone):
 		s.failed(r)
-		problem(w, http.StatusNotFound, codePairRequestGone, "no such pair request: it expired, or the recorder restarted")
+		requestGone(w)
 	case errors.Is(err, auth.ErrDenied):
 		problem(w, http.StatusForbidden, codePairRequestDenied, err.Error())
 	case err != nil:
@@ -94,20 +95,30 @@ func (s *server) waitToPair(w http.ResponseWriter, r *http.Request) {
 	case by == nil:
 		writeJSON(w, http.StatusOK, map[string]any{"status": "pending", "expires_at": asked.ExpiresAt.UTC()})
 	default:
-		// The client may go meanwhile: the approval is spent either way.
-		d, token, err := s.Auth.PairApproved(context.WithoutCancel(r.Context()), asked, *by)
-		switch {
-		case errors.Is(err, auth.ErrPersonTaken):
-			problem(w, http.StatusConflict, codePersonTaken, err.Error())
-		case errors.Is(err, auth.ErrBadToken): // the approver was revoked meanwhile
-			problem(w, http.StatusForbidden, codePairRequestDenied, "the device that approved it was revoked")
-		case err != nil:
-			s.internalError(w, r, err)
-		default:
-			s.Log.Info("device paired", "device", d.ID, "name", d.Name, "person", d.Person.ID, "client", clientIP(r).String(), "request", asked.ID)
-			writeJSON(w, http.StatusCreated, map[string]any{"device_id": d.ID, "token": token, "person": d.Person})
-		}
+		s.pairApproved(w, r, asked, *by)
 	}
+}
+
+// pairApproved pairs the device of an approved request, and answers it with
+// the token.
+func (s *server) pairApproved(w http.ResponseWriter, r *http.Request, asked auth.Request, by auth.Approval) {
+	// The client may go meanwhile: the approval is spent either way.
+	d, token, err := s.Auth.PairApproved(context.WithoutCancel(r.Context()), asked, by)
+	switch {
+	case errors.Is(err, auth.ErrPersonTaken):
+		problem(w, http.StatusConflict, codePersonTaken, err.Error())
+	case errors.Is(err, auth.ErrBadToken): // the approver was revoked meanwhile
+		problem(w, http.StatusForbidden, codePairRequestDenied, "the device that approved it was revoked")
+	case err != nil:
+		s.internalError(w, r, err)
+	default:
+		s.Log.Info("device paired", "device", d.ID, "name", d.Name, "person", d.Person.ID, "client", clientIP(r).String(), "request", asked.ID)
+		writeJSON(w, http.StatusCreated, map[string]any{"device_id": d.ID, "token": token, "person": d.Person})
+	}
+}
+
+func requestGone(w http.ResponseWriter) {
+	problem(w, http.StatusNotFound, codePairRequestGone, "no such pair request: it expired, was answered, or the recorder restarted")
 }
 
 func (s *server) listPairRequests(w http.ResponseWriter, _ *http.Request) {
@@ -129,16 +140,9 @@ func (s *server) approvePairRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	asked, err := s.Requests.Check(id, req.Number)
-	if err == nil {
-		by := auth.Approval{Device: caller(r).DeviceID}
-		if err = s.Auth.MayApprove(r.Context(), asked.PersonName, by); err == nil {
-			err = s.Requests.Approve(id, by)
-		}
-	}
-	switch {
+	switch err := s.approve(r, id, req.Number); {
 	case errors.Is(err, auth.ErrRequestGone):
-		problem(w, http.StatusNotFound, codePairRequestGone, "no such pair request: it expired, was answered, or the recorder restarted")
+		requestGone(w)
 	case errors.Is(err, auth.ErrWrongNumber):
 		problem(w, http.StatusForbidden, codeNumberWrong, "that is not the number the new device shows; after 3 wrong ones the request is gone")
 	case errors.Is(err, auth.ErrPersonTaken):
@@ -153,10 +157,24 @@ func (s *server) approvePairRequest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// approve checks the number, whether the caller may let somebody of that name
+// in, and approves the request.
+func (s *server) approve(r *http.Request, id, number string) error {
+	asked, err := s.Requests.Check(id, number)
+	if err != nil {
+		return err
+	}
+	by := auth.Approval{Device: caller(r).DeviceID}
+	if err := s.Auth.MayApprove(r.Context(), asked.PersonName, by); err != nil {
+		return err
+	}
+	return s.Requests.Approve(id, by)
+}
+
 func (s *server) denyPairRequest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.Requests.Deny(id); err != nil {
-		problem(w, http.StatusNotFound, codePairRequestGone, "no such pair request: it expired, was answered, or the recorder restarted")
+		requestGone(w)
 		return
 	}
 	s.Log.Info("pair request turned down", "request", id, "by", caller(r).String())

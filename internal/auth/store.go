@@ -2,11 +2,9 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
-	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -96,11 +94,10 @@ func (s *Store) NewPairingCode(ctx context.Context, byDevice string) (string, ti
 		return "", time.Time{}, err
 	}
 	for range 20 {
-		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+		code, err := newNumber()
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		code := fmt.Sprintf("%06d", n.Int64())
 		var clash int
 		if err := tx.QueryRowContext(ctx,
 			`SELECT count(*) FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`,
