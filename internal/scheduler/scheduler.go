@@ -260,7 +260,7 @@ func (s *Scheduler) startDue(ctx context.Context, tx *sql.Tx, open []*Recording,
 		case !now.Before(r.connects()):
 			due = append(due, r)
 		case r.State == StateWaiting:
-			if err := r.advance(stepUnblock); err != nil {
+			if err := r.take(ctx, tx, now, move{step: stepUnblock}); err != nil {
 				return err
 			}
 		}
@@ -294,20 +294,17 @@ func (s *Scheduler) startDue(ctx context.Context, tx *sql.Tx, open []*Recording,
 			if now.Before(r.EffectiveStart) || r.State == StateWaiting {
 				continue // the one before has to let go first
 			}
-			if err := r.advance(stepBlock); err != nil {
-				return err
-			}
-			if err := addEvent(ctx, tx, r.ID, now, EventConflict, map[string]any{"recordings": others}); err != nil {
+			if err := r.take(ctx, tx, now, move{step: stepBlock, detail: map[string]any{"recordings": others}}); err != nil {
 				return err
 			}
 			continue
 		}
 		r.Waited, r.StartedAt = r.State == StateWaiting, now
-		if err := r.advance(stepStart); err != nil {
-			return err
-		}
 		if r.Dir == "" {
 			r.Dir = finalize.Folder(r.ChannelName, r.Title, r.Start.Local(), r.ID)
+		}
+		if err := r.take(ctx, tx, now, move{step: stepStart}); err != nil {
+			return err
 		}
 		running = append(running, r)
 	}
@@ -352,14 +349,14 @@ func (s *Scheduler) observe(r *Recording) *Recording {
 
 // fail ends a recording that has no media.
 func (s *Scheduler) fail(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time, reason recorder.Reason, detail map[string]any) error {
-	if err := r.conclude(stepFail, recorder.Failed, now); err != nil {
+	reasons := []recorder.Reason{reason}
+	d := map[string]any{"reasons": reasons}
+	maps.Copy(d, detail)
+	if err := r.take(ctx, tx, now, move{step: stepFail, reasons: reasons, detail: d}); err != nil {
 		return err
 	}
-	r.Reasons = []recorder.Reason{reason}
-	d := map[string]any{"reasons": r.Reasons}
-	maps.Copy(d, detail)
 	s.Log.Warn("a recording failed", "recording", r.ID, "reason", reason)
-	return addEvent(ctx, tx, r.ID, now, EventFailed, d)
+	return nil
 }
 
 func (s *Scheduler) saveAll(ctx context.Context, tx *sql.Tx, recs []*Recording, now time.Time) error {

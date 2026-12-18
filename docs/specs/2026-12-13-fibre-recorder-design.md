@@ -110,7 +110,9 @@ scheduled ◄──► waiting
 fail, cancel ──► done                                   delete ──► deleting ──► gone
 ```
 
-These are all the steps there are. The same table is in the code (`internal/scheduler/state.go`), one function takes the steps, and a test compares the two.
+These are all the steps there are. The same table is in the code (`internal/scheduler/state.go`), and a test compares the two.
+
+One function, `take`, is the only way a recording's state, outcome and finish change. In one transaction it checks the step, moves the state, sets the outcome, writes the step's event (and `finished` when a recording starts to show its outcome on its own), and saves the row with its `status`: what clients see (§9.4). A test fails if other code sets the state, the outcome or the finish. The code's table also says which event each step writes and which outcome it gives (`fail` → `failed`, `cancel` → `cancelled`).
 
 | Step | From | To | When |
 |---|---|---|---|
@@ -129,7 +131,7 @@ These are all the steps there are. The same table is in the code (`internal/sche
 
 - Transitions are atomic: they read and write in one transaction that holds the write lock from its start. What a user would want to know becomes an event.
 - The database is the only truth. One loop compares it with what is going on, whenever a booking changes something, when something is due and at least every 30 s, so a restart, a changed guide and a jump of the clock all take the same path.
-- **`recording` means that its time is on.** Whoever reads a recording whose time is over gets it as `ending`, also if nobody has written that yet. So stopping it after its end changes nothing, and a later end is refused. If a later end comes at the last moment, the capture goes on; if it has passed, too, by then, the rest is missing.
+- **`recording` means that its time is on.** Whoever reads a recording whose time is over gets it as `ending`, also if nobody has written that yet. Lists filtered by status and the playlist check (§6) read the stored `status` the same way: `recording` whose end has passed is `finalizing`; tests hold the SQL and the Go rule together. So stopping it after its end changes nothing, and a later end is refused. If a later end comes at the last moment, the capture goes on; if it has passed, too, by then, the rest is missing.
 - **Cancel** without media → `cancelled`. Cancelling again changes nothing. Cancel with media → stop, finalize → `partial`, reason `stopped_by_user`. Material is never discarded implicitly.
 - **`completed`:** the whole effective window was captured, gaps within the tolerance (default 10 s total).
 - **`partial`:** playable media, but the start was missed, gaps exceeded the tolerance, or it was stopped. Reasons: `late_start`, `gaps`, `stopped_by_user`, `disk_full`, `conflict`.

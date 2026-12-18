@@ -72,8 +72,8 @@ func TestTooManyScheduled(t *testing.T) {
 		r := b.create(Request{ChannelID: b.channels["One"], Start: b.at("10:00"), End: b.at("11:00")})
 		b.stop()
 		if _, err := b.st.DB().Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-			INSERT INTO recordings (id, origin, title, channel_name, follow_guide, start_at, end_at, padding_before, padding_after, asked_at, effective_start, effective_end, state, created_at, updated_at)
-			SELECT id || i, origin, title, channel_name, 0, start_at, end_at, 0, 0, asked_at, effective_start, effective_end, state, created_at, updated_at FROM recordings, n WHERE id = ?`,
+			INSERT INTO recordings (id, origin, title, channel_name, follow_guide, start_at, end_at, padding_before, padding_after, asked_at, effective_start, effective_end, state, status, created_at, updated_at)
+			SELECT id || i, origin, title, channel_name, 0, start_at, end_at, 0, 0, asked_at, effective_start, effective_end, state, status, created_at, updated_at FROM recordings, n WHERE id = ?`,
 			MaxScheduled-1, r.ID); err != nil {
 			b.Fatal(err)
 		}

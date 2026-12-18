@@ -57,6 +57,14 @@ rc.12 already has the table of steps (`steps` in `internal/scheduler/state.go`) 
 
 **Tests.** Every step from every state: allowed or `ErrState`, the state and status afterwards, and the history entry. The list's status filter for each status, including a recording whose time has just passed.
 
+**As built (PR 3).**
+
+- The function is `take` (`state.go`). The `steps` table also names each step's history entry and the outcome it gives, so callers pass only what varies: the capture's outcome, and the entry's detail.
+- `TestOnlyTake` reads the package's code and fails if anything but `take` sets `State`, `Outcome` or `FinishedAt` (and `lapse`, which only sets `State` in memory).
+- Migration 009 adds `status` and fills it from `state` and `outcome`; a test runs its fill against `Status`. No index on it, so a state change writes no extra index: a filter for open statuses keeps using the index of open recordings (`state <> 'done'`), and one for finished ones reads the history anyway.
+- The reasons go into `move` with the outcome, so `take` sets them too; `fail` and `Delete` no longer repeat its check.
+- **Changed from the plan:** the library doesn't ask the scheduler. The scheduler imports the library, so the library can't call it without a hook in its constructor and a fake in its tests. Instead its query now reads the stored `status` (`scheduled`, or `recording` while its time is on). That is the same rule as `listedStatus`, and `TestPlaylistInUse` holds it to `claims` through the real library.
+
 ## Step 3: the event channel on SQLite
 
 The contract is decision 48's, unchanged. The app already follows it.

@@ -1,15 +1,16 @@
 package scheduler
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
 	"fibre-recorder/internal/recorder"
 )
 
-// State is where a recording is in its life (spec §5). Only advance changes
+// State is where a recording is in its life (spec §5). Only take changes
 // it, and steps says how.
 type State string
 
@@ -43,53 +44,97 @@ const (
 	stepDelete  step = "delete"  // by the user
 )
 
-// steps is the life of a recording: what can happen in which state, and
-// where it leads. The table in the spec is compared with it in a test.
+// steps is the life of a recording: what can happen in which state, where
+// it leads, what it writes in the history and the outcome it gives. The
+// table in the spec is compared with it in a test.
 var steps = map[step]struct {
-	from []State
-	to   State
+	from  []State
+	to    State
+	entry recorder.EventKind // in the history, with the move's detail
+	ends  recorder.Outcome
 }{
-	stepBlock:   {[]State{StateScheduled}, StateWaiting},
-	stepUnblock: {[]State{StateWaiting}, StateScheduled},
-	stepStart:   {[]State{StateScheduled, StateWaiting}, StateRecording},
-	stepEnd:     {[]State{StateRecording}, StateEnding},
-	stepStop:    {[]State{StateRecording}, StateEnding},
+	stepBlock:   {[]State{StateScheduled}, StateWaiting, EventConflict, ""}, // recordings: who is in the way
+	stepUnblock: {[]State{StateWaiting}, StateScheduled, "", ""},
+	stepStart:   {[]State{StateScheduled, StateWaiting}, StateRecording, "", ""},
+	stepEnd:     {[]State{StateRecording}, StateEnding, "", ""},
+	stepStop:    {[]State{StateRecording}, StateEnding, EventStopped, ""},
 	// After a restart, what was captured is looked at again.
-	stepCapture: {[]State{StateRecording, StateEnding, StateJoining}, StateJoining},
-	stepDefer:   {[]State{StateJoining, StatePending}, StatePending},
-	stepJoin:    {[]State{StateJoining, StatePending}, StateTidying},
-	stepTidy:    {[]State{StateTidying}, StateDone},
-	stepFail:    {[]State{StateScheduled, StateWaiting, StateRecording, StateEnding, StateJoining, StatePending}, StateDone},
-	stepCancel:  {[]State{StateScheduled, StateWaiting, StateEnding}, StateDone},
-	stepDelete:  {[]State{StateScheduled, StateWaiting, StateEnding, StateJoining, StatePending, StateTidying, StateDone}, StateDeleting},
+	stepCapture: {[]State{StateRecording, StateEnding, StateJoining}, StateJoining, "", ""},
+	stepDefer:   {[]State{StateJoining, StatePending}, StatePending, EventMP4Pending, ""}, // reason
+	stepJoin:    {[]State{StateJoining, StatePending}, StateTidying, "", ""},
+	stepTidy:    {[]State{StateTidying}, StateDone, "", ""},
+	stepFail:    {[]State{StateScheduled, StateWaiting, StateRecording, StateEnding, StateJoining, StatePending}, StateDone, EventFailed, recorder.Failed}, // reasons
+	stepCancel:  {[]State{StateScheduled, StateWaiting, StateEnding}, StateDone, EventCancelled, Cancelled},
+	stepDelete:  {[]State{StateScheduled, StateWaiting, StateEnding, StateJoining, StatePending, StateTidying, StateDone}, StateDeleting, "", ""},
 }
 
 // can reports whether a step is possible now.
 func (r *Recording) can(s step) bool { return slices.Contains(steps[s].from, r.State) }
 
-// advance takes a step, or returns an ErrState.
-func (r *Recording) advance(s step) error {
-	if !r.can(s) {
-		return fmt.Errorf("%w: %s while %s", ErrState, s, r.State)
-	}
-	r.State = steps[s].to
-	return nil
+// A move is a step and what goes with it.
+type move struct {
+	step    step
+	outcome recorder.Outcome  // what the capture came to, with stepCapture
+	reasons []recorder.Reason // go with an outcome, or with stepFail
+	detail  map[string]any    // of the step's entry in the history
 }
 
-// conclude takes a step after which a recording shows its outcome.
-func (r *Recording) conclude(s step, o recorder.Outcome, now time.Time) error {
-	if err := r.advance(s); err != nil {
-		return err
+// take is the only way a recording's state, outcome and finish change, in
+// the database and in r. In tx, it:
+//
+//   - checks the step against steps, or returns an ErrState;
+//   - moves the state;
+//   - sets the outcome that the step gives, or the capture's, and the
+//     reasons;
+//   - when the recording starts to show its outcome, sets when it finished,
+//     and writes "finished" in the history if the step doesn't say itself
+//     how it ended;
+//   - writes the step's own entry in the history;
+//   - saves the row.
+func (r *Recording) take(ctx context.Context, tx *sql.Tx, now time.Time, m move) error {
+	st := steps[m.step]
+	if !r.can(m.step) {
+		return fmt.Errorf("%w: %s while %s", ErrState, m.step, r.State)
 	}
-	r.Outcome, r.FinishedAt = o, now
-	return nil
+	_, showed := statusOf[r.State]
+	_, shows := statusOf[st.to]
+	concludes := showed && !shows // from now on, it shows its outcome
+	r.State = st.to
+	switch {
+	case st.ends != "":
+		r.Outcome = st.ends
+	case m.outcome != "":
+		r.Outcome = m.outcome
+	}
+	if m.outcome != "" || m.reasons != nil {
+		r.Reasons = m.reasons
+	}
+	if concludes || st.ends != "" {
+		r.FinishedAt = now
+	}
+	if concludes && st.ends == "" { // it ended as its capture said
+		var detail map[string]any
+		if len(r.Reasons) > 0 {
+			detail = map[string]any{"reasons": r.Reasons}
+		}
+		if err := addEvent(ctx, tx, r.ID, now, EventFinished, detail); err != nil {
+			return err
+		}
+	}
+	if st.entry != "" {
+		if err := addEvent(ctx, tx, r.ID, now, st.entry, m.detail); err != nil {
+			return err
+		}
+	}
+	return save(ctx, tx, r, now)
 }
 
 // lapse ends a recording whose time is over. That's done whenever one is read,
-// so that StateRecording always means that its time is on.
+// so that StateRecording always means that its time is on. It's stored with
+// the next save; stepEnd writes nothing in the history.
 func (r *Recording) lapse(now time.Time) {
 	if r.State == StateRecording && !now.Before(r.EffectiveEnd) {
-		r.advance(stepEnd)
+		r.State = steps[stepEnd].to
 	}
 }
 
@@ -139,14 +184,11 @@ func (r *Recording) Status() Status {
 	return Status(r.Outcome)
 }
 
-// statusSQL is lapse and Status in SQL. The parameter is the time.
-var statusSQL = func() string {
-	expr := fmt.Sprintf(`CASE CASE WHEN r.state = '%s' AND r.effective_end <= ? THEN '%s' ELSE r.state END`, StateRecording, steps[stepEnd].to)
-	for _, state := range slices.Sorted(maps.Keys(statusOf)) {
-		expr += fmt.Sprintf(` WHEN '%s' THEN '%s'`, state, statusOf[state])
-	}
-	return expr + ` ELSE r.outcome END`
-}()
+// listedStatus is the stored status, as lapse would show it: a recording
+// whose time is over is finalizing. The parameter is the time. A test
+// compares it with lapse and Status.
+var listedStatus = fmt.Sprintf(`CASE WHEN r.status = '%s' AND r.effective_end <= ? THEN '%s' ELSE r.status END`,
+	StatusRecording, statusOf[steps[stepEnd].to])
 
 // Waiting is the phase of a recording that others are in the way of. While
 // it's recording, the phase is the recorder's.

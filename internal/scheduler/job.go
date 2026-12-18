@@ -223,13 +223,14 @@ func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res 
 	}
 	// After a restart the runs are judged again, but they don't tell
 	// everything: why it ended, for one.
+	m := move{step: stepCapture}
 	if r.Outcome != recorder.Partial {
-		r.Outcome, r.Reasons = recorder.Completed, reasons
+		m.outcome, m.reasons = recorder.Completed, reasons
 		if len(reasons) > 0 {
-			r.Outcome = recorder.Partial
+			m.outcome = recorder.Partial
 		}
 	}
-	return r.advance(stepCapture)
+	return r.take(ctx, tx, now, m)
 }
 
 // removeEmpty deletes the folder of a recording without media.
@@ -253,9 +254,8 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 			return true
 		}
 		// The database is an older copy: the files know more.
-		return s.update(ctx, r, func(context.Context, *sql.Tx, time.Time) error {
-			r.Outcome, r.Reasons = info.Outcome, info.Reasons
-			return r.advance(stepCapture)
+		return s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
+			return r.take(ctx, tx, now, move{step: stepCapture, outcome: info.Outcome, reasons: info.Reasons})
 		})
 	}
 	if r.PlaybackAvailable() { // there was media, so there has to be a folder
@@ -321,11 +321,8 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 			}
 			// It can be played as it is.
 			s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
-				if err := r.settle(ctx, tx, now, stepDefer); err != nil {
-					return err
-				}
 				r.PendingReason = reason
-				return addEvent(ctx, tx, r.ID, now, EventMP4Pending, map[string]any{"reason": reason})
+				return r.take(ctx, tx, now, move{step: stepDefer, detail: map[string]any{"reason": reason}})
 			})
 		}})
 		if errors.Is(err, finalize.ErrNoMedia) {
@@ -337,7 +334,7 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 		}
 		if !s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
 			r.Parts, r.Duration, r.Bytes, r.PendingReason = info.Parts, info.Duration(), info.Bytes(), ""
-			return r.settle(ctx, tx, now, stepJoin)
+			return r.take(ctx, tx, now, move{step: stepJoin})
 		}) {
 			return
 		}
@@ -367,23 +364,9 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 	if failed {
 		return
 	}
-	s.update(ctx, r, func(context.Context, *sql.Tx, time.Time) error { return r.advance(stepTidy) })
-}
-
-// settle takes a step out of StateJoining: from now on, the recording shows
-// its outcome.
-func (r *Recording) settle(ctx context.Context, tx *sql.Tx, now time.Time, next step) error {
-	if r.State != StateJoining {
-		return r.advance(next) // it does already
-	}
-	if err := r.conclude(next, r.Outcome, now); err != nil {
-		return err
-	}
-	var detail map[string]any
-	if len(r.Reasons) > 0 {
-		detail = map[string]any{"reasons": r.Reasons}
-	}
-	return addEvent(ctx, tx, r.ID, now, EventFinished, detail)
+	s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
+		return r.take(ctx, tx, now, move{step: stepTidy})
+	})
 }
 
 // erase has a recording's files deleted, and then the recording. The job

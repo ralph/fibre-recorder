@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,19 +62,45 @@ func strs[T ~string](list []T) (out []string) {
 	return out
 }
 
-// Only advance changes a state, so that steps has all there is.
-func TestOnlyAdvance(t *testing.T) {
+// Only take changes a recording's state, outcome and finish, so that steps
+// has all there is and every change is written down (lapse only reads it
+// as time has moved on).
+func TestOnlyTake(t *testing.T) {
+	allowed := map[string][]string{"take": {"State", "Outcome", "FinishedAt"}, "lapse": {"State"}}
 	files, _ := filepath.Glob("*.go")
+	fset := token.NewFileSet()
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
-		b, err := os.ReadFile(f)
+		file, err := parser.ParseFile(fset, f, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := len(regexp.MustCompile(`\.State\b[^=!<>\n]* = |UPDATE recordings SET state`).FindAll(b, -1)); n > 0 && f != "state.go" || n > 1 {
-			t.Errorf("%s sets the state in %d places", f, n)
+		for _, d := range file.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				as, ok := n.(*ast.AssignStmt)
+				if !ok {
+					return true
+				}
+				for _, lhs := range as.Lhs {
+					sel, ok := lhs.(*ast.SelectorExpr)
+					if !ok || !slices.Contains(allowed["take"], sel.Sel.Name) {
+						continue
+					}
+					if f != "state.go" || !slices.Contains(allowed[fn.Name.Name], sel.Sel.Name) {
+						t.Errorf("%s: %s sets %s", fset.Position(as.Pos()), fn.Name.Name, sel.Sel.Name)
+					}
+				}
+				return true
+			})
+		}
+		if b, _ := os.ReadFile(f); regexp.MustCompile(`UPDATE recordings SET (state|outcome|finished_at|status)`).Match(b) {
+			t.Errorf("%s writes the state in SQL", f)
 		}
 	}
 }
@@ -131,8 +160,9 @@ func TestPlaylistInUse(t *testing.T) {
 		}
 		b.stop()
 		var want []string
-		for i, state := range []State{StateScheduled, StateWaiting, StateRecording, StateEnding, StateJoining, StatePending, StateTidying, StateDone, StateDeleting} {
-			if _, err := b.st.DB().Exec(`UPDATE recordings SET state = ? WHERE id = ?`, string(state), recs[i].ID); err != nil {
+		for i, state := range states {
+			status := (&Recording{State: state}).Status()
+			if _, err := b.st.DB().Exec(`UPDATE recordings SET state = ?, status = ? WHERE id = ?`, string(state), string(status), recs[i].ID); err != nil {
 				b.Fatal(err)
 			}
 			if b.must(recs[i]).claims() {

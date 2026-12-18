@@ -26,7 +26,8 @@ func (f *fixture) withMedia(t *testing.T, channel string, state scheduler.State,
 		t.Fatal(rec.Body)
 	}
 	dir := "2026/One [" + id[len(id)-8:] + "]"
-	if _, err := f.db.Exec(`UPDATE recordings SET state = ?, outcome = ?, dir = ? WHERE id = ?`, string(state), string(outcome), dir, id); err != nil {
+	status := (&scheduler.Recording{State: state, Outcome: outcome}).Status()
+	if _, err := f.db.Exec(`UPDATE recordings SET state = ?, outcome = ?, status = ?, dir = ? WHERE id = ?`, string(state), string(outcome), string(status), dir, id); err != nil {
 		t.Fatal(err)
 	}
 	for name, text := range files {

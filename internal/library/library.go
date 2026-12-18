@@ -516,7 +516,9 @@ func (l *Library) Delete(ctx context.Context, by, id string) error {
 				return err
 			}
 		}
-		// Those are the scheduler's Recording.claims, after its lapse. Those of
+		// Those are the scheduler's Recording.claims, read from the status it
+		// stores: scheduled (or waiting), or recording while its time is on
+		// (lapse). The scheduler's TestPlaylistInUse holds the two together. Those of
 		// others can go on if the playlist does. So can one that others want,
 		// too, if it's shared: then nobody can leave it to them. With separate
 		// recordings, which ones of others are in the way stays a secret.
@@ -525,7 +527,7 @@ func (l *Library) Delete(ctx context.Context, by, id string) error {
 			SELECT r.id, EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND person_id = ?4) AS mine,
 				EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND person_id <> ?4) AS theirs
 			FROM recordings r JOIN channels c ON c.id = r.channel_id
-			WHERE c.playlist_id = ?1 AND r.state <> 'done' AND (r.state IN ('scheduled', 'waiting') OR r.state = 'recording' AND r.effective_end > ?2))
+			WHERE c.playlist_id = ?1 AND (r.status = 'scheduled' OR r.status = 'recording' AND r.effective_end > ?2))
 			WHERE NOT ?3 OR mine AND (?6 OR NOT theirs) ORDER BY id`,
 			id, store.Time(l.clk.Now()), others, by, !separate || by == auth.Admin, separate)
 		used, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
