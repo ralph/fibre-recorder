@@ -166,7 +166,6 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (don
 			}
 			r.progress(status)
 			if status.Phase != phase { // clients see it, but it isn't stored
-				phase = status.Phase
 				if err := touch(ctx, tx, r.ID); err != nil {
 					return err
 				}
@@ -181,6 +180,9 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (don
 			}
 			return s.captured(ctx, tx, r, res, now)
 		})
+		if ok {
+			phase = status.Phase // told, now that it's committed
+		}
 		if !ok {
 			c.cancel()
 			<-c.Done()
