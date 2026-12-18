@@ -36,7 +36,7 @@ The container's log has a pairing code. It's valid for five minutes and works on
 docker exec fibre-recorder fibre-recorder pair
 ```
 
-Fibre Tuner finds the recorder by itself. If it doesn't, enter the address, e.g. `192.168.1.5:8080`. Paired once, it works on all your devices with the same iCloud account. Others in your household pair their own app, each with a code and a name of their own. Everybody sees all recordings then, unless you set [`recording.separate`](configuration.md#recording).
+Fibre Tuner finds the recorder by itself. If it doesn't, enter the address, e.g. `192.168.1.5:8080`. Paired once, it works on all your devices with the same iCloud account. Others in your household pair their own app, each with a name of their own. Their app asks to be let in and shows a number; type it in the app on one of your devices. A code from "add device" works as well. Everybody sees all recordings then, unless you set [`recording.separate`](configuration.md#recording).
 
 ## Settings
 

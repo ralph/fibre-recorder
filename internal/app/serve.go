@@ -180,6 +180,7 @@ func Serve(ctx context.Context, o Options) error {
 		Handler: api.NewHandler(api.Deps{
 			DB:         st,
 			Auth:       devices,
+			Requests:   auth.NewRequests(clock.Real{}),
 			Library:    lib,
 			Recordings: rec,
 			Playback:   sessions,

@@ -86,9 +86,10 @@ func newFixture(t *testing.T, change func(*config.Config)) *fixture {
 	sessions := playback.New(func() string { return dir }, f.clk)
 	f.done = make(chan struct{})
 	f.srv, f.h = newHandler(Deps{
-		DB:      st,
-		Auth:    f.auth,
-		Library: f.lib,
+		DB:       st,
+		Auth:     f.auth,
+		Requests: auth.NewRequests(f.clk),
+		Library:  f.lib,
 		// It isn't running: bookings stay what they are.
 		Recordings: scheduler.New(scheduler.Options{DB: st.DB(), Clock: f.clk, Log: log, Config: func() *config.Config { return &f.cfg }, Library: f.lib, Viewers: sessions}),
 		Playback:   sessions,

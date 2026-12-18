@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
+
+	"fibre-recorder/internal/auth"
 )
 
 // The event channel (decision 48).
@@ -124,8 +127,10 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	pos := r.Header.Get("Last-Event-ID")
 	tick := time.NewTicker(keepAlive)
 	defer tick.Stop()
+	asked := map[string]bool{} // the pair requests this channel has shown
 	for {
 		changed := s.Recordings.Changed() // before Changes, so no change falls in between
+		requests := s.Requests.Changed()
 		shown, upTo, ok, err := s.Recordings.Changes(ctx, c.Person.ID, pos)
 		if err != nil {
 			if ctx.Err() == nil { // the headers are out: only the log hears of it
@@ -154,11 +159,13 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		pos = upTo
+		showRequests(ch, asked, s.Requests.Open())
 		if ch.flush(); ch.err != nil {
 			return
 		}
 		select {
 		case <-changed:
+		case <-requests:
 		case <-tick.C:
 			ch.printf(": keep-alive\n\n")
 		case <-ctx.Done(): // the client went, or the device was revoked
@@ -167,6 +174,26 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// showRequests sends the pair requests that are new since the channel last
+// showed them, and those that are gone (decision 51b). They have no ids: a
+// channel that opens again gets the open ones first.
+func showRequests(ch *channel, asked map[string]bool, open []auth.Request) {
+	now := map[string]bool{}
+	for _, r := range open {
+		now[r.ID] = true
+		if !asked[r.ID] {
+			ch.event("pair_request", toPairRequestJSON(r))
+		}
+	}
+	for id := range asked {
+		if !now[id] {
+			ch.event("pair_request_removed", map[string]string{"id": id})
+		}
+	}
+	clear(asked)
+	maps.Copy(asked, now)
 }
 
 // channel writes server-sent events, until one fails.

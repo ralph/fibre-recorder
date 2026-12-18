@@ -161,7 +161,7 @@ Pairing codes last five minutes and work once. So ask the person to open Fibre T
 docker exec fibre-recorder fibre-recorder pair
 ```
 
-Give them the six digits. Fibre Tuner finds the recorder by itself; if not, they enter the address, e.g. `192.168.1.5:8080` (`ip -4 -o addr show scope global` lists the machine's addresses: take the one in the home network, e.g. `192.168.…`, not those of `docker…` or `169.254.…`). Others in the household pair their own app later in the same way, each with a code of their own.
+Give them the six digits. Fibre Tuner finds the recorder by itself; if not, they enter the address, e.g. `192.168.1.5:8080` (`ip -4 -o addr show scope global` lists the machine's addresses: take the one in the home network, e.g. `192.168.…`, not those of `docker…` or `169.254.…`). Others in the household pair their own app later: it asks to be let in and shows a number, which they type in the app of somebody already paired.
 
 Playlists are added in Fibre Tuner, or as in [Without an app](api.md).
 

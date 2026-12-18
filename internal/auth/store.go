@@ -88,15 +88,9 @@ func (s *Store) NewPairingCode(ctx context.Context, byDevice string) (string, ti
 	defer tx.Rollback()
 	now := s.clk.Now()
 	expires := now.Add(CodeTTL)
-	by := Admin
-	if byDevice != "" { // a revocation may have committed since the request was authenticated
-		err := tx.QueryRowContext(ctx, `SELECT person_id FROM devices WHERE id = ? AND revoked_at IS NULL`, byDevice).Scan(&by)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", time.Time{}, ErrBadToken
-		}
-		if err != nil {
-			return "", time.Time{}, err
-		}
+	by, err := approver(ctx, tx, Approval{Device: byDevice}) // it may have been revoked since the request was authenticated
+	if err != nil {
+		return "", time.Time{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pairing_codes WHERE expires_at <= ?`, store.Time(now)); err != nil {
 		return "", time.Time{}, err
@@ -176,7 +170,12 @@ func (s *Store) Pair(ctx context.Context, code, device, person string) (Device, 
 	if _, err := tx.ExecContext(ctx, `UPDATE pairing_codes SET used_at = ? WHERE id = ?`, store.Time(now), codeID); err != nil {
 		return Device{}, "", err
 	}
-	d := Device{ID: uuid.Must(uuid.NewV7()).String(), Name: device, Person: who, CreatedAt: now}
+	return addDevice(ctx, tx, device, who, now)
+}
+
+// addDevice adds a device of somebody, and commits.
+func addDevice(ctx context.Context, tx *sql.Tx, name string, who Person, now time.Time) (Device, string, error) {
+	d := Device{ID: uuid.Must(uuid.NewV7()).String(), Name: name, Person: who, CreatedAt: now}
 	token := newToken(devicePrefix)
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO devices (id, person_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)`,
@@ -184,6 +183,56 @@ func (s *Store) Pair(ctx context.Context, code, device, person string) (Device, 
 		return Device{}, "", err
 	}
 	return d, token, tx.Commit()
+}
+
+// approver returns the person of an approver, who is the maker of a code
+// (decision 34b). A device that was revoked meanwhile is ErrBadToken.
+func approver(ctx context.Context, tx *sql.Tx, by Approval) (string, error) {
+	if by.Device == "" {
+		return Admin, nil
+	}
+	var person string
+	err := tx.QueryRowContext(ctx, `SELECT person_id FROM devices WHERE id = ? AND revoked_at IS NULL`, by.Device).Scan(&person)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrBadToken
+	}
+	return person, err
+}
+
+// MayApprove reports whether by may let a device of person pair: with
+// ErrPersonTaken if the name is somebody else's (decision 34b).
+func (s *Store) MayApprove(ctx context.Context, person string, by Approval) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // claim may add the person: only for a moment
+	madeBy, err := approver(ctx, tx, by)
+	if err != nil {
+		return err
+	}
+	_, err = claim(ctx, tx, person, madeBy, s.clk.Now())
+	return err
+}
+
+// PairApproved pairs the device of a request that by approved (decision 51),
+// and returns it and its token, which is shown only here.
+func (s *Store) PairApproved(ctx context.Context, r Request, by Approval) (Device, string, error) {
+	tx, err := s.db.BeginTx(ctx, nil) // takes the write lock (_txlock=immediate)
+	if err != nil {
+		return Device{}, "", err
+	}
+	defer tx.Rollback()
+	madeBy, err := approver(ctx, tx, by)
+	if err != nil {
+		return Device{}, "", err
+	}
+	now := s.clk.Now()
+	who, err := claim(ctx, tx, r.PersonName, madeBy, now)
+	if err != nil {
+		return Device{}, "", err
+	}
+	return addDevice(ctx, tx, r.DeviceName, who, now)
 }
 
 // claim returns the person with a name, however it's capitalized, or a new
