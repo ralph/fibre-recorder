@@ -216,11 +216,11 @@ func (s *Sessions) End(recording string) {
 	s.end(func(n *session) bool { return n.recording == recording })
 }
 
-// ReleaseRuns reports whether nobody plays a finished recording's runs any
-// more, so they can be deleted. It ends the sessions that play them but
-// haven't been used for runsIdle: a player that was paused gets a 404 when
-// it goes on, and a new session plays the finished files from there.
-func (s *Sessions) ReleaseRuns(recording string) bool {
+// RunsPlayed reports whether somebody still plays a finished recording's
+// runs, which can be deleted once nobody does. It ends the sessions that play
+// them but haven't been used for runsIdle: a player that was paused gets a
+// 404 when it goes on, and a new session plays the finished files from there.
+func (s *Sessions) RunsPlayed(recording string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.clk.Now()
@@ -230,10 +230,10 @@ func (s *Sessions) ReleaseRuns(recording string) bool {
 	})
 	for _, n := range s.sessions {
 		if n.runs && n.recording == recording {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // use extends a session, and reports false if it has ended.

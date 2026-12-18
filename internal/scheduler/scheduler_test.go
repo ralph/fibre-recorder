@@ -709,7 +709,7 @@ func TestReleasedRuns(t *testing.T) {
 		if err := b.delete(id); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := b.viewers.File(token, "index.m3u8", func() {}); err == nil || !b.viewers.ReleaseRuns(id) {
+		if _, err := b.viewers.File(token, "index.m3u8", func() {}); err == nil || b.viewers.RunsPlayed(id) {
 			b.Error("it's watched after it was deleted")
 		}
 	})

@@ -381,7 +381,7 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 	}
 	// Whoever began to watch before the files were there may still do, as
 	// long as their player asks for something.
-	for !s.Viewers.ReleaseRuns(r.ID) {
+	for s.Viewers.RunsPlayed(r.ID) {
 		select {
 		case <-ctx.Done():
 			return
