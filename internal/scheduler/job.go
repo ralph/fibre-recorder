@@ -379,9 +379,9 @@ func (s *Scheduler) finish(ctx context.Context, r *Recording) {
 		failed = true
 		s.Log.Warn("a recording's thumbnail can't be made", "recording", r.ID, "err", err)
 	}
-	// Whoever began to watch before the files were there still does. That can
-	// take until their session ends.
-	for s.Viewers.Watched(r.ID) {
+	// Whoever began to watch before the files were there may still do, as
+	// long as their player asks for something.
+	for !s.Viewers.ReleaseRuns(r.ID) {
 		select {
 		case <-ctx.Done():
 			return

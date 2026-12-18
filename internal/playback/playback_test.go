@@ -85,7 +85,7 @@ func TestRunsThenFiles(t *testing.T) {
 			t.Errorf("without media: %v", err)
 		}
 	}
-	if b.Watched("r1") {
+	if !b.ReleaseRuns("r1") {
 		t.Error("what isn't there is watched")
 	}
 	b.write("runs/live.m3u8", running)
@@ -124,7 +124,7 @@ func TestRunsThenFiles(t *testing.T) {
 	runs["index.m3u8"], runs["recording.mp4"] = over, "video"
 	b.expect(live, runs)
 
-	if !b.Watched("r1") || b.Watched("r2") {
+	if b.ReleaseRuns("r1") || !b.ReleaseRuns("r2") {
 		t.Error("the runs are watched")
 	}
 	if err := os.Mkdir(filepath.Join(b.root, dir, "part7.mp4"), 0o755); err != nil {
@@ -165,9 +165,6 @@ func TestExpiry(t *testing.T) {
 	b.clk.Advance(6*time.Hour - time.Second)
 	b.expect(s, map[string]string{"index.m3u8": over})
 	b.clk.Advance(6*time.Hour - time.Second)
-	if !b.Watched("r1") {
-		t.Error("it has been used")
-	}
 	// Reading for long counts as well.
 	f, err := b.File(s.Token, "index.m3u8", func() {})
 	if err != nil {
@@ -190,16 +187,57 @@ func TestExpiry(t *testing.T) {
 	s = b.create("")
 	b.clk.Advance(6 * time.Hour)
 	b.expect(s, map[string]string{"index.m3u8": "not found"})
-	if b.Watched("r1") {
+	if !b.ReleaseRuns("r1") {
 		t.Error("it's watched after its end")
 	}
+}
+
+// Once a recording is finished, a player that stopped asking doesn't keep its
+// runs: they are the recording a second time.
+func TestReleaseRuns(t *testing.T) {
+	b := newBench(t)
+	b.write("runs/live.m3u8", over)
+	b.write("runs/001/seg-00000.m4s", "media")
+	s := b.create("")
+	b.clk.Advance(runsIdle - time.Second)
+	if b.ReleaseRuns("r1") {
+		t.Error("they are released while they are played")
+	}
+	b.expect(s, map[string]string{"index.m3u8": over})
+	b.clk.Advance(runsIdle - time.Second)
+	if b.ReleaseRuns("r1") {
+		t.Error("asking for the playlist doesn't count")
+	}
+	// Reading counts, and an open file without reading doesn't.
+	stopped := false
+	f, err := b.File(s.Token, "001/seg-00000.m4s", func() { stopped = true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	b.clk.Advance(runsIdle - time.Second)
+	if _, err := f.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	b.clk.Advance(runsIdle - time.Second)
+	if b.ReleaseRuns("r1") {
+		t.Error("reading doesn't count")
+	}
+	b.clk.Advance(time.Second)
+	if !b.ReleaseRuns("r1") {
+		t.Error("an idle player keeps them")
+	}
+	if _, err := f.Read(make([]byte, 1)); err == nil || !stopped {
+		t.Error("the file is still sent")
+	}
+	b.expect(s, map[string]string{"index.m3u8": "not found"})
 }
 
 func TestEnd(t *testing.T) {
 	b := newBench(t)
 	b.write("index.m3u8", "index")
 	admin, one, two := b.create(""), b.create("one"), b.create("two")
-	if b.Watched("r1") {
+	if !b.ReleaseRuns("r1") {
 		t.Error("who plays the files doesn't need the runs")
 	}
 	stopped := false

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -667,7 +668,7 @@ func TestNextShowing(t *testing.T) {
 }
 
 // The runs stay while somebody watches them, and hold nothing else up.
-func TestWatchedRuns(t *testing.T) {
+func TestReleasedRuns(t *testing.T) {
 	onBench(t, func(b *bench) {
 		watch := func(at string) (id, token string) {
 			b.Helper()
@@ -681,23 +682,25 @@ func TestWatchedRuns(t *testing.T) {
 		}
 		id, token := watch("00:30")
 		r := &Recording{ID: id}
-		b.goTo("02:00")
+		// The player goes on asking past the end.
+		for m := 31; m <= 70; m++ {
+			b.goTo(fmt.Sprintf("%02d:%02d", m/60, m%60))
+			f, err := b.viewers.File(token, "001/seg-00000.m4s", func() {})
+			if err != nil {
+				b.Fatal(err)
+			}
+			f.Close()
+		}
 		b.expect(r, "completed", "scheduled started finished")
 		if f := b.files(r); f != "index.m3u8 recording.json recording.mp4 runs thumbnail.jpg" {
 			b.Errorf("files: %s", f)
 		}
-		f, err := b.viewers.File(token, "001/seg-00000.m4s", func() {})
-		if err != nil {
-			b.Fatal(err)
-		}
-		f.Close()
-		b.goTo("07:58")
-		if f := b.files(r); !strings.Contains(f, "runs") {
-			b.Errorf("files: %s", f)
-		}
-		b.goTo("08:02") // six hours after it was last used
+		b.goTo("01:13") // then it's paused, and doesn't keep them
 		if f := b.files(r); strings.Contains(f, "runs") || b.must(r).State != StateDone {
 			b.Errorf("files: %s", f)
+		}
+		if _, err := b.viewers.File(token, "index.m3u8", func() {}); err == nil {
+			b.Error("the session plays on without its runs")
 		}
 
 		// It can be deleted all the same.
@@ -706,7 +709,7 @@ func TestWatchedRuns(t *testing.T) {
 		if err := b.delete(id); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := b.viewers.File(token, "index.m3u8", func() {}); err == nil || b.viewers.Watched(id) {
+		if _, err := b.viewers.File(token, "index.m3u8", func() {}); err == nil || !b.viewers.ReleaseRuns(id) {
 			b.Error("it's watched after it was deleted")
 		}
 	})

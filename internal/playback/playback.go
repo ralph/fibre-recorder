@@ -24,6 +24,9 @@ const (
 	idle = 6 * time.Hour
 	// and at the latest this long after it began.
 	longest = 24 * time.Hour
+	// A session that plays the runs of a finished recording keeps them only
+	// while it is used: they are the recording a second time.
+	runsIdle = 2 * time.Minute
 	// MaxSessions is far more than anybody watches: it only keeps a broken
 	// client from filling the memory.
 	MaxSessions = 1000
@@ -60,7 +63,7 @@ type Sessions struct {
 type session struct {
 	recording, dir, device string
 	runs                   bool                // it plays the runs, not the finished files
-	until, last            time.Time           // when it ends if it isn't used, and in any case
+	used, until, last      time.Time           // when it was last used, when it ends if it isn't, and in any case
 	files                  map[*os.File]func() // that are open, and what stops sending them
 }
 
@@ -89,7 +92,7 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 	now := s.clk.Now()
 	// The runs are claimed first and looked for then: whoever deletes them
 	// sees that, or they are gone and there are files instead.
-	n := &session{recording: r.ID, dir: r.Dir, device: device, runs: true, until: now.Add(idle), last: now.Add(longest), files: map[*os.File]func(){}}
+	n := &session{recording: r.ID, dir: r.Dir, device: device, runs: true, used: now, until: now.Add(idle), last: now.Add(longest), files: map[*os.File]func(){}}
 	if err := s.add(key, n, now); err != nil {
 		return Session{}, err
 	}
@@ -213,17 +216,24 @@ func (s *Sessions) End(recording string) {
 	s.end(func(n *session) bool { return n.recording == recording })
 }
 
-// Watched reports whether somebody may still play a recording's runs.
-func (s *Sessions) Watched(recording string) bool {
+// ReleaseRuns reports whether nobody plays a finished recording's runs any
+// more, so they can be deleted. It ends the sessions that play them but
+// haven't been used for runsIdle: a player that was paused gets a 404 when
+// it goes on, and a new session plays the finished files from there.
+func (s *Sessions) ReleaseRuns(recording string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sweep(s.clk.Now())
+	now := s.clk.Now()
+	s.sweep(now)
+	s.end(func(n *session) bool {
+		return n.runs && n.recording == recording && now.Sub(n.used) >= runsIdle
+	})
 	for _, n := range s.sessions {
 		if n.runs && n.recording == recording {
-			return true
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // use extends a session, and reports false if it has ended.
@@ -234,6 +244,7 @@ func (s *Sessions) use(n *session) bool {
 	if !now.Before(n.until) {
 		return false
 	}
+	n.used = now
 	if n.until = now.Add(idle); n.until.After(n.last) {
 		n.until = n.last
 	}

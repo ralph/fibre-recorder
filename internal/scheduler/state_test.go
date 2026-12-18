@@ -389,7 +389,7 @@ func TestDeleteWhileFinalizing(t *testing.T) {
 			}
 			go func() {
 				time.Sleep(time.Second) // the capture still writes
-				if b.viewers.Watched(r.ID) {
+				if !b.viewers.ReleaseRuns(r.ID) {
 					b.Error("somebody still watches it")
 				}
 			}()
