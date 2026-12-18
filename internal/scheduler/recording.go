@@ -259,7 +259,10 @@ func insert(ctx context.Context, tx *sql.Tx, r *Recording) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO recordings (id, origin, channel_name, programme, created_at, updated_at, `+columns+`)
 		VALUES (?`+strings.Repeat(", ?", 5+len(r.stored))+`)`,
 		append([]any{r.ID, string(r.Origin), r.ChannelName, programme, when(r.CreatedAt), when(r.UpdatedAt)}, r.stored...)...)
-	return err
+	if err != nil {
+		return err
+	}
+	return touch(ctx, tx, r.ID)
 }
 
 // save writes r if anything has changed since it was read in this
@@ -267,18 +270,22 @@ func insert(ctx context.Context, tx *sql.Tx, r *Recording) error {
 func save(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
 	v := r.values()
 	set, args := `updated_at = ?`, []any{when(now)}
+	seen := false                      // by clients: a capture's progress alone isn't an event (decision 48)
 	for i, name := range columnNames { // an index is written even if its column stays the same
 		if v[i] != r.stored[i] {
 			set += `, ` + name + ` = ?`
 			args = append(args, v[i])
+			seen = seen || name != "duration_ms" && name != "bytes"
 		}
 	}
 	if len(args) == 1 {
 		return nil
 	}
 	r.stored, r.UpdatedAt = v, now
-	_, err := tx.ExecContext(ctx, `UPDATE recordings SET `+set+` WHERE id = ?`, append(args, r.ID)...)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE recordings SET `+set+` WHERE id = ?`, append(args, r.ID)...); err != nil || !seen {
+		return err
+	}
+	return touch(ctx, tx, r.ID)
 }
 
 // maxEvents is how many events a recording keeps. A stream that breaks all

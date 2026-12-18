@@ -410,6 +410,9 @@ func (s *Scheduler) remove(r *Recording) error {
 	}
 	ctx := context.Background() // the files are gone
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := touch(ctx, tx, r.ID); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM recordings WHERE id = ? AND state = ?`, r.ID, string(StateDeleting))
 		return err
 	})

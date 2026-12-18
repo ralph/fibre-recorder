@@ -85,6 +85,14 @@ The contract is decision 48's, unchanged. The app already follows it.
 
 **Tests.** rc.13's tests for the channel, plus: a change and its event agree on the counter; a restart sends `reset`; a client that is too far behind gets `reset`.
 
+**As built (PR 4).**
+
+- **Changed from the plan: the counter is only in memory.** A restart is a new era, so every client loads the list again; a counter in `meta` and on each row would be writes for nothing. The feed counts changes, as rc.13 counted commits.
+- **How changes reach the feed.** `Scheduler.tx` keeps, per transaction, the recordings it changed and whose they are (`touch`, called from `insert`, `save`, `want`, `leave` and the final delete). After the commit, each goes into the feed once. A rolled-back transaction tells nobody.
+- **A capture's progress alone is no event**, as decision 48 says: a `save` that changes only the duration and the byte count doesn't touch.
+- `auth.Store.Active` is a query now (rc.13 kept devices in memory).
+- From rc.13: `api/events.go`, `scheduler/feed.go` and their tests, nearly unchanged.
+
 ## Step 4: read less, write less
 
 The owner's view: "It's only video recordings. We aren't a bank." Losing the last few seconds after a power cut is fine.

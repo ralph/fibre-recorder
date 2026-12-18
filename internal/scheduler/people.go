@@ -84,12 +84,17 @@ func (s *Scheduler) hush(ctx context.Context, events []Event, by string) error {
 
 // want notes that a recording is somebody's, too.
 func want(ctx context.Context, tx *sql.Tx, id, by string) error {
-	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO recording_people (recording_id, person_id) VALUES (?, ?)`, id, by)
-	return err
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO recording_people (recording_id, person_id) VALUES (?, ?)`, id, by); err != nil {
+		return err
+	}
+	return touch(ctx, tx, id)
 }
 
 // leave takes somebody off a recording that others want, too.
 func leave(ctx context.Context, tx *sql.Tx, id, by string) error {
+	if err := touch(ctx, tx, id); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM recording_people WHERE recording_id = ? AND person_id = ?`, id, by)
 	return err
 }
