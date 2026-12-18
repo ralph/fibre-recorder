@@ -88,6 +88,9 @@ func TestLoadIgnoresRetiredSettings(t *testing.T) {
 	if err != nil || cfg.Listen != ":9000" {
 		t.Fatalf("got %q, %v", cfg.Listen, err)
 	}
+	if _, err := Load(Defaults("linux", ""), writeFile(t, "[Storage]\nsync = \"2m\"\n"), nil, []string{"storage.sync=2m"}); err != nil {
+		t.Fatalf("[Storage] and --set storage.sync: %v", err)
+	}
 }
 
 func TestLoadReportsBadValues(t *testing.T) {

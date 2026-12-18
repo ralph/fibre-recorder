@@ -62,7 +62,7 @@ Test seams: `clock.Clock`, the `egress` resolver/dialer, `source.Source`, the ff
 
 SQLite in WAL mode with a busy timeout and versioned migrations. Times are stored in UTC and exposed as RFC 3339. Ids are opaque (UUIDv7).
 
-Migrations 007 and 008 were rc.13's, which kept recordings, people and devices in an event log (decisions 44 to 48, taken back by decision 49). Their numbers stay unused. A data folder that rc.13 used is set aside at start into `rc13-<time>`: its database, event log, socket and backups. The recorder then starts fresh; the admin token stays.
+Migrations 007 and 008 were rc.13's, which kept recordings, people and devices in an event log (decisions 44 to 48, taken back by decision 49). Their numbers stay unused. A database that rc.13 made is set aside at start into `rc13-<time>`, with rc.13's event log, socket and backups; the recorder then starts fresh, and the admin token stays. If only rc.13's event log is there, next to a database of this line, only the event log and the socket go. A set-aside that a crash interrupted goes on into the same folder at the next start (the file `rc13-moving` names it).
 
 | Table | Fields | Rules |
 |---|---|---|

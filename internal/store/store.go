@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -66,11 +67,15 @@ func OpenExisting(ctx context.Context, path string) (*Store, error) {
 		return nil, err
 	}
 	// Other programs' files may be read, but not a retired release's.
-	if applied, err := s.appliedVersions(ctx); err == nil {
+	applied, err := s.appliedVersions(ctx)
+	if err == nil {
 		if release := retiredBy(applied); release != "" {
-			s.Close()
-			return nil, fmt.Errorf("%w: %s used this data folder; start the server once and it sets the folder aside", ErrRetiredSchema, release)
+			err = fmt.Errorf("%w: %s used this data folder; start the server once and it sets the folder aside", ErrRetiredSchema, release)
 		}
+	}
+	if err != nil && !errors.Is(err, errNoLedger) {
+		s.Close()
+		return nil, err
 	}
 	return s, nil
 }

@@ -88,6 +88,13 @@ func setValue(v reflect.Value, raw string) error {
 // [storage] section for its event log (decision 49).
 var retired = []string{"storage"}
 
+// isRetired reports whether a setting, or its section, is retired. TOML
+// matched sections without regard to case, so this does too.
+func isRetired(key string) bool {
+	section, _, _ := strings.Cut(key, ".")
+	return slices.ContainsFunc(retired, func(r string) bool { return strings.EqualFold(r, section) })
+}
+
 // Load starts from defaults and applies the file (if file is not empty), the
 // environment (KEY=VALUE pairs as from os.Environ) and sets ("key=value"), in
 // that order, then validates the result.
@@ -105,7 +112,7 @@ func Load(defaults Config, file string, environ, sets []string) (Config, error) 
 		}
 		var keys []string
 		for _, k := range md.Undecoded() {
-			if !slices.Contains(retired, k[0]) {
+			if !isRetired(k[0]) {
 				keys = append(keys, k.String())
 			}
 		}
@@ -136,6 +143,9 @@ func Load(defaults Config, file string, environ, sets []string) (Config, error) 
 			return Config{}, fmt.Errorf("--set %q: use key=value", s)
 		}
 		f, known := byKey[key]
+		if !known && isRetired(key) {
+			continue
+		}
 		if !known {
 			return Config{}, fmt.Errorf("--set %s: unknown setting", key)
 		}

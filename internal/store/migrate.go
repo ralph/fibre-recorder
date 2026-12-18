@@ -61,7 +61,7 @@ func (s *Store) appliedVersions(ctx context.Context) (map[int]bool, error) {
 	}
 	if !hasLedger {
 		if objects > 0 {
-			return nil, fmt.Errorf("the database has tables but no fibre-recorder migration history: is it another program's file?")
+			return nil, errNoLedger
 		}
 		return nil, nil
 	}
@@ -85,6 +85,9 @@ func (s *Store) appliedVersions(ctx context.Context) (map[int]bool, error) {
 // stay unused. rc.13 kept recordings, people and devices in an event log and
 // dropped their tables (decisions 44 to 48, taken back by decision 49).
 var retired = map[int]string{7: "rc.13", 8: "rc.13"}
+
+// errNoLedger means the database holds tables but no migration history.
+var errNoLedger = errors.New("the database has tables but no fibre-recorder migration history: is it another program's file?")
 
 // ErrRetiredSchema means a release that was taken back made the database.
 // The server sets such a data folder aside and starts fresh.

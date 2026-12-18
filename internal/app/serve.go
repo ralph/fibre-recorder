@@ -100,10 +100,7 @@ func Serve(ctx context.Context, o Options) error {
 		defer unlock()
 	}
 
-	st, moved, err := openStore(ctx, cfg, time.Now())
-	if moved != "" {
-		log.Warn("rc.13 used this data folder; its database, event log and backups were set aside, and the recorder starts fresh: pair your devices again", "folder", moved)
-	}
+	st, _, err := openStore(ctx, cfg, time.Now(), log)
 	if err != nil {
 		return hint(err)
 	}
