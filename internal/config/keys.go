@@ -83,6 +83,18 @@ func setValue(v reflect.Value, raw string) error {
 	return nil
 }
 
+// retired are sections that a release once wrote into the file and that
+// mean nothing now. They're read and ignored: rc.13's default file has a
+// [storage] section for its event log (decision 49).
+var retired = []string{"storage"}
+
+// isRetired reports whether a setting, or its section, is retired. TOML
+// matched sections without regard to case, so this does too.
+func isRetired(key string) bool {
+	section, _, _ := strings.Cut(key, ".")
+	return slices.ContainsFunc(retired, func(r string) bool { return strings.EqualFold(r, section) })
+}
+
 // Load starts from defaults and applies the file (if file is not empty), the
 // environment (KEY=VALUE pairs as from os.Environ) and sets ("key=value"), in
 // that order, then validates the result.
@@ -98,11 +110,13 @@ func Load(defaults Config, file string, environ, sets []string) (Config, error) 
 		if err != nil {
 			return Config{}, fmt.Errorf("config file %s: %w", file, err)
 		}
-		if und := md.Undecoded(); len(und) > 0 {
-			keys := make([]string, len(und))
-			for i, k := range und {
-				keys[i] = k.String()
+		var keys []string
+		for _, k := range md.Undecoded() {
+			if !isRetired(k[0]) {
+				keys = append(keys, k.String())
 			}
+		}
+		if len(keys) > 0 {
 			slices.Sort(keys)
 			return Config{}, fmt.Errorf("config file %s: unknown settings: %s", file, strings.Join(keys, ", "))
 		}
@@ -129,6 +143,9 @@ func Load(defaults Config, file string, environ, sets []string) (Config, error) 
 			return Config{}, fmt.Errorf("--set %q: use key=value", s)
 		}
 		f, known := byKey[key]
+		if !known && isRetired(key) {
+			continue
+		}
 		if !known {
 			return Config{}, fmt.Errorf("--set %s: unknown setting", key)
 		}

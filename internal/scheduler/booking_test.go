@@ -71,13 +71,12 @@ func TestTooManyScheduled(t *testing.T) {
 	onBench(t, func(b *bench) {
 		r := b.create(Request{ChannelID: b.channels["One"], Start: b.at("10:00"), End: b.at("11:00")})
 		b.stop()
-		b.s.proj.mu.Lock()
-		for i := range MaxScheduled - 1 {
-			c := b.s.proj.recs[r.ID].clone()
-			c.ID = fmt.Sprintf("%s%d", r.ID, i)
-			b.s.proj.recs[c.ID] = c
+		if _, err := b.st.DB().Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+			INSERT INTO recordings (id, origin, title, channel_name, follow_guide, start_at, end_at, padding_before, padding_after, asked_at, effective_start, effective_end, state, created_at, updated_at)
+			SELECT id || i, origin, title, channel_name, 0, start_at, end_at, 0, 0, asked_at, effective_start, effective_end, state, created_at, updated_at FROM recordings, n WHERE id = ?`,
+			MaxScheduled-1, r.ID); err != nil {
+			b.Fatal(err)
 		}
-		b.s.proj.mu.Unlock()
 		req := Request{ChannelID: b.channels["One"], Start: b.at("12:00"), End: b.at("13:00")}
 		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, ""); !errors.Is(err, ErrTooMany) {
 			b.Error(err)
@@ -112,9 +111,6 @@ func TestIdempotency(t *testing.T) {
 		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, strings.Repeat("a", MaxKey+1)); !errors.Is(err, ErrInvalid) {
 			b.Error(err)
 		}
-		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, "a\xff"); !errors.Is(err, ErrInvalid) {
-			b.Error(err) // JSON would make another key of it
-		}
 		// The same moment in another time zone is the same.
 		at := Request{ChannelID: b.channels["Two"], Start: b.at("10:00"), End: b.at("11:00")}
 		if _, _, err := b.s.Create(b.Context(), auth.Admin, at, "z"); err != nil {
@@ -139,16 +135,15 @@ func TestIdempotency(t *testing.T) {
 		if err != nil || !created {
 			b.Error(created, err)
 		}
-		// A deleted recording is forgotten with its keys: the same request
-		// books anew (decision 46e).
+		// The key of a deleted recording doesn't book it again.
 		if err := b.delete(first.ID); err != nil {
 			b.Fatal(err)
 		}
+		if _, _, err := b.s.Create(b.Context(), auth.Admin, req, "a"); !errors.Is(err, ErrKeyReused) {
+			b.Error(err)
+		}
 		if _, err := b.s.Cancel(b.Context(), auth.Admin, second.ID); err != nil {
 			b.Fatal(err)
-		}
-		if again, created, err := b.s.Create(b.Context(), auth.Admin, req, "a"); err != nil || !created || again.ID == first.ID {
-			b.Error(created, err)
 		}
 		b.goTo("00:12")
 		time.Sleep(24 * time.Hour)
@@ -290,7 +285,9 @@ func TestDelete(t *testing.T) {
 		}
 		dir := b.must(r).Dir
 		for _, bad := range []string{".", "..", "../x", "/", "2000/..", "2000", "cache/session", "2026/somebody else's", "cache/" + filepath.Base(dir), filepath.Base(dir)} {
-			b.force(r, func(r *Recording) { r.Dir = bad })
+			if _, err := b.st.DB().Exec(`UPDATE recordings SET dir = ? WHERE id = ?`, bad, r.ID); err != nil {
+				b.Fatal(err)
+			}
 			if err := b.delete(r.ID); err == nil {
 				b.Errorf("%q was deleted", bad)
 			}
@@ -298,7 +295,9 @@ func TestDelete(t *testing.T) {
 		if _, err := os.Stat(keep); err != nil {
 			b.Error(err)
 		}
-		b.force(r, func(r *Recording) { r.Dir = dir })
+		if _, err := b.st.DB().Exec(`UPDATE recordings SET dir = ? WHERE id = ?`, dir, r.ID); err != nil {
+			b.Fatal(err)
+		}
 		if err := b.delete(r.ID); err != nil {
 			b.Error(err)
 		}

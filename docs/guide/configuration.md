@@ -20,7 +20,7 @@ Times are written like `90s`, `15m` or `12h`, sizes like `500MB` or `2GB`. Lists
 | `public_url` | `FIBRE_RECORDER_PUBLIC_URL` | `""` | The address on the internet, which apps use when they aren't at home. |
 | `trusted_proxies` | `FIBRE_RECORDER_TRUSTED_PROXIES` | `[]` | Reverse proxies, as networks: `["127.0.0.1/32"]`. |
 | `admin_token_file` | `FIBRE_RECORDER_ADMIN_TOKEN_FILE` | `""` | A file with your own admin token, e.g. a Docker secret. Empty: `admin-token` in the data folder, made at the first start. |
-| `paths.data` | `FIBRE_RECORDER_PATHS_DATA` | `"/config"` | Settings, database, event log, backups. On a Mac: `~/Library/Application Support/Fibre Recorder`. |
+| `paths.data` | `FIBRE_RECORDER_PATHS_DATA` | `"/config"` | Settings, database, backups. On a Mac: `~/Library/Application Support/Fibre Recorder`. |
 | `paths.recordings` | `FIBRE_RECORDER_PATHS_RECORDINGS` | `"/recordings"` | On a Mac: `~/Movies/Fibre Recorder`. |
 
 ## Recording
@@ -53,8 +53,7 @@ Times are written like `90s`, `15m` or `12h`, sizes like `500MB` or `2GB`. Lists
 | `tls.cert_file` | `FIBRE_RECORDER_TLS_CERT_FILE` | `""` | Your own certificate, for https without a proxy. Restart after renewing it. |
 | `tls.key_file` | `FIBRE_RECORDER_TLS_KEY_FILE` | `""` | Its key. |
 | `transcode.video` | `FIBRE_RECORDER_TRANSCODE_VIDEO` | `"off"` | For a later version. |
-| `backup.keep` | `FIBRE_RECORDER_BACKUP_KEEP` | `7` | Daily snapshots of the database and the event log to keep. `0`: none are made, and those from `fibre-recorder backup` (and so from `backup.sh`) are never deleted. |
-| `storage.sync` | `FIBRE_RECORDER_STORAGE_SYNC` | `"always"` | When what happens to recordings and devices is surely written to disk: after each change (some 50 ms each on hard disks, a few times a day). Or every so often, e.g. `"2m"`: then a power cut may lose what happened last, such as a booking or a device you signed out, which then works again, and the disks are written every 2 minutes even when nothing happens, so they never sleep. Takes effect after a restart. |
+| `backup.keep` | `FIBRE_RECORDER_BACKUP_KEEP` | `7` | Daily database snapshots to keep. `0`: none are made, and those from `fibre-recorder backup` (and so from `backup.sh`) are never deleted. |
 
 `FIBRE_RECORDER_CONFIG` or `--config` is the path of the settings file, if it isn't in the data folder.
 

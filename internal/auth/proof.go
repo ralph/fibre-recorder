@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"strings"
@@ -14,7 +16,7 @@ var ErrBadNonce = errors.New("the nonce must be 16 to 64 bytes, base64url withou
 // Proof shows a device that this is the recorder that paired it, before the
 // device sends its token there (decision 35). A revoked device gets one too,
 // so it can believe that it was revoked; an unknown one is ErrNotFound.
-func (s *Store) Proof(serverID, deviceID, host, nonce string) (proof string, revoked bool, err error) {
+func (s *Store) Proof(ctx context.Context, serverID, deviceID, host, nonce string) (proof string, revoked bool, err error) {
 	var buf [64]byte
 	if len(nonce) > base64.RawURLEncoding.EncodedLen(len(buf)) {
 		return "", false, ErrBadNonce
@@ -24,16 +26,15 @@ func (s *Store) Proof(serverID, deviceID, host, nonce string) (proof string, rev
 	if err != nil || n < 16 || base64.RawURLEncoding.EncodeToString(buf[:n]) != nonce {
 		return "", false, ErrBadNonce
 	}
-	// Revoked devices included, unlike Authenticate: their hash stays.
-	s.mu.RLock()
-	d := s.devices[deviceID]
+	// Revoked devices included, unlike Authenticate: their hash stays stored.
 	var key []byte
-	if d != nil {
-		key, revoked = d.tokenHash, d.revoked
-	}
-	s.mu.RUnlock()
-	if d == nil {
+	err = s.db.QueryRowContext(ctx, `SELECT token_hash, revoked_at IS NOT NULL FROM devices WHERE id = ?`, deviceID).
+		Scan(&key, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, ErrNotFound
+	}
+	if err != nil {
+		return "", false, err
 	}
 	return proofFor(key, serverID, deviceID, host, nonce, revoked), revoked, nil
 }

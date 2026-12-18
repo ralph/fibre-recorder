@@ -14,17 +14,20 @@ import (
 	"time"
 
 	"fibre-recorder/internal/app"
+	"fibre-recorder/internal/auth"
+	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/buildinfo"
+	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/scheduler"
+	"fibre-recorder/internal/store"
 )
 
 const usage = `Usage: fibre-recorder <command> [flags]
 
 Commands:
   serve         run the recorder
-  backup        write a snapshot of the database and the event log now
-  restore NAME  put a snapshot from backup in place (the server must be stopped)
+  backup        write a database snapshot now
   pair          print a pairing code for a new client (the server can be running)
   healthcheck   ask the running server whether it answers (exit code 0 or 1)
   busy          print what an update now would interrupt, or "idle"
@@ -53,7 +56,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case "serve", "backup", "restore", "pair", "healthcheck", "busy":
+	case "serve", "backup", "pair", "healthcheck", "busy":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 		return 2
@@ -82,12 +85,6 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		err = app.Serve(ctx, o)
 	case "backup":
 		err = runBackup(ctx, o, stdout)
-	case "restore":
-		if fs.NArg() != 1 {
-			fmt.Fprint(stderr, "usage: fibre-recorder restore [flags] SNAPSHOT (a file in the backups folder)\n")
-			return 2
-		}
-		err = app.Restore(ctx, o, fs.Arg(0), stdout)
 	case "pair":
 		err = runPair(ctx, o, stdout)
 	case "healthcheck":
@@ -102,8 +99,24 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	return 0
 }
 
+// openExisting opens the database read-only, for commands that may run
+// alongside the server.
+func openExisting(ctx context.Context, o app.Options) (config.Config, *store.Store, error) {
+	cfg, err := app.LoadConfig(o)
+	if err != nil {
+		return cfg, nil, err
+	}
+	st, err := store.OpenExisting(ctx, cfg.DatabasePath())
+	return cfg, st, err
+}
+
 func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
-	path, err := app.Backup(ctx, o)
+	cfg, st, err := openExisting(ctx, o)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	path, err := backup.Once(ctx, clock.Real{}, st, cfg.BackupDir(), cfg.Backup.Keep)
 	if err != nil {
 		return err
 	}
@@ -111,10 +124,19 @@ func runBackup(ctx context.Context, o app.Options, stdout io.Writer) error {
 	return nil
 }
 
-// runPair asks the running server for a pairing code through its socket
-// (decision 47): no network path to the server is needed.
+// runPair writes a pairing code into the database, where the running server
+// finds it (spec §8.1): no network path to the server is needed.
 func runPair(ctx context.Context, o app.Options, stdout io.Writer) error {
-	code, expires, err := app.Pair(ctx, o)
+	cfg, err := app.LoadConfig(o)
+	if err != nil {
+		return err
+	}
+	st, err := store.OpenCurrent(ctx, cfg.DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	code, expires, err := auth.New(st.DB(), clock.Real{}).NewPairingCode(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -124,28 +146,33 @@ func runPair(ctx context.Context, o app.Options, stdout io.Writer) error {
 }
 
 // runBusy tells update.sh whether to wait (decision 36): it prints what an
-// update now would harm, or "idle". It asks the server through its socket,
-// so it needs neither the port nor a token.
+// update now would harm, or "idle". Like pair, it reads the database, so it
+// needs neither the port nor a token.
 func runBusy(ctx context.Context, o app.Options, stdout io.Writer) error {
-	busy, err := app.Busy(ctx, o)
+	_, st, err := openExisting(ctx, o)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	now := time.Now()
+	busy, err := scheduler.Busy(ctx, st.DB(), now)
 	if err != nil {
 		return err
 	}
 	if len(busy) == 0 {
 		fmt.Fprintln(stdout, "idle")
 	}
-	now := time.Now()
 	for _, r := range busy {
 		what := "is being finished"
 		switch {
-		case r.Status == string(scheduler.StatusRecording):
-			what = "records until " + r.End.Local().Format("15:04")
-		case r.Start.After(now):
-			what = "starts at " + r.Start.Local().Format("15:04")
-		case r.Status == string(scheduler.StatusScheduled):
+		case r.Status() == scheduler.StatusRecording:
+			what = "records until " + r.EffectiveEnd.Local().Format("15:04")
+		case r.EffectiveStart.After(now):
+			what = "starts at " + r.EffectiveStart.Local().Format("15:04")
+		case r.Status() == scheduler.StatusScheduled:
 			what = "waits for room to record"
 		}
-		fmt.Fprintf(stdout, "%q (%s) %s\n", r.Title, r.Channel, what)
+		fmt.Fprintf(stdout, "%q (%s) %s\n", r.Title, r.ChannelName, what)
 	}
 	return nil
 }

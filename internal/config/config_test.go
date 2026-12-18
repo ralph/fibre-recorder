@@ -82,6 +82,17 @@ func TestLoadRejectsUnknownKeys(t *testing.T) {
 	}
 }
 
+func TestLoadIgnoresRetiredSettings(t *testing.T) {
+	file := writeFile(t, "listen = \":9000\"\n[storage]\nsync = \"2m\"\nother = 1\n")
+	cfg, err := Load(Defaults("linux", ""), file, nil, nil)
+	if err != nil || cfg.Listen != ":9000" {
+		t.Fatalf("got %q, %v", cfg.Listen, err)
+	}
+	if _, err := Load(Defaults("linux", ""), writeFile(t, "[Storage]\nsync = \"2m\"\n"), nil, []string{"storage.sync=2m"}); err != nil {
+		t.Fatalf("[Storage] and --set storage.sync: %v", err)
+	}
+}
+
 func TestLoadReportsBadValues(t *testing.T) {
 	_, err := Load(Defaults("linux", ""), "", []string{"FIBRE_RECORDER_RECORDING_MAX_CONCURRENT=two"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "FIBRE_RECORDER_RECORDING_MAX_CONCURRENT") {

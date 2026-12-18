@@ -26,8 +26,8 @@ func (f *fixture) withMedia(t *testing.T, channel string, state scheduler.State,
 		t.Fatal(rec.Body)
 	}
 	dir := "2026/One [" + id[len(id)-8:] + "]"
-	if life := lifeTo(state, outcome, dir); len(life) > 0 {
-		f.happen(t, id, life...)
+	if _, err := f.db.Exec(`UPDATE recordings SET state = ?, outcome = ?, dir = ? WHERE id = ?`, string(state), string(outcome), dir, id); err != nil {
+		t.Fatal(err)
 	}
 	for name, text := range files {
 		path := filepath.Join(f.cfg.Paths.Recordings, dir, name)

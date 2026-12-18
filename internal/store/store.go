@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -61,7 +62,46 @@ func OpenExisting(ctx context.Context, path string) (*Store, error) {
 		return nil, err
 	}
 	// Read-only: SQLite never creates, converts or writes the file.
-	return connect(ctx, path, "mode=ro&_pragma=busy_timeout(5000)")
+	s, err := connect(ctx, path, "mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	// Other programs' files may be read, but not a retired release's.
+	applied, err := s.appliedVersions(ctx)
+	if err == nil {
+		if release := retiredBy(applied); release != "" {
+			err = fmt.Errorf("%w: %s used this data folder; start the server once and it sets the folder aside", ErrRetiredSchema, release)
+		}
+	}
+	if err != nil && !errors.Is(err, errNoLedger) {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// OpenCurrent opens the existing database at path for writing, without
+// migrating it, and only if its schema is exactly this binary's: for
+// commands such as `fibre-recorder pair` that run next to the server.
+func OpenCurrent(ctx context.Context, path string) (*Store, error) {
+	return openCurrent(ctx, path, migrationsFS())
+}
+
+func openCurrent(ctx context.Context, path string, fsys fs.FS) (*Store, error) {
+	path, err := existingPath(path)
+	if err != nil {
+		return nil, err
+	}
+	// No journal_mode change, no creation: the file may not be ours yet.
+	s, err := connect(ctx, path, toolParams)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkCurrent(ctx, fsys); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, error) {
@@ -95,6 +135,9 @@ func open(ctx context.Context, path, backupDir string, fsys fs.FS) (*Store, erro
 
 // serverParams are the server's connection settings.
 const serverParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+
+// toolParams are for CLI tools that write to the server's database.
+const toolParams = "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
 
 // connect opens path (absolute) with the given URI parameters.
 func connect(ctx context.Context, path, params string) (*Store, error) {

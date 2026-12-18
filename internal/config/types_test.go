@@ -30,18 +30,3 @@ func TestByteSizeUnmarshal(t *testing.T) {
 		}
 	}
 }
-
-func TestSyncUnmarshal(t *testing.T) {
-	for in, want := range map[string]time.Duration{"2m": 2 * time.Minute, "always": 0, " 30s ": 30 * time.Second} {
-		s := Sync{time.Hour}
-		if err := s.UnmarshalText([]byte(in)); err != nil || s.Duration != want {
-			t.Errorf("%q: got %v, %v; want %v", in, s.Duration, err, want)
-		}
-	}
-	for _, in := range []string{"0s", "-1m", "1ms", "never", "Always", ""} {
-		var s Sync
-		if err := s.UnmarshalText([]byte(in)); err == nil {
-			t.Errorf("%q: want error", in)
-		}
-	}
-}

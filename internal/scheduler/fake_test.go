@@ -2,8 +2,8 @@ package scheduler
 
 import (
 	"bytes"
-	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,29 +23,13 @@ import (
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
 	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/fsutil"
 	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/recorder"
 	"fibre-recorder/internal/store"
-
-	"github.com/nats-io/nats-server/v2/server/ats"
 )
-
-func TestMain(m *testing.M) {
-	// NATS keeps one clock for the whole process: the first server starts
-	// its goroutine, the last one stops it. Started here, it's outside the
-	// tests' bubbles (synctest), which mustn't keep it when they end.
-	ats.Register()
-	os.Exit(m.Run())
-}
-
-// idsAreNames are people whose ids are their names.
-type idsAreNames struct{}
-
-func (idsAreNames) Name(id string) string { return id }
 
 // fakeNet serves playlists and guides by URL, and counts.
 type fakeNet struct {
@@ -213,23 +197,21 @@ func (f *fakeFinalizer) Thumbnail(_ context.Context, dir string) error {
 // fakes for what records and finalizes. It starts at midnight.
 type bench struct {
 	*testing.T
-	t0     time.Time
-	dir    string
-	st     *store.Store
-	ev     *events.Log
-	stream *events.Writer // of the scheduler that runs now
-	net    *fakeNet
-	lib    *library.Library
-	cfg    config.Config
-	logs   bytes.Buffer
-	s      *Scheduler
-	stop   func()
+	t0   time.Time
+	dir  string
+	st   *store.Store
+	net  *fakeNet
+	lib  *library.Library
+	cfg  config.Config
+	logs bytes.Buffer
+	s    *Scheduler
+	stop func()
 
 	list     string            // the playlist's id
 	channels map[string]string // name → id
 
 	mu       sync.Mutex
-	commits  int // appends left until the power goes, if it's set
+	commits  int // left until the power goes, if it's set
 	dark     bool
 	captures []*fakeCapture
 	lag      time.Duration
@@ -254,10 +236,6 @@ func onBench(t *testing.T, test func(b *bench)) {
 			t.Fatal(err)
 		}
 		defer b.st.Close()
-		if b.ev, err = events.Open(t.Context(), events.Options{Dir: filepath.Join(dir, "events")}); err != nil {
-			t.Fatal(err)
-		}
-		defer b.ev.Close()
 		log := slog.New(slog.NewTextHandler(io.MultiWriter(t.Output(), &b.logs), nil))
 		b.lib = library.New(b.st.DB(), clock.Real{}, b.net, b.config, log)
 		b.net.bodies[listURL] = "#EXTM3U\n#EXTINF:-1 tvg-id=\"one\",One\nhttp://iptv.example.invalid/1?password=hunter2\n#EXTINF:-1 tvg-id=\"two\",Two\nhttp://iptv.example.invalid/2?password=hunter2\n#EXTINF:-1 tvg-id=\"three\",Three\nhttp://iptv.example.invalid/3?password=hunter2\n"
@@ -305,28 +283,21 @@ func (b *bench) set(change func(c *config.Recording)) {
 // start starts the scheduler, as after a restart.
 func (b *bench) start() {
 	b.viewers = playback.New(func() string { return b.cfg.Paths.Recordings }, clock.Real{})
-	// The recordings are read for as long as the test runs: also after a
-	// stop, they can be looked at.
-	b.stream = events.NewWriter(b.ev)
-	b.s = New(Options{DB: b.st.DB(), Stream: b.stream, People: idsAreNames{}, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
+	b.s = New(Options{DB: b.st.DB(), Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
 		Config: b.config, Library: b.lib, Fetch: b.net, Free: fsutil.Free, Finalize: b.fin, Viewers: b.viewers})
-	if err := b.stream.Start(b.Context()); err != nil {
-		b.Fatal(err)
-	}
-	b.lib.Recordings = b.s
-	b.s.statusEvery = time.Minute
-	b.stream.Append = func(ctx context.Context, last uint64, c events.Commit) (uint64, error) {
+	b.s.statusEvery = time.Minute // each one is a real transaction
+	b.s.commit = func(tx *sql.Tx) error {
 		b.mu.Lock()
-		if b.commits > 0 {
+		if b.commits > 0 && changes(b.s.DB, tx) {
 			b.commits--
 			b.dark = b.commits == 0
 		}
 		dark := b.dark
 		b.mu.Unlock()
 		if dark {
-			return 0, errPowerCut
+			return errPowerCut
 		}
-		return b.ev.Append(ctx, last, c)
+		return tx.Commit()
 	}
 	b.s.capture = func(ctx context.Context, j recorder.Job) capture {
 		c := &fakeCapture{job: j, end: j.End, dead: b.dead, began: time.Now(), done: make(chan struct{})}
@@ -343,10 +314,21 @@ func (b *bench) start() {
 	synctest.Wait()
 }
 
+// changes reports whether a transaction has written more than how far a
+// recording is.
+func changes(db *sql.DB, tx *sql.Tx) bool {
+	const what = `SELECT (SELECT count(*) FROM recording_events) || (SELECT coalesce(group_concat(state || effective_end || dir || parts || coalesce(stopped_at, '')), '') FROM recordings)`
+	var before, after string
+	if err := errors.Join(db.QueryRow(what).Scan(&before), tx.QueryRow(what).Scan(&after)); err != nil {
+		panic(err)
+	}
+	return before != after
+}
+
 var errPowerCut = errors.New("the power is gone")
 
 // crash starts the scheduler again after a power cut: nothing has reached the
-// stream since it began.
+// database since it began.
 func (b *bench) crash() {
 	b.Helper()
 	b.setDark(true)
@@ -520,28 +502,4 @@ func (b *bench) delete(id string) error {
 		return errLeft
 	}
 	return err
-}
-
-// happen has the scheduler decide on a recording's events, as if it had
-// come to them itself.
-func (b *bench) happen(r *Recording, es ...event) {
-	b.Helper()
-	err := b.s.write(b.Context(), byRecorder, func(u *unit) error {
-		r, err := u.get(r.ID)
-		for _, e := range es {
-			err = cmp.Or(err, u.emit(r, e))
-		}
-		return err
-	})
-	if err != nil {
-		b.Fatal(err)
-	}
-}
-
-// force changes a recording that the scheduler has read, without an event:
-// what no event would do. It's gone after a restart.
-func (b *bench) force(r *Recording, change func(r *Recording)) {
-	b.s.proj.mu.Lock()
-	defer b.s.proj.mu.Unlock()
-	change(b.s.proj.recs[r.ID])
 }

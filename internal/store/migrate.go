@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -31,6 +32,9 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 		if !ok || err != nil || !isSQL {
 			return nil, fmt.Errorf("migration %q: name must be NNN_name.sql", e.Name())
 		}
+		if release, ok := retired[v]; ok {
+			return nil, fmt.Errorf("migration %q: version %d was %s's, use a later one", e.Name(), v, release)
+		}
 		body, err := fs.ReadFile(fsys, e.Name())
 		if err != nil {
 			return nil, err
@@ -57,7 +61,7 @@ func (s *Store) appliedVersions(ctx context.Context) (map[int]bool, error) {
 	}
 	if !hasLedger {
 		if objects > 0 {
-			return nil, fmt.Errorf("the database has tables but no fibre-recorder migration history: is it another program's file?")
+			return nil, errNoLedger
 		}
 		return nil, nil
 	}
@@ -77,9 +81,35 @@ func (s *Store) appliedVersions(ctx context.Context) (map[int]bool, error) {
 	return applied, rows.Err()
 }
 
+// retired are migrations of a release that was taken back. Their numbers
+// stay unused. rc.13 kept recordings, people and devices in an event log and
+// dropped their tables (decisions 44 to 48, taken back by decision 49).
+var retired = map[int]string{7: "rc.13", 8: "rc.13"}
+
+// errNoLedger means the database holds tables but no migration history.
+var errNoLedger = errors.New("the database has tables but no fibre-recorder migration history: is it another program's file?")
+
+// ErrRetiredSchema means a release that was taken back made the database.
+// The server sets such a data folder aside and starts fresh.
+var ErrRetiredSchema = errors.New("a release that was taken back made this database")
+
+// retiredBy returns the release that was taken back and made the database,
+// or "".
+func retiredBy(applied map[int]bool) string {
+	for v := range applied {
+		if release, ok := retired[v]; ok {
+			return release
+		}
+	}
+	return ""
+}
+
 // pendingMigrations is what all adds to applied. A version in applied that
 // all doesn't have means a newer binary made the database: an error.
 func pendingMigrations(all []migration, applied map[int]bool) ([]migration, error) {
+	if release := retiredBy(applied); release != "" {
+		return nil, fmt.Errorf("%w: %s used this data folder; start the server once and it sets the folder aside", ErrRetiredSchema, release)
+	}
 	known := map[int]bool{}
 	var pending []migration
 	for _, m := range all {
@@ -118,6 +148,27 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, backupDir string) error
 		}
 	}
 	return s.apply(ctx, pending)
+}
+
+// checkCurrent fails unless the database has exactly the migrations in fsys:
+// tools that write must not run against another version's schema.
+func (s *Store) checkCurrent(ctx context.Context, fsys fs.FS) error {
+	all, err := loadMigrations(fsys)
+	if err != nil {
+		return err
+	}
+	applied, err := s.appliedVersions(ctx)
+	if err != nil {
+		return err
+	}
+	pending, err := pendingMigrations(all, applied)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("database schema lacks migration %03d_%s: start the matching server once, then retry", pending[0].version, pending[0].name)
+	}
+	return nil
 }
 
 // apply runs all pending migrations in one transaction, so a failed upgrade

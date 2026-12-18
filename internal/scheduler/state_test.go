@@ -1,6 +1,8 @@
 package scheduler
 
 import (
+	"cmp"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +16,6 @@ import (
 
 	"fibre-recorder/internal/auth"
 	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/library"
 	"fibre-recorder/internal/playback"
@@ -58,8 +59,7 @@ func strs[T ~string](list []T) (out []string) {
 	return out
 }
 
-// Only an event's step changes a state (take), so that steps has all there
-// is. lapse only shows what an event will say.
+// Only advance changes a state, so that steps has all there is.
 func TestOnlyAdvance(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {
@@ -70,9 +70,7 @@ func TestOnlyAdvance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		allowed := map[string]int{"events.go": 2, "state.go": 1} // take, and booked
-
-		if n := len(regexp.MustCompile(`\.State\b[^=!<>\n]* = `).FindAll(b, -1)); n != allowed[f] {
+		if n := len(regexp.MustCompile(`\.State\b[^=!<>\n]* = |UPDATE recordings SET state`).FindAll(b, -1)); n > 0 && f != "state.go" || n > 1 {
 			t.Errorf("%s sets the state in %d places", f, n)
 		}
 	}
@@ -124,7 +122,7 @@ func TestStates(t *testing.T) {
 	}
 }
 
-// The library asks what claims says.
+// The library asks in SQL what claims says.
 func TestPlaylistInUse(t *testing.T) {
 	onBench(t, func(b *bench) {
 		var recs []*Recording
@@ -134,7 +132,9 @@ func TestPlaylistInUse(t *testing.T) {
 		b.stop()
 		var want []string
 		for i, state := range []State{StateScheduled, StateWaiting, StateRecording, StateEnding, StateJoining, StatePending, StateTidying, StateDone, StateDeleting} {
-			b.force(recs[i], func(r *Recording) { r.State = state })
+			if _, err := b.st.DB().Exec(`UPDATE recordings SET state = ? WHERE id = ?`, string(state), recs[i].ID); err != nil {
+				b.Fatal(err)
+			}
 			if b.must(recs[i]).claims() {
 				want = append(want, recs[i].ID)
 			}
@@ -384,20 +384,18 @@ func TestDeleteWhileStarting(t *testing.T) {
 		r := b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: time.Minute})
 		b.goTo("00:05")
 		b.stop()
-		o := b.s.Options
-		o.Stream = events.NewWriter(b.ev)
-		b.s = New(o)
-		if err := o.Stream.Start(b.Context()); err != nil {
+		b.s = New(b.s.Options)
+		commits := 0
+		b.s.commit = func(tx *sql.Tx) error {
+			err := tx.Commit()
+			if commits++; commits == 1 { // pass has read it, and goes on afterwards
+				err = cmp.Or(err, b.delete(r.ID))
+			}
+			return err
+		}
+		if _, err := b.s.pass(b.Context()); err != nil {
 			b.Fatal(err)
 		}
-		open, now, err := b.s.decide(b.Context())
-		if err != nil {
-			b.Fatal(err)
-		}
-		if err := b.delete(r.ID); err != nil { // pass has read it, and goes on afterwards
-			b.Error(err)
-		}
-		b.s.act(b.Context(), open, now)
 		if _, _, err := b.s.Get(b.Context(), auth.Admin, r.ID); !errors.Is(err, ErrNotFound) {
 			b.Error(err)
 		}

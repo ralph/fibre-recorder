@@ -30,7 +30,7 @@ func get(t *testing.T, h http.Handler, path string) (int, string) {
 func healthHandler(db Pinger, recordings string) http.Handler {
 	cfg := config.Defaults("linux", "")
 	cfg.Paths.Recordings = recordings
-	return NewHandler(Deps{DB: db, Events: fakeDB{}, Config: func() *config.Config { return &cfg }})
+	return NewHandler(Deps{DB: db, Config: func() *config.Config { return &cfg }})
 }
 
 func TestHealthz(t *testing.T) {
@@ -59,24 +59,6 @@ func TestReadyz(t *testing.T) {
 	for _, leak := range []string{"secret-folder-name", "/config", "disk I/O"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("body leaks %q: %s", leak, body)
-		}
-	}
-}
-
-func TestReadyzAsksTheEventLog(t *testing.T) {
-	cfg := config.Defaults("linux", "")
-	cfg.Paths.Recordings = t.TempDir()
-	for _, c := range []struct {
-		err  error
-		code int
-		want string
-	}{
-		{nil, http.StatusOK, `"events":"ok"`},
-		{errors.New("events: the server isn't running"), http.StatusServiceUnavailable, `"events":"unavailable"`},
-	} {
-		h := NewHandler(Deps{DB: fakeDB{}, Events: fakeDB{c.err}, Config: func() *config.Config { return &cfg }})
-		if code, body := get(t, h, "/readyz"); code != c.code || !strings.Contains(body, c.want) || strings.Contains(body, "server isn't") {
-			t.Errorf("%v: got %d %s", c.err, code, body)
 		}
 	}
 }

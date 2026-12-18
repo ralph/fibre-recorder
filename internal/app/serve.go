@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
+	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -24,10 +24,8 @@ import (
 	"fibre-recorder/internal/buildinfo"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/control"
 	"fibre-recorder/internal/discovery"
 	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/ffmpeg"
 	"fibre-recorder/internal/finalize"
 	"fibre-recorder/internal/fsutil"
@@ -35,7 +33,6 @@ import (
 	"fibre-recorder/internal/logging"
 	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/scheduler"
-	"fibre-recorder/internal/store"
 )
 
 // Options are the inputs from the command line and the process environment.
@@ -93,7 +90,7 @@ func Serve(ctx context.Context, o Options) error {
 	if err := folder("recordings", cfg.Paths.Recordings, 0o755, log); err != nil {
 		return err
 	}
-	unlock, err := fsutil.Lock(cfg.LockPath())
+	unlock, err := fsutil.Lock(filepath.Join(cfg.Paths.Data, "server.lock"))
 	switch {
 	case errors.Is(err, fsutil.ErrLocked):
 		return fmt.Errorf("another server is running with the data folder %s", cfg.Paths.Data)
@@ -103,22 +100,11 @@ func Serve(ctx context.Context, o Options) error {
 		defer unlock()
 	}
 
-	st, err := store.Open(ctx, cfg.DatabasePath(), cfg.BackupDir())
+	st, _, err := openStore(ctx, cfg, time.Now(), log)
 	if err != nil {
 		return hint(err)
 	}
 	defer st.Close()
-
-	// The event log (decision 44). Its folder is made here, so that a wrong
-	// owner gets the hint.
-	if err := os.MkdirAll(cfg.EventsDir(), 0o700); err != nil {
-		return fmt.Errorf("events folder: %w", hint(err))
-	}
-	evlog, err := events.Open(ctx, events.Options{Dir: cfg.EventsDir(), Sync: cfg.Storage.Sync.Duration, Log: log})
-	if err != nil {
-		return hint(err)
-	}
-	defer evlog.Close()
 
 	serverID, err := st.ServerID(ctx)
 	if err != nil {
@@ -131,53 +117,22 @@ func Serve(ctx context.Context, o Options) error {
 	if created {
 		log.Info("generated the admin token", "file", cfg.AdminTokenPath())
 	}
-	// The stream's one writer (decision 47): the people and the recordings
-	// are read from it when it starts, below.
-	stream := events.NewWriter(evlog)
-	devices := auth.New(stream, clock.Real{})
+	devices := auth.New(st.DB(), clock.Real{})
+	if err := firstPairingCode(ctx, cfg, devices, log); err != nil {
+		return err
+	}
 
 	var current atomic.Pointer[config.Config]
 	current.Store(&cfg)
 
 	ctx, cancel := context.WithCancel(ctx)
-	snapshots := &backup.Both{DB: st, Events: evlog}
-	var snapshotters sync.WaitGroup
-	snapshotters.Go(func() {
-		backup.Run(ctx, clock.Real{}, snapshots, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)
-	})
-	// Runs before the deferred Closes: no snapshot may outlive the database
-	// or the event log.
-	defer func() { cancel(); snapshotters.Wait() }()
-	// Commands next to the server, such as `fibre-recorder backup`, come in
-	// here. Without the socket, they don't reach the server, but it runs.
-	// busy waits for the recordings, which are read from the stream first.
-	var recordings atomic.Pointer[scheduler.Scheduler]
-	if ln, err := control.Listen(cfg.SocketPath()); err != nil {
-		log.Warn("commands such as backup can't reach the server", "err", err)
-	} else {
-		snapshotters.Go(func() {
-			control.Serve(ctx, ln, control.Handlers{
-				Backup: func(ctx context.Context) (string, error) {
-					return backup.Once(ctx, clock.Real{}, snapshots, cfg.BackupDir(), current.Load().Backup.Keep)
-				},
-				Pair: func(context.Context) (string, time.Time, error) {
-					return devices.NewPairingCode("")
-				},
-				Busy: func(ctx context.Context) ([]control.Busy, error) {
-					rec := recordings.Load()
-					if rec == nil {
-						return nil, errors.New("the server is starting; ask again in a minute")
-					}
-					busy, err := rec.Busy(ctx)
-					out := make([]control.Busy, len(busy))
-					for i, r := range busy {
-						out[i] = control.Busy{Title: r.Title, Channel: r.ChannelName, Status: string(r.Status()), Start: r.EffectiveStart, End: r.EffectiveEnd}
-					}
-					return out, err
-				},
-			}, log)
-		})
-	}
+	backupDone := make(chan struct{})
+	go func() {
+		defer close(backupDone)
+		backup.Run(ctx, clock.Real{}, st, cfg.BackupDir(), func() int { return current.Load().Backup.Keep }, log)
+	}()
+	// Runs before the deferred st.Close: no snapshot may outlive the database.
+	defer func() { cancel(); <-backupDone }()
 
 	// One egress client for every fetch: it holds the connection pools.
 	fetcher := egress.New(egress.Options{
@@ -198,8 +153,6 @@ func Serve(ctx context.Context, o Options) error {
 	sessions := playback.New(func() string { return current.Load().Paths.Recordings }, clock.Real{})
 	rec := scheduler.New(scheduler.Options{
 		DB:      st.DB(),
-		Stream:  stream,
-		People:  devices,
 		Clock:   clock.Real{},
 		Log:     log,
 		Config:  current.Load,
@@ -214,18 +167,6 @@ func Serve(ctx context.Context, o Options) error {
 		}),
 		Viewers: sessions,
 	})
-	// The projections follow the stream until the scheduler has stopped:
-	// what its jobs write last, as they stop, has to reach them, too.
-	following, stopFollowing := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopFollowing()
-	if err := stream.Start(following); err != nil {
-		return fmt.Errorf("the people and recordings can't be read: %w", err)
-	}
-	if err := firstPairingCode(cfg, devices, log); err != nil {
-		return err
-	}
-	lib.Recordings = rec
-	recordings.Store(rec)
 	recDone := make(chan struct{})
 	go func() { defer close(recDone); rec.Run(ctx) }()
 	defer func() { cancel(); <-recDone }()
@@ -233,7 +174,6 @@ func Serve(ctx context.Context, o Options) error {
 	srv := &http.Server{
 		Handler: api.NewHandler(api.Deps{
 			DB:         st,
-			Events:     evlog,
 			Auth:       devices,
 			Library:    lib,
 			Recordings: rec,
@@ -244,7 +184,6 @@ func Serve(ctx context.Context, o Options) error {
 			Config:     current.Load,
 			ServerID:   serverID,
 			Log:        log,
-			Done:       ctx.Done(), // Shutdown waits for handlers, and an event channel would keep going
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -342,12 +281,17 @@ func hint(err error) error {
 // firstPairingCode logs a pairing code while no device is paired, so the
 // first client can pair from the container log (spec §8.1). LAN mode only:
 // on the internet, codes exist only on demand (decision 8).
-// Codes live in memory, so none from an earlier start is left (decision 47d).
-func firstPairingCode(cfg config.Config, devices *auth.Store, log *slog.Logger) error {
-	if cfg.Exposure != "lan" || devices.HasDevices() {
-		return nil
+func firstPairingCode(ctx context.Context, cfg config.Config, devices *auth.Store, log *slog.Logger) error {
+	if cfg.Exposure != "lan" {
+		// A code logged by an earlier LAN start may still be valid: on the
+		// internet it must not work.
+		return devices.DiscardPairingCodes(ctx)
 	}
-	code, expires, err := devices.NewPairingCode("")
+	has, err := devices.HasDevices(ctx)
+	if err != nil || has {
+		return err
+	}
+	code, expires, err := devices.NewPairingCode(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -367,9 +311,9 @@ func reload(o Options, current *atomic.Pointer[config.Config], log *slog.Logger)
 		return
 	}
 	old := current.Load()
-	if next.Listen != old.Listen || next.Paths != old.Paths || next.Exposure != old.Exposure || next.TLS != old.TLS || next.AdminTokenFile != old.AdminTokenFile || next.Storage != old.Storage {
-		log.Warn("listen, paths, exposure, tls, admin_token_file and storage change only after a restart")
-		next.Listen, next.Paths, next.Exposure, next.TLS, next.AdminTokenFile, next.Storage = old.Listen, old.Paths, old.Exposure, old.TLS, old.AdminTokenFile, old.Storage
+	if next.Listen != old.Listen || next.Paths != old.Paths || next.Exposure != old.Exposure || next.TLS != old.TLS || next.AdminTokenFile != old.AdminTokenFile {
+		log.Warn("listen, paths, exposure, tls and admin_token_file change only after a restart")
+		next.Listen, next.Paths, next.Exposure, next.TLS, next.AdminTokenFile = old.Listen, old.Paths, old.Exposure, old.TLS, old.AdminTokenFile
 		// The mix must hold up too: dropping trusted_proxies while tls waits
 		// for a restart would leave an internet server on plain HTTP.
 		if err := next.Validate(); err != nil {

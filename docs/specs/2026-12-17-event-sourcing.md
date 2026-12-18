@@ -1,5 +1,7 @@
 # Event sourcing with NATS JetStream: concept
 
+> **Replaced by decision 49 (18 December 2026).** This was built as rc.13 and then taken back: the recorder runs on SQLite again. Why: [`../research/2026-12-17-nats-before-after.md`](../research/2026-12-17-nats-before-after.md). What came next: [`../plans/2026-12-18-back-to-sqlite.md`](../plans/2026-12-18-back-to-sqlite.md). The text below is kept as it was.
+
 Status: concept, 17 December 2026. The owner answered the open questions the same day (§15). The spike (§13, step 0)
 ran on a NAS the same day and says go, with one change: a command's events about one thing go into one message, not
 into an atomic batch ([`../research/2026-12-17-nats-spike.md`](../research/2026-12-17-nats-spike.md)). The owner asked, out of interest, whether

@@ -32,7 +32,6 @@ type Config struct {
 	TLS            TLS       `toml:"tls"`
 	Transcode      Transcode `toml:"transcode"`
 	Backup         Backup    `toml:"backup"`
-	Storage        Storage   `toml:"storage"`
 }
 
 type Paths struct {
@@ -91,14 +90,8 @@ func hostLabel(h string) string {
 	return "Fibre Recorder"
 }
 
-// BackupDir is where snapshots of the database and the event log go.
+// BackupDir is where database snapshots go.
 func (c Config) BackupDir() string { return filepath.Join(c.Paths.Data, "backups") }
-
-// SocketPath is the running server's control socket (decision 45).
-func (c Config) SocketPath() string { return filepath.Join(c.Paths.Data, "fibre-recorder.sock") }
-
-// LockPath is the lock a server holds on its data folder.
-func (c Config) LockPath() string { return filepath.Join(c.Paths.Data, "server.lock") }
 
 type Refresh struct {
 	Playlists Duration `toml:"playlists"`
@@ -118,14 +111,6 @@ type Transcode struct {
 type Backup struct {
 	Keep int `toml:"keep"`
 }
-
-type Storage struct {
-	// Sync is how often events are synced to disk (decision 44f).
-	Sync Sync `toml:"sync"`
-}
-
-// EventsDir is the event log's folder.
-func (c Config) EventsDir() string { return filepath.Join(c.Paths.Data, "events") }
 
 // Defaults returns the built-in settings. goos picks the platform's folders:
 // /config and /recordings (the Docker volumes) everywhere except macOS, where
@@ -154,7 +139,6 @@ func Defaults(goos, home string) Config {
 		Refresh:   Refresh{Playlists: Duration{24 * time.Hour}, Guide: Duration{6 * time.Hour}, GuideMin: Duration{15 * time.Minute}},
 		Transcode: Transcode{Video: "off"},
 		Backup:    Backup{Keep: 7},
-		Storage:   Storage{Sync: Sync{0}}, // always
 	}
 }
 

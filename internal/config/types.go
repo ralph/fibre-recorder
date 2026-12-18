@@ -21,26 +21,6 @@ func (d *Duration) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// Sync is how often written data are synced to disk: a duration, or
-// "always" (0).
-type Sync struct{ time.Duration }
-
-// UnmarshalText parses "always" or a positive Go duration.
-func (s *Sync) UnmarshalText(b []byte) error {
-	if strings.TrimSpace(string(b)) == "always" {
-		s.Duration = 0
-		return nil
-	}
-	var d Duration
-	// 0 would mean "always" without saying so; less than a second would
-	// keep the disks busy.
-	if err := d.UnmarshalText(b); err != nil || d.Duration < time.Second {
-		return fmt.Errorf(`invalid sync %q: use "always" or a value of at least 1s, like 2m`, b)
-	}
-	s.Duration = d.Duration
-	return nil
-}
-
 // ByteSize is a size in bytes written with a decimal unit ("500MB", "2GB").
 type ByteSize int64
 
