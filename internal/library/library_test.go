@@ -512,12 +512,16 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
+// statusOf is the status the scheduler stores with each state (spec §5),
+// for the states these tests use.
+var statusOf = map[string]string{"scheduled": "scheduled", "waiting": "scheduled", "recording": "recording", "ending": "finalizing", "done": "completed"}
+
 // recording puts a recording of a channel into the database.
 func (f *fixture) recording(t *testing.T, id, channel, state string, end time.Time) {
 	t.Helper()
 	if _, err := f.lib.db.Exec(`INSERT INTO recordings (id, origin, title, channel_id, channel_name, follow_guide, start_at, end_at, padding_before, padding_after,
-		asked_at, effective_start, effective_end, state, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', ?, ?, '', '')`,
-		id, channel, store.Time(end), state); err != nil {
+		asked_at, effective_start, effective_end, state, status, created_at, updated_at) VALUES (?, 'manual', 'x', ?, 'One', 0, '', '', 0, 0, '', '', ?, ?, ?, '', '')`,
+		id, channel, store.Time(end), state, statusOf[state]); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1006,7 +1010,7 @@ func TestSharedPlaylist(t *testing.T) {
 		}
 	}
 	over := func(id string) {
-		if _, err := f.lib.db.Exec(`UPDATE recordings SET state = 'done' WHERE id = ?`, id); err != nil {
+		if _, err := f.lib.db.Exec(`UPDATE recordings SET state = 'done', status = 'completed' WHERE id = ?`, id); err != nil {
 			t.Fatal(err)
 		}
 	}

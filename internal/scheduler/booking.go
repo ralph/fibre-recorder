@@ -500,7 +500,7 @@ func (s *Scheduler) Cancel(ctx context.Context, by, id string) (r *Recording, er
 			err = callOff(ctx, tx, r, now)
 		case r.State == StateRecording:
 			r.StoppedAt = now
-			err = errors.Join(r.advance(stepStop), addEvent(ctx, tx, r.ID, now, EventStopped, nil))
+			err = r.take(ctx, tx, now, move{step: stepStop})
 		case r.State != StateDeleting && (r.Status() == StatusFinalizing || r.Outcome == Cancelled || !r.StoppedAt.IsZero()):
 			return nil // it's what the caller wants, or as good
 		default:
@@ -520,10 +520,7 @@ func (s *Scheduler) Cancel(ctx context.Context, by, id string) (r *Recording, er
 
 // callOff ends a recording that the user didn't want, before there were media.
 func callOff(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
-	if err := r.conclude(stepCancel, Cancelled, now); err != nil {
-		return err
-	}
-	return addEvent(ctx, tx, r.ID, now, EventCancelled, nil)
+	return r.take(ctx, tx, now, move{step: stepCancel})
 }
 
 // Delete removes a recording and its files. If the files can't be deleted for
@@ -540,10 +537,10 @@ func (s *Scheduler) Delete(ctx context.Context, by, id string) (left *Recording,
 			left = nil
 			return leave(ctx, tx, id, by)
 		}
-		if left.advance(stepDelete) != nil {
+		if !left.can(stepDelete) {
 			return fmt.Errorf("%w: stop the recording first", ErrState)
 		}
-		return save(ctx, tx, left, now)
+		return left.take(ctx, tx, now, move{step: stepDelete})
 	})
 	if err != nil || left == nil {
 		return nil, err
@@ -602,16 +599,11 @@ func (s *Scheduler) List(ctx context.Context, by string, f Filter, after string,
 		args = append(args, by)
 	}
 	if len(f.Statuses) > 0 {
-		done := false
 		args = append(args, store.Time(now))
 		for _, status := range f.Statuses {
 			args = append(args, string(status))
-			done = done || !slices.Contains(slices.Collect(maps.Values(statusOf)), status)
 		}
-		where += ` AND ` + statusSQL + ` IN (?` + strings.Repeat(`, ?`, len(f.Statuses)-1) + `)`
-		if !done {
-			where += ` AND r.state <> 'done'` // which they aren't, and there's an index
-		}
+		where += ` AND ` + listedStatus + ` IN (?` + strings.Repeat(`, ?`, len(f.Statuses)-1) + `)`
 	}
 	rs, err := find(ctx, s.DB, now, where+` ORDER BY r.id LIMIT ?`, append(args, limit)...)
 	for _, r := range rs {

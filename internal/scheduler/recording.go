@@ -118,7 +118,7 @@ type Event struct {
 // columns are what changes over time, in the order of values and scan.
 const columns = `title, channel_id, follow_guide, guide_start, start_at, end_at, padding_before, padding_after, asked_at,
 	effective_start, effective_end, state, waited, stopped_at, outcome, reasons, apple_playable,
-	duration_ms, bytes, tracks, parts, pending_reason, dir, started_at, finished_at`
+	duration_ms, bytes, tracks, parts, pending_reason, dir, started_at, finished_at, status`
 
 var columnNames = strings.FieldsFunc(columns, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 
@@ -127,7 +127,7 @@ func (r *Recording) values() []any {
 		int64(r.PaddingBefore / time.Second), int64(r.PaddingAfter / time.Second), when(r.AskedAt),
 		when(r.EffectiveStart), when(r.EffectiveEnd), string(r.State), r.Waited, when(r.StoppedAt), string(r.Outcome),
 		list(r.Reasons), r.ApplePlayable, r.Duration.Milliseconds(), r.Bytes,
-		list(r.Tracks), list(r.Parts), r.PendingReason, r.Dir, when(r.StartedAt), when(r.FinishedAt)}
+		list(r.Tracks), list(r.Parts), r.PendingReason, r.Dir, when(r.StartedAt), when(r.FinishedAt), string(r.Status())}
 }
 
 // when is t for a column, or NULL.
@@ -206,7 +206,7 @@ func scan(row store.Scanner) (*Recording, error) {
 		&r.Title, &channel, &r.FollowGuide, moment{&r.GuideStart}, moment{&r.Start}, moment{&r.End}, &before, &after, moment{&r.AskedAt},
 		moment{&r.EffectiveStart}, moment{&r.EffectiveEnd}, &r.State, &r.Waited, moment{&r.StoppedAt}, &r.Outcome, parsed{&r.Reasons},
 		&r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.PendingReason, &r.Dir,
-		moment{&r.StartedAt}, moment{&r.FinishedAt}, parsed{&r.People}, &r.playlist, &r.source, &r.limit)
+		moment{&r.StartedAt}, moment{&r.FinishedAt}, new(string), parsed{&r.People}, &r.playlist, &r.source, &r.limit)
 	if err != nil {
 		return nil, err
 	}
