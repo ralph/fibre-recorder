@@ -126,6 +126,16 @@ The owner's view: "It's only video recordings. We aren't a bank." Losing the las
 
 The results go into the comparison doc as a third column.
 
+**As built (PR 5).** Measured on the Mac; the numbers are in the [comparison](../research/2026-12-17-nats-before-after.md#after-decision-49-sqlite-improved).
+
+- **The scheduler has a write connection of its own** (`store.Writer`). SQLite drops a connection's page cache when another one writes; on its own connection the scheduler finds its pages again. Reads per booking: 160 KB → 2.2 KB. That was the cause, not `findOpen` as such.
+- **Changed from the plan: no "only what's near".** Planning a booking with nearby recordings only could miss a conflict down a chain, a programme the guide had moved, and wrote wrong windows (Codex). With a warm cache, loading all open recordings costs little, so it went.
+- **Progress stays in memory** as planned; a recording that is ending shows its capture's values, too. A watch tick with nothing new opens no transaction.
+- **`last_seen_at` stays as it was:** written at most once an hour per device, on a request. No timer, so idle stays at 0 bytes; a flush on shutdown would add more than it saves.
+- **`journal_size_limit`** is 256 KB: the data folder after the run is 1.0 MB instead of 4.8.
+- **Two targets aren't met.** A booking still writes 35 KB: one commit of about nine 4 KB pages. A 2-minute recording writes 123 KB (was 225). Both are a few commits a day for a household; smaller pages would need every database rebuilt. Batching isn't worth it either.
+- The NAS numbers come with the next NAS test.
+
 ## After the steps
 
 - The test plan in the app's repository gets the steps for rc.14: an update from rc.12 keeps everything; live updates work again.

@@ -4,7 +4,7 @@ Measured on 17 December 2026, written up in full on 18 December 2026.
 
 **The question.** Keep the event log on NATS JetStream (decisions 44 to 48), or go back to SQLite as the only store (rc.12)?
 
-**The outcome.** On 18 December 2026 the owner chose SQLite (decision 49). The recorder goes back to rc.12 and takes along what rc.13 taught us. That list is at the end, in [What we take back to SQLite](#what-we-take-back-to-sqlite).
+**The outcome.** On 18 December 2026 the owner chose SQLite (decision 49). The recorder goes back to rc.12 and takes along what rc.13 taught us. That list is at the end, in [What we take back to SQLite](#what-we-take-back-to-sqlite). How the improved SQLite version measures is in [After decision 49](#after-decision-49-sqlite-improved).
 
 **The versions.**
 
@@ -364,9 +364,33 @@ From the numbers above, for the steps after decision 49:
    - Nothing is written when nothing happens, so the disks can sleep.
 5. **Health checks that see the parts that can die.** rc.13's follower problem goes with the follower. The lesson stays: `/readyz` must fail when a background loop has stopped.
 
+## After decision 49: SQLite, improved
+
+Measured on 18 December 2026, on the Mac only, with the same workload. "Improved" is `main` after the four steps of the [plan](../plans/2026-12-18-back-to-sqlite.md): the state machine, the event channel, and reading and writing less. rc.12 was measured again in the same session, to compare like with like. The NAS is still to do.
+
+| | rc.12 | Improved | Target |
+|---|---:|---:|---:|
+| Bytes read per booking (page cache) | 160 KB | 2.2 KB | under 20 KB ✔ |
+| Bytes read per cancel and delete | 714 KB | 3.2 KB | |
+| Booking, median / p95 | 6.7 / 10.0 ms | 4.6 / 7.9 ms | |
+| Bytes written per booking | 35 KB | 35 KB | under 20 KB ✘ |
+| Recorder's own writes in a 2-minute recording | 225 KB | 123 KB | under 50 KB ✘ |
+| 5 idle minutes | 0 | 0 | 0 ✔ |
+| Data folder after the run | 4.8 MB | 1.0 MB | under 1.5 MB ✔ |
+| Memory after a restart | 23.5 MB | 23.2 MB | |
+| Booking on the NAS, median | 26.5 ms | not measured yet | under 15 ms |
+
+**Where the reads went.** No read reached the disk in either version (`read_bytes` is 0); `rchar` counts what SQLite read again from the page cache. SQLite drops a connection's cache when another connection has written. rc.12's scheduler ran its transactions on whichever pooled connection was free, so each one read its pages afresh. Now its transactions have a connection of their own (`store.Writer`), and their pages stay in its cache.
+
+**What didn't help.** Loading only the recordings near a booking brought reads down by nothing measurable while the cache was cold, and Codex showed it could miss a conflict down a chain of recordings. It was taken out.
+
+**Why writes per booking stayed.** A booking is one commit that changes about nine pages: the recording's row, its indexes, its history entry and who wants it. WAL writes whole 4 KB pages, so that is 35 KB. Smaller pages would write less, but a database can only change its page size by being rebuilt, and a household books a few recordings a day: 35 KB each is nothing for a disk. The 2-minute recording halved, because the duration and size no longer go in every 5 seconds; the rest is its start, its tracks, its end and its files, each one commit.
+
+The raw results are `results/mac-rc12-again.json` and `results/mac-sqlite-improved.json`.
+
 ## How to run it again
 
-- **Mac.** Build `frcmp:12` and `frcmp:13` from the two tags with the repository's Dockerfile, and `frstrace` from `strace.Dockerfile`. Serve a playlist of three channels on port 8091 of the Mac's LAN address, then run `runall.sh`. It writes one JSON file per pass.
+- **Mac.** Build `frcmp:12` and `frcmp:13` from the two tags with the repository's Dockerfile, and `frstrace` from `strace.Dockerfile`. Serve a playlist of three channels on port 8091 of the Mac's LAN address (`lab.py` does that with ffmpeg's test picture), then run `runall.sh`. It writes one JSON file per pass.
 - **NAS.** Copy both linux/amd64 binaries and `nas_bench.py` to the NAS. Put stand-in `ffmpeg` and `ffprobe` scripts that print a version into `~/frbench/fakebin`. Then run, for each variant:
 
   ```sh
