@@ -19,6 +19,7 @@ Times are written like `90s`, `15m` or `12h`, sizes like `500MB` or `2GB`. Lists
 | `exposure` | `FIBRE_RECORDER_EXPOSURE` | `"lan"` | `"lan"` refuses requests from the internet. `"internet"`: see [Access from the internet](internet.md). |
 | `public_url` | `FIBRE_RECORDER_PUBLIC_URL` | `""` | The address on the internet, which apps use when they aren't at home. |
 | `trusted_proxies` | `FIBRE_RECORDER_TRUSTED_PROXIES` | `[]` | Reverse proxies, as networks: `["127.0.0.1/32"]`. |
+| `pairing.requests_from_internet` | `FIBRE_RECORDER_PAIRING_REQUESTS_FROM_INTERNET` | `false` | With `exposure = "internet"`: a new device may ask to be let in, and a paired one approves it. At home that always works. Off, because anybody who knows the address could send requests to everybody's app. |
 | `admin_token_file` | `FIBRE_RECORDER_ADMIN_TOKEN_FILE` | `""` | A file with your own admin token, e.g. a Docker secret. Empty: `admin-token` in the data folder, made at the first start. |
 | `paths.data` | `FIBRE_RECORDER_PATHS_DATA` | `"/config"` | Settings, database, backups. On a Mac: `~/Library/Application Support/Fibre Recorder`. |
 | `paths.recordings` | `FIBRE_RECORDER_PATHS_RECORDINGS` | `"/recordings"` | On a Mac: `~/Movies/Fibre Recorder`. |

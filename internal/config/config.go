@@ -32,6 +32,7 @@ type Config struct {
 	TLS            TLS       `toml:"tls"`
 	Transcode      Transcode `toml:"transcode"`
 	Backup         Backup    `toml:"backup"`
+	Pairing        Pairing   `toml:"pairing"`
 }
 
 type Paths struct {
@@ -111,6 +112,15 @@ type Transcode struct {
 type Backup struct {
 	Keep int `toml:"keep"`
 }
+
+type Pairing struct {
+	// RequestsFromInternet allows pair requests with exposure "internet"
+	// (decision 51).
+	RequestsFromInternet bool `toml:"requests_from_internet"`
+}
+
+// PairRequests reports whether new devices may ask to be paired.
+func (c Config) PairRequests() bool { return c.Exposure == "lan" || c.Pairing.RequestsFromInternet }
 
 // Defaults returns the built-in settings. goos picks the platform's folders:
 // /config and /recordings (the Docker volumes) everywhere except macOS, where

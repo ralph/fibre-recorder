@@ -7,8 +7,9 @@ info:
     The contract between Fibre Recorder and its clients. Features add their
     endpoints here first (spec §7). Errors are RFC 9457 problem details with a
     stable `code`. Every `/api/v1` call needs `Authorization: Bearer <token>`
-    (the admin token or a device token) except `POST /api/v1/pair` and
-    `POST /api/v1/proof`. The URLs
+    (the admin token or a device token) except `POST /api/v1/pair`,
+    `POST /api/v1/proof`, `POST /api/v1/pair-requests` and
+    `POST /api/v1/pair-requests/{id}/wait`. The URLs
     below `/media/` need none.
   license:
     name: To be decided with the open-source release
@@ -105,6 +106,11 @@ paths:
           state.
         - `recording_removed`, data `{"id": "…"}`: it was deleted, or this
           caller may no longer see it.
+        - `pair_request`, data a `PairRequest`: a new device asks to be
+          paired (decision 51). A channel that opens gets the open ones
+          first. These events carry no id.
+        - `pair_request_removed`, data `{"id": "…"}`: it was approved,
+          turned down or has expired.
 
         Ids are opaque; a new one comes after a restart, and when
         `separate` changes. With `Last-Event-ID`, the server sends the
@@ -243,6 +249,204 @@ paths:
         "403": { $ref: "#/components/responses/Refused" }
         "404":
           description: No device with this id (`device_unknown`), or `exposure` isn't `lan` (`not_found`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/pair-requests:
+    post:
+      tags: [pairing]
+      operationId: askToPair
+      summary: Ask a paired device to let this one in
+      description: |
+        Without a token (decision 51). The new device shows `number`, and
+        somebody approves the request on a paired device by typing it. Then
+        `POST /api/v1/pair-requests/{id}/wait` with `secret` returns the
+        device token. A request lasts 10 minutes. At most 10 are open, and 3
+        from one address that wait for an answer; each one counts against
+        the address like a failed attempt. Paired devices see it on the event channel (`pair_request`).
+
+        With `exposure = "internet"` only if `pairing.requests_from_internet`
+        is true; otherwise a 404 (`not_found`). Then use a pairing code.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [device_name, person_name]
+              properties:
+                device_name: { type: string, minLength: 1, maxLength: 64 }
+                person_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  description: |
+                    Who is pairing. As with `/pair`, a known name is that
+                    person only if they approve it themselves, or the admin.
+      responses:
+        "201":
+          description: The request. `secret` is shown only now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, secret, number, expires_at]
+                properties:
+                  id: { type: string }
+                  secret: { type: string, description: "Only for this device: it waits with it." }
+                  number: { type: string, pattern: "^[0-9]{6}$", description: Show it large. }
+                  expires_at: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404":
+          description: Pair requests are off (`not_found`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409": { $ref: "#/components/responses/LimitReached" }
+        "413": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    get:
+      tags: [pairing]
+      operationId: listPairRequests
+      summary: The pair requests that wait for an approval, oldest first
+      responses:
+        "200":
+          description: The open requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/PairRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404":
+          description: Pair requests are off (`not_found`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/pair-requests/{id}:
+    delete:
+      tags: [pairing]
+      operationId: denyPairRequest
+      summary: Turn a pair request down
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "204": { description: "Turned down: the new device learns it when it waits next." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/PairRequestGone" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/pair-requests/{id}/approve:
+    post:
+      tags: [pairing]
+      operationId: approvePairRequest
+      summary: Let a new device in, with the number it shows
+      description: |
+        Type the number the new device shows: there is no approving without
+        it (decision 51c). Three wrong numbers void the request; a number
+        that isn't six digits is a 400 and doesn't count. A name that
+        belongs to somebody else is a 409 (`person_taken`), unless the admin
+        approves; turn the request down then.
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [number]
+              properties:
+                number: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "204": { description: Approved. The new device gets its token when it waits next. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: Not the number the new device shows (`number_wrong`), or refused by the exposure mode.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/PairRequestGone" }
+        "409":
+          description: Somebody else has this name (`person_taken`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/pair-requests/{id}/wait:
+    post:
+      tags: [pairing]
+      operationId: waitToPair
+      summary: Wait until the request is approved, and get the device token
+      description: |
+        Without a token: the new device proves itself with `secret`. Waits up
+        to 25 seconds; call it again while the answer is `pending`. Once the
+        request is approved, the answer is the device token, as from `/pair`,
+        once. One wait at a time: a new one ends the one before, which answers
+        `pending`. An unknown request or a wrong secret counts as a failed
+        attempt.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [secret]
+              properties:
+                secret: { type: string }
+      responses:
+        "200":
+          description: Not answered yet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, expires_at]
+                properties:
+                  status: { type: string, enum: [pending] }
+                  expires_at: { type: string, format: date-time }
+        "201":
+          description: Paired. The token is shown only now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_id, token, person]
+                properties:
+                  device_id: { type: string }
+                  person: { $ref: "#/components/schemas/Person" }
+                  token: { type: string, description: "Starts with frd_." }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: Turned down (`pair_request_denied`), or refused by the exposure mode.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { $ref: "#/components/responses/PairRequestGone" }
+        "409":
+          description: Somebody else took the name meanwhile (`person_taken`).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -956,6 +1160,9 @@ components:
             - token_invalid
             - too_many_failures
             - pairing_code_invalid
+            - pair_request_gone
+            - pair_request_denied
+            - number_wrong
             - person_taken
             - device_unknown
             - not_found
@@ -989,6 +1196,18 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
+
+    PairRequest:
+      type: object
+      description: A new device that asks to be paired (decision 51). Never with its number.
+      required: [id, device_name, person_name, client, created_at, expires_at]
+      properties:
+        id: { type: string }
+        device_name: { type: string }
+        person_name: { type: string, description: Whom the new device will belong to. }
+        client: { type: string, description: The address the request came from. }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
 
     Device:
       type: object
@@ -1275,6 +1494,13 @@ components:
       description: |
         Refused by the exposure mode (`public_address_refused`, `proxy_required`,
         `https_required`) or a wrong pairing code (`pairing_code_invalid`).
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    PairRequestGone:
+      description: |
+        No such pair request (`pair_request_gone`): it expired, was answered
+        or taken, or the recorder restarted. With pair requests off, `not_found`.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

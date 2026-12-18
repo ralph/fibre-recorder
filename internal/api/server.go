@@ -16,9 +16,11 @@ import (
 
 // Deps is what the handlers need.
 type Deps struct {
-	DB      Pinger
-	Auth    *auth.Store
-	Library *library.Library
+	DB   Pinger
+	Auth *auth.Store
+	// Requests are the open pair requests (decision 51).
+	Requests *auth.Requests
+	Library  *library.Library
 	// Recordings books and keeps the recordings.
 	Recordings *scheduler.Scheduler
 	Playback   *playback.Sessions
@@ -65,6 +67,11 @@ func (s *server) routes() []route {
 		{"GET", "/readyz", open, s.readyz},
 		{"POST", "/api/v1/pair", pairing, s.pair},
 		{"POST", "/api/v1/proof", pairing, s.proof},
+		{"POST", "/api/v1/pair-requests", pairing, s.askToPair},
+		{"POST", "/api/v1/pair-requests/{id}/wait", pairing, s.waitToPair},
+		{"GET", "/api/v1/pair-requests", token, s.listPairRequests},
+		{"POST", "/api/v1/pair-requests/{id}/approve", token, s.approvePairRequest},
+		{"DELETE", "/api/v1/pair-requests/{id}", token, s.denyPairRequest},
 		{"GET", "/api/v1/info", token, s.info},
 		{"GET", "/api/v1/events", token, s.events},
 		{"POST", "/api/v1/pairing-codes", token, s.newPairingCode},

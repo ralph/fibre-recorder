@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/big"
 	"os"
 	"strings"
 
@@ -30,6 +31,15 @@ func newToken(prefix string) string {
 	b := make([]byte, 32)
 	rand.Read(b) // never fails (crypto/rand panics if the system source does)
 	return prefix + base64.RawURLEncoding.EncodeToString(b)
+}
+
+// newNumber returns six random digits, for pairing codes and pair requests.
+func newNumber() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
 // hash is how tokens and codes are stored and compared.
