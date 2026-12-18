@@ -24,6 +24,10 @@ const (
 	idle = 6 * time.Hour
 	// and at the latest this long after it began.
 	longest = 24 * time.Hour
+	// A session that plays the runs of a finished recording keeps them only
+	// while it is used: they are the recording a second time. Longer than
+	// a player buffers ahead, so one that plays on isn't cut off.
+	runsIdle = 5 * time.Minute
 	// MaxSessions is far more than anybody watches: it only keeps a broken
 	// client from filling the memory.
 	MaxSessions = 1000
@@ -60,7 +64,7 @@ type Sessions struct {
 type session struct {
 	recording, dir, device string
 	runs                   bool                // it plays the runs, not the finished files
-	until, last            time.Time           // when it ends if it isn't used, and in any case
+	used, until, last      time.Time           // when it was last used, when it ends if it isn't, and in any case
 	files                  map[*os.File]func() // that are open, and what stops sending them
 }
 
@@ -89,19 +93,27 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 	now := s.clk.Now()
 	// The runs are claimed first and looked for then: whoever deletes them
 	// sees that, or they are gone and there are files instead.
-	n := &session{recording: r.ID, dir: r.Dir, device: device, runs: true, until: now.Add(idle), last: now.Add(longest), files: map[*os.File]func(){}}
+	n := &session{recording: r.ID, dir: r.Dir, device: device, runs: true, used: now, until: now.Add(idle), last: now.Add(longest), files: map[*os.File]func(){}}
 	if err := s.add(key, n, now); err != nil {
 		return Session{}, err
 	}
 	runs, live, err := s.look(r.Dir)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	n.runs = runs
 	if err == nil {
 		err = s.refused(n) // it may have ended already
 	}
-	if err != nil {
+	// If looking took long, the runs may have been let go meanwhile; the
+	// files are there then.
+	ended := err == nil && n.until.IsZero()
+	if err != nil || ended {
 		delete(s.sessions, key)
+	}
+	s.mu.Unlock()
+	if ended {
+		return s.Create(r, device)
+	}
+	if err != nil {
 		return Session{}, err
 	}
 	return Session{Token: token, Expires: now.Add(idle), Live: live}, nil
@@ -213,11 +225,20 @@ func (s *Sessions) End(recording string) {
 	s.end(func(n *session) bool { return n.recording == recording })
 }
 
-// Watched reports whether somebody may still play a recording's runs.
-func (s *Sessions) Watched(recording string) bool {
+// RunsPlayed reports whether somebody still plays a finished recording's
+// runs, which can be deleted once nobody does. It ends the sessions that play
+// them but haven't been used for runsIdle: a player that was paused gets a
+// 404 when it goes on, and a new session plays the finished files from there.
+// Call it only once the recording is finished: before, it would end the
+// sessions of paused players that the runs are all there is for.
+func (s *Sessions) RunsPlayed(recording string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sweep(s.clk.Now())
+	now := s.clk.Now()
+	s.sweep(now)
+	s.end(func(n *session) bool {
+		return n.runs && n.recording == recording && now.Sub(n.used) >= runsIdle
+	})
 	for _, n := range s.sessions {
 		if n.runs && n.recording == recording {
 			return true
@@ -226,13 +247,18 @@ func (s *Sessions) Watched(recording string) bool {
 	return false
 }
 
-// use extends a session, and reports false if it has ended.
-func (s *Sessions) use(n *session) bool {
+// use extends a session, and reports false if it has ended. A file that is
+// read is played; asking for one counts only once it is open, so a player
+// that asks for what isn't there doesn't keep the runs.
+func (s *Sessions) use(n *session, played bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.clk.Now()
 	if !now.Before(n.until) {
 		return false
+	}
+	if played {
+		n.used = now
 	}
 	if n.until = now.Add(idle); n.until.After(n.last) {
 		n.until = n.last
@@ -247,7 +273,7 @@ func (s *Sessions) File(token, name string, stop func()) (*File, error) {
 	s.mu.Lock()
 	n := s.sessions[sha256.Sum256([]byte(token))]
 	s.mu.Unlock()
-	if n == nil || !s.use(n) {
+	if n == nil || !s.use(n, false) {
 		return nil, ErrNotFound
 	}
 	run, isRun := recorder.RunFile(name)
@@ -273,6 +299,7 @@ func (s *Sessions) File(token, name string, stop func()) (*File, error) {
 		return nil, ErrNotFound
 	}
 	n.files[f] = stop
+	n.used = s.clk.Now()
 	return &File{f: f, sessions: s, session: n, Modified: info.ModTime()}, nil
 }
 
@@ -320,7 +347,7 @@ type File struct {
 }
 
 func (f *File) Read(p []byte) (int, error) {
-	if !f.sessions.use(f.session) {
+	if !f.sessions.use(f.session, true) {
 		return 0, ErrNotFound
 	}
 	n, err := f.f.Read(p)
