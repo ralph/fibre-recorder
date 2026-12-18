@@ -38,7 +38,8 @@ func openStore(ctx context.Context, cfg config.Config, now time.Time) (*store.St
 	return st, moved, err
 }
 
-// setAsideRC13 moves the database with its WAL, the event log, the socket
+// setAsideRC13 moves the database with its WAL (the WAL first, so that a
+// crash never leaves it next to a new database), the event log, the socket
 // and the backups folder, whose snapshots are rc.13's too, into a new folder
 // rc13-<time> in the data folder. The admin token and the recordings' files
 // stay.
@@ -48,7 +49,7 @@ func setAsideRC13(cfg config.Config, now time.Time) (string, error) {
 	if err := os.Mkdir(dest, 0o700); err != nil {
 		return "", err
 	}
-	for _, p := range []string{db, db + "-wal", db + "-shm", filepath.Join(data, rc13Events), filepath.Join(data, rc13Socket), cfg.BackupDir()} {
+	for _, p := range []string{db + "-wal", db + "-shm", db, filepath.Join(data, rc13Events), filepath.Join(data, rc13Socket), cfg.BackupDir()} {
 		err := os.Rename(p, filepath.Join(dest, filepath.Base(p)))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("set aside rc.13's %s: %w", filepath.Base(p), err)
