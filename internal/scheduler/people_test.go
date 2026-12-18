@@ -13,10 +13,19 @@ import (
 	"fibre-recorder/internal/library"
 )
 
-// person gives somebody the bench's playlist. Ids are names: people are on
-// the stream, and the scheduler knows them only by id.
+// stranger makes a person without a playlist. The id is the name.
+func (b *bench) stranger(name string) string {
+	b.Helper()
+	if _, err := b.st.DB().Exec(`INSERT INTO people (id, name, created_at) VALUES (?1, ?1, '')`, name); err != nil {
+		b.Fatal(err)
+	}
+	return name
+}
+
+// person makes a person with the bench's playlist.
 func (b *bench) person(name string) string {
 	b.Helper()
+	b.stranger(name)
 	list := listURL
 	if _, created, err := b.lib.Add(b.Context(), name, library.Input{Name: &name, URL: &list}); err != nil || created {
 		b.Fatalf("created: %v, %v", created, err)
@@ -349,7 +358,7 @@ func TestKeysOfPeople(t *testing.T) {
 // the same address have one limit.
 func TestPlaylistsOfPeople(t *testing.T) {
 	onBench(t, func(b *bench) {
-		ada := "ada" // without a playlist
+		ada := b.stranger("ada")
 		name, url, limit := "Mine", "http://two.example.invalid/", 2
 		b.net.bodies[url] = b.net.bodies[listURL]
 		p, _, err := b.lib.Add(b.Context(), ada, library.Input{Name: &name, URL: &url, ConnectionLimit: &limit})

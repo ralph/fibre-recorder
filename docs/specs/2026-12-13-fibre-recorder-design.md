@@ -37,9 +37,7 @@ Fibre Tuner · third-party clients · curl
    │       └─ pipe ─► ffmpeg (no network) ─► fMP4 segments + EVENT playlist
    │     finalizer ─► join to .mp4, byte-range index, ffprobe, thumbnail
    ├─ media ── serves index / MP4 ranges / live segments behind sessions
-   ├─ store ── SQLite (WAL, migrations)
-   ├─ events ── NATS JetStream inside the process (decision 44)
-   └─ backup ── daily snapshots of both; control ── socket for commands
+   └─ store ── SQLite (WAL, migrations), daily snapshots
 ```
 
 One Go process. Packages under `internal/`:
@@ -56,9 +54,6 @@ One Go process. Packages under `internal/`:
 | `recorder` | One job per recording: runs and their manifests, live playlist, reconnect backoff, end, disk reserve, gap accounting, verdict. Knows no database: events and the result go to its caller (decision 27). |
 | `finalize` | Join runs into MP4 parts, validate, write the byte-range index, thumbnail. Idempotent. |
 | `scheduler` | Timers, concurrency and per-playlist limits, conflicts, guide-follow, restart reconciliation. |
-| `events` | The event log (decision 44): an embedded NATS server with JetStream, no listener, one stream. Appends one commit per command, expecting the stream's last sequence; hands every commit to projections. Writes and restores snapshots. |
-| `backup` | Daily snapshots of the database and the event log, as pairs, and their rotation (decision 45). |
-| `control` | The running server's Unix socket in the data folder, for commands next to it such as `fibre-recorder backup` (decision 45). |
 | `api`, `auth`, `media`, `discovery`, `store`, `clock` | HTTP handlers from the OpenAPI contract; tokens, pairing, rate limits; media serving; Bonjour; SQLite; time source. |
 
 Test seams: `clock.Clock`, the `egress` resolver/dialer, `source.Source`, the ffmpeg runner, the free-space provider. No other speculative interfaces.
@@ -67,31 +62,27 @@ Test seams: `clock.Clock`, the `egress` resolver/dialer, `source.Source`, the ff
 
 SQLite in WAL mode with a busy timeout and versioned migrations. Times are stored in UTC and exposed as RFC 3339. Ids are opaque (UUIDv7).
 
+Migrations 007 and 008 were rc.13's, which kept recordings, people and devices in an event log (decisions 44 to 48, taken back by decision 49). Their numbers stay unused. A data folder that rc.13 used is set aside at start into `rc13-<time>`: its database, event log, socket and backups. The recorder then starts fresh; the admin token stays.
+
 | Table | Fields | Rules |
 |---|---|---|
+| `people` | id, name, created | `admin` is there from the start. A person stays when their devices are revoked. |
 | `playlists` | id, url†, guide_url†, the playlist's own `url-tvg`†, connection_limit, refresh state for playlist and guide (last success, next due, last error, failures in a row, generation), timestamps | † never returned in full (API shows `https://host/•••`), never logged. One row per address, whoever adds it (decision 34f). |
-| `playlist_people` | playlist_id, person_id (a person on the stream), name, `client_ref`, and the url†, guide_url† and connection_limit this person last sent | Who has which playlist, and what they call it. A known `client_ref` of the same person replaces instead of adding (decision 25); what hasn't changed since doesn't change the playlist (decision 34g). Without people, a playlist is deleted. |
+| `playlist_people` | playlist_id, person_id, name, `client_ref`, and the url†, guide_url† and connection_limit this person last sent | Who has which playlist, and what they call it. A known `client_ref` of the same person replaces instead of adding (decision 25); what hasn't changed since doesn't change the playlist (decision 34g). Without people, a playlist is deleted. |
 | `channels` | id, playlist_id, position, name, number, group, logo, tvg_id, tvg_name, stream_url†, user agent and referrer from the playlist, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL (five passes, decision 25c). Missing from a refresh → `gone_at` set, row kept; back again → same id. |
 | `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day; 14 days ahead at most. No XMLTV id: identity is (channel, start, title). A guide import stages in `guide_staging`, then swaps in one short transaction (decision 25f). |
+| `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, description, episode, category, image, original start/end), follow_guide, where the guide last had it, start/end, padding before/after, when its times were asked for, effective start/end, whether it had to wait for a slot, `state` (§5), outcome and reasons, why its files wait, apple_playable, tracks, parts, duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). The status isn't stored: it follows from state and outcome. A deleted playlist leaves finished recordings with no channel_id. |
+| `recording_people` | recording_id, person_id | Whose recording it is: usually one person's, more if several booked the same programme (decision 34d). |
+| `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `changed`, `moved_by_guide`, `guide_ambiguous`, `conflict`, `late_start`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `cancelled`, `mp4_pending`, `finished`, `failed`. What a stream can repeat all night stops at 500 per recording. |
+| `devices` | id, person_id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
+| `pairing_codes` | id, person_id (who made it), code_hash, created, expires, used_at, failures | In the database so `fibre-recorder pair` works next to the running server (decision 23). |
+| `idempotency_keys` | person_id, key, fingerprint (SHA-256 of the booking as it was understood), recording_id, created | Kept 24 h. |
 
 Resume positions are M2.
 
-People and their devices are on the event stream (decision 47): a person `joined` with a name; a device was `paired`
-to a person with a name and its token's hash, `seen` at most hourly, and `revoked`, which is kept. `admin` is there from
-the start, with no event. A person stays when their devices are revoked. Pairing codes live only in the server's memory.
-
-The recordings are on the event stream (decision 46, `docs/specs/2026-12-17-event-sourcing.md` §5): a booking, with
-the programme as it was then (title, subtitle, description, episode, category, image, original start and end), its
-times, padding and whose it is; then each change, guide move, step and what the recorder told. What clients see of it
-follows from those events: the status from state and outcome, the history from the events they may see (kinds:
-`scheduled`, `changed`, `moved_by_guide`, `guide_ambiguous`, `conflict`, `late_start`, `started`, `gap`,
-`reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `cancelled`, `mp4_pending`, `finished`,
-`failed`). What a stream can repeat all night stops at 500 per recording. An idempotency key goes with its booking and
-counts 24 h. A deleted playlist leaves finished recordings with no channel.
-
 ## 5. Recording states
 
-One field, `state`, says where a recording is. Clients see the coarser `status`, which follows from it (decision 33).
+One column, `state`, says where a recording is. Clients see the coarser `status`, which follows from it (decision 33).
 
 | State | Meaning | Status |
 |---|---|---|
@@ -210,13 +201,12 @@ There are no timers to rebuild: the loop finds what isn't `done` (§5) and goes 
 
 ## 7. API
 
-Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `net/http` routing. JSON; errors as RFC 9457 problem details with a stable `code` extension (decision 23); cursor pagination with stable order; ETags on lists. Clients follow the recordings with server-sent events, `GET /api/v1/events` (decision 48), or poll.
+Contract first: `api/openapi.yaml` (OpenAPI 3.1), validated in CI; handlers on `net/http` routing. JSON; errors as RFC 9457 problem details with a stable `code` extension (decision 23); cursor pagination with stable order; ETags on lists. Clients poll in M1 (server-sent events in M2).
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/healthz`, `/readyz` | No auth, no secrets. Ready = database and media root usable. |
-| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`, `record_now: true`, `events: true`), limits, who is asking (`person`) and whether everybody has their own recordings (`separate`). Nothing advertised before it works. |
-| GET | `/api/v1/events` | Server-sent events: `recording` (its state as the list shows it), `recording_removed`, `reset` (load the list). Ids are stream positions; `Last-Event-ID` resumes from the last 1,024 changes since the start (decision 48). |
+| GET | `/api/v1/info` | Version, server id, name, `public_url`, exposure, capabilities (`sources: ["m3u"]`, `protocols: ["ts","hls"]`, `watch_while_recording: true`, `record_now: true`), limits, who is asking (`person`) and whether everybody has their own recordings (`separate`). Nothing advertised before it works. |
 | POST | `/api/v1/pair` | `{code, device_name, person_name}` → `{device_id, token, person}`. Unauthenticated, as is `/proof`. Rate-limited. A name that somebody has needs a code from them or from the recorder (§8.1), otherwise `409 person_taken`. |
 | POST | `/api/v1/proof` | `{device_id, nonce}` → `{server_id, proof, revoked}`: the recorder proves it knows the device's token, before the device sends it to an address in plain HTTP (decision 35). No token; an unknown device is `404 device_unknown` and counts as a failure. |
 | POST | `/api/v1/pairing-codes` | An authenticated client asks for a code to pair another device ("add device"). |
@@ -257,7 +247,7 @@ Bonjour service `_fibre-recorder._tcp`, TXT `v=1`, `id=<server id>`, `name=<name
 
   The admin token sees and may do everything in both.
 - **Before the token goes out** (decision 35): a client proves an address it reaches by plain HTTP with `POST /api/v1/proof` first, so a device at the same address in another network never gets the token.
-- **Pairing codes:** 6 digits, 5 minutes, single use, five wrong tries void the code. They live in the server's memory, so a restart voids them (decision 47d). They exist on demand (`fibre-recorder pair`, which asks the running server through its control socket, or `POST /api/v1/pairing-codes`) and, with `exposure = "lan"` only, on first start while no device is paired (printed to the log, so a NAS user can read it in the container log). With `exposure = "internet"` there is no first-start code (decision 8, amended), and since codes live in memory, none from an earlier LAN start is left (decision 47).
+- **Pairing codes:** 6 digits, 5 minutes, single use, five wrong tries void the code. They exist on demand (`fibre-recorder pair`, or `POST /api/v1/pairing-codes`) and, with `exposure = "lan"` only, on first start while no device is paired (printed to the log, so a NAS user can read it in the container log). With `exposure = "internet"` there is no first-start code (decision 8, amended), and starting in that mode voids unused codes (decision 23).
 - **`exposure = "lan"`** (default): plain HTTP allowed. Requests from public IP addresses are refused (safety net for accidental port forwarding), except from an IPv6 /64 the host is on itself: with IPv6, devices at home have global addresses in the home network's prefix (decision 18). The check uses the TCP peer address; Docker's port publishing on Linux keeps the client's address, and the docs say so.
 - **`exposure = "internet"`**: refuses to start without TLS, either `tls.cert_file`/`tls.key_file` or `trusted_proxies` (a reverse proxy terminates TLS). With `trusted_proxies` the recorder becomes **proxy-only** (decision 18, amended): every request whose TCP peer isn't a listed proxy is refused with 403 (the one exception is `/healthz` from loopback, for the container health check), and proxied requests must carry `X-Forwarded-Proto: https`. The client address is the right-most `X-Forwarded-For` entry that isn't a trusted proxy (a proxied request without one is refused with 400); the proxy must overwrite, not append to, client-supplied forwarding headers (the docs show this for DSM). So a forgotten port mapping can't become a plain-HTTP route around the proxy. The compose sample for internet mode publishes the port on `127.0.0.1` only. On Synology: DSM's reverse proxy with its Let's Encrypt certificate for a DynDNS name. Built-in ACME is M2.
 - **Reload:** `SIGHUP` validates the whole new configuration first; if it's invalid, the old one stays active and the error is logged.
@@ -319,10 +309,7 @@ Default location: `/config/fibre-recorder.toml` in Docker, `~/Library/Applicatio
 # video = "off"                # later milestone
 
 [backup]
-# keep = 7                     # daily snapshots of the database and the event log in <data>/backups
-
-[storage]
-# sync = "always"              # when events are surely on disk: after each, or every so often, e.g. "2m" (decision 44f)
+# keep = 7                     # daily database snapshots in <data>/backups
 ```
 
 ## 10. Deployment
@@ -333,7 +320,7 @@ Multi-stage build; runtime on a pinned Debian slim base with its `ffmpeg` packag
 
 `compose.yaml` in the repository is the reference. It uses the host's network (decision 32): Bonjour needs it, and with a bridge the server doesn't always see the client's real address. It also has the user's UID:GID, a read-only root file system, no capabilities, and `stop_grace_period: 45s`.
 
-Backups: back up `/config` with any file-level tool (Hyper Backup, rsync). The live database and event log are not copied by themselves; the daily snapshots in `/config/backups` (SQLite's `VACUUM INTO`, JetStream's snapshot API) are the consistent copy, and `fibre-recorder backup` makes a pair on demand, through the running server's socket (decision 45). Restore: stop, `fibre-recorder restore <snapshot>`, start. Migrations run on start after an automatic snapshot; a failed migration leaves the old database untouched.
+Backups: back up `/config` with any file-level tool (Hyper Backup, rsync). The live database is not copied by itself; the daily snapshot in `/config/backups` (SQLite online backup) is the consistent copy, and `fibre-recorder backup` makes one on demand. Restore: stop, replace the database with a snapshot, start. Migrations run on start after an automatic snapshot; a failed migration leaves the old database untouched.
 
 ### 10.2 Mac
 
@@ -370,7 +357,7 @@ CI never contacts real channels. All media comes from ffmpeg test patterns gener
 |---|---|---|
 | **M0 spike** | Byte-range fMP4 index with a discontinuity on a real Apple TV and iPhone; the EVENT-to-index switch during playback; ffmpeg pipe remux of the TS and HLS fixtures. | Go/no-go recorded for decision 4. **Done: GO** ([findings](../research/2026-12-13-m0-spike.md)). |
 | **M1** | Everything in this spec, plus the Fibre Tuner side (§15) in a TestFlight build. | Acceptance in §14 passes, including its device steps with the real Fibre Tuner builds; a tag produces images on Docker Hub and GHCR, binaries and a GitHub Release. |
-| **M2** | Series rules and time-based repeats; resume positions; WebVTT subtitles from HLS; DASH input; built-in Let's Encrypt; optional video transcoding (off by default). | |
+| **M2** | Series rules and time-based repeats; resume positions; WebVTT subtitles from HLS; DASH input; built-in Let's Encrypt; server-sent events; optional video transcoding (off by default). | |
 | **M3** | DVB-I source resolver (service lists, locators refreshed near capture time); Windows build. | |
 | **M4** | Live gateway and timeshift (handover). | |
 

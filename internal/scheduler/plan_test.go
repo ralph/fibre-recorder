@@ -24,7 +24,7 @@ func at(s string) time.Time {
 
 // booked is a recording with the usual padding. Its playlist is the first
 // letter of the id.
-func slot(id, start, end string) *Recording {
+func booked(id, start, end string) *Recording {
 	r := &Recording{ID: id, State: StateScheduled, Origin: FromProgramme, Start: at(start), End: at(end), PaddingBefore: 2 * time.Minute, PaddingAfter: 10 * time.Minute, source: id[:1]}
 	r.EffectiveStart, r.EffectiveEnd = r.wants()
 	return r
@@ -43,40 +43,40 @@ func TestPlan(t *testing.T) {
 		recs []*Recording
 		want string
 	}{
-		{"one", "12:00", []*Recording{slot("a1", "20:15", "21:45")}, "a1 20:13:00-21:55:00"},
-		{"two at once", "12:00", []*Recording{slot("a1", "20:15", "21:45"), slot("b1", "20:15", "21:45")},
+		{"one", "12:00", []*Recording{booked("a1", "20:15", "21:45")}, "a1 20:13:00-21:55:00"},
+		{"two at once", "12:00", []*Recording{booked("a1", "20:15", "21:45"), booked("b1", "20:15", "21:45")},
 			"a1 20:13:00-21:55:00, b1 20:13:00-21:55:00"},
-		{"three at once", "12:00", []*Recording{slot("a1", "20:15", "21:45"), slot("b1", "20:15", "21:45"), slot("c1", "20:15", "21:45")},
+		{"three at once", "12:00", []*Recording{booked("a1", "20:15", "21:45"), booked("b1", "20:15", "21:45"), booked("c1", "20:15", "21:45")},
 			"a1 20:13:00-21:55:00, b1 20:13:00-21:55:00, c1 20:15:00-21:55:00 blocked by a1 b1"},
-		{"a third one right after", "12:00", []*Recording{slot("a1", "20:15", "21:45"), slot("b1", "20:15", "22:15"), slot("c1", "21:45", "23:00")},
+		{"a third one right after", "12:00", []*Recording{booked("a1", "20:15", "21:45"), booked("b1", "20:15", "22:15"), booked("c1", "21:45", "23:00")},
 			"a1 20:13:00-21:44:30, b1 20:13:00-22:25:00, c1 21:45:00-23:10:00"},
-		{"one connection, one after the other", "12:00", []*Recording{limited(slot("a1", "20:15", "21:45")), limited(slot("a2", "21:45", "23:00"))},
+		{"one connection, one after the other", "12:00", []*Recording{limited(booked("a1", "20:15", "21:45")), limited(booked("a2", "21:45", "23:00"))},
 			"a1 20:13:00-21:44:30, a2 21:45:00-23:10:00"},
-		{"with some time between", "12:00", []*Recording{limited(slot("a1", "20:15", "21:45")), limited(slot("a2", "21:50", "23:00"))},
+		{"with some time between", "12:00", []*Recording{limited(booked("a1", "20:15", "21:45")), limited(booked("a2", "21:50", "23:00"))},
 			"a1 20:13:00-21:49:30, a2 21:50:00-23:10:00"},
-		{"only the preflight overlaps", "12:00", []*Recording{limited(slot("a1", "20:15", "21:45")), limited(slot("a2", "21:57:10", "23:00"))},
+		{"only the preflight overlaps", "12:00", []*Recording{limited(booked("a1", "20:15", "21:45")), limited(booked("a2", "21:57:10", "23:00"))},
 			"a1 20:13:00-21:55:00, a2 21:55:30-23:10:00"},
-		{"enough time between", "12:00", []*Recording{limited(slot("a1", "20:15", "21:45")), limited(slot("a2", "22:00", "23:00"))},
+		{"enough time between", "12:00", []*Recording{limited(booked("a1", "20:15", "21:45")), limited(booked("a2", "22:00", "23:00"))},
 			"a1 20:13:00-21:55:00, a2 21:58:00-23:10:00"},
-		{"one connection, really at once", "12:00", []*Recording{limited(slot("a1", "20:15", "21:45")), limited(slot("a2", "21:44", "23:00"))},
+		{"one connection, really at once", "12:00", []*Recording{limited(booked("a1", "20:15", "21:45")), limited(booked("a2", "21:44", "23:00"))},
 			"a1 20:13:00-21:55:00, a2 21:44:00-23:10:00 blocked by a1"},
-		{"another playlist has its own connection", "12:00", []*Recording{limited(slot("a1", "20:15", "21:45")), limited(slot("b1", "20:15", "21:45"))},
+		{"another playlist has its own connection", "12:00", []*Recording{limited(booked("a1", "20:15", "21:45")), limited(booked("b1", "20:15", "21:45"))},
 			"a1 20:13:00-21:55:00, b1 20:13:00-21:55:00"},
-		{"what has no room takes none", "12:00", []*Recording{slot("a1", "20:15", "21:00"), slot("b1", "20:15", "21:00"), slot("c1", "20:15", "23:00"), slot("d1", "21:30", "23:00")},
+		{"what has no room takes none", "12:00", []*Recording{booked("a1", "20:15", "21:00"), booked("b1", "20:15", "21:00"), booked("c1", "20:15", "23:00"), booked("d1", "21:30", "23:00")},
 			"a1 20:13:00-21:10:00, b1 20:13:00-21:10:00, c1 20:15:00-23:10:00 blocked by a1 b1, d1 21:28:00-23:10:00"},
-		{"what runs comes first", "21:40", []*Recording{limited(slot("a1", "20:15", "22:00")), running(limited(slot("a2", "21:00", "22:30")))},
+		{"what runs comes first", "21:40", []*Recording{limited(booked("a1", "20:15", "22:00")), running(limited(booked("a2", "21:00", "22:30")))},
 			"a1 20:15:00-22:10:00 blocked by a2, a2 20:58:00-22:40:00"},
-		{"a late one takes over from padding", "21:47", []*Recording{running(limited(slot("a1", "20:15", "21:45"))), limited(slot("a2", "21:30", "23:00"))},
+		{"a late one takes over from padding", "21:47", []*Recording{running(limited(booked("a1", "20:15", "21:45"))), limited(booked("a2", "21:30", "23:00"))},
 			"a1 20:13:00-21:47:00, a2 21:28:00-23:10:00"},
-		{"what has ended stays so", "21:50", []*Recording{ending(with(limited(slot("a1", "20:15", "21:45")), func(r *Recording) { r.EffectiveEnd = at("21:44:30") })),
-			with(limited(slot("a2", "21:45", "23:00")), func(r *Recording) { r.EffectiveStart = at("21:45") })},
+		{"what has ended stays so", "21:50", []*Recording{ending(with(limited(booked("a1", "20:15", "21:45")), func(r *Recording) { r.EffectiveEnd = at("21:44:30") })),
+			with(limited(booked("a2", "21:45", "23:00")), func(r *Recording) { r.EffectiveStart = at("21:45") })},
 			"a1 20:13:00-21:44:30, a2 21:45:00-23:10:00"},
-		{"a stopped one is out of the way", "21:00", []*Recording{ending(limited(slot("a1", "20:15", "21:45"))),
-			limited(slot("a2", "21:10", "23:00"))},
+		{"a stopped one is out of the way", "21:00", []*Recording{ending(limited(booked("a1", "20:15", "21:45"))),
+			limited(booked("a2", "21:10", "23:00"))},
 			"a1 20:13:00-21:55:00, a2 21:08:00-23:10:00"},
-		{"asked for at the last minute", "20:14", []*Recording{with(slot("a1", "20:15", "21:45"), func(r *Recording) { r.AskedAt = at("20:14") })},
+		{"asked for at the last minute", "20:14", []*Recording{with(booked("a1", "20:15", "21:45"), func(r *Recording) { r.AskedAt = at("20:14") })},
 			"a1 20:14:00-21:55:00"},
-		{"asked for too late", "20:30", []*Recording{with(slot("a1", "20:15", "21:45"), func(r *Recording) { r.AskedAt = at("20:30") })},
+		{"asked for too late", "20:30", []*Recording{with(booked("a1", "20:15", "21:45"), func(r *Recording) { r.AskedAt = at("20:30") })},
 			"a1 20:15:00-21:55:00"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

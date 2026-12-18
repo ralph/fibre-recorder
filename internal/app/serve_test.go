@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -18,18 +17,15 @@ import (
 	"time"
 
 	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/backup"
 	"fibre-recorder/internal/clock"
 	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/events"
 	"fibre-recorder/internal/store"
-	"fibre-recorder/internal/testutil/shortdir"
 	"fibre-recorder/internal/testutil/streams"
 )
 
 func TestServeStartsAndStops(t *testing.T) {
 	streams.NeedFFmpeg(t)
-	dir := shortdir.New(t) // the control socket's path has to fit
+	dir := t.TempDir()
 	data := filepath.Join(dir, "config")
 	addrc := make(chan string, 1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -63,38 +59,15 @@ func TestServeStartsAndStops(t *testing.T) {
 			t.Errorf("%s: %d", path, resp.StatusCode)
 		}
 	}
-	for _, f := range []string{"fibre-recorder.toml", config.DatabaseFile, "events"} {
+	for _, f := range []string{"fibre-recorder.toml", config.DatabaseFile} {
 		if _, err := os.Stat(filepath.Join(data, f)); err != nil {
 			t.Errorf("%s not created: %v", f, err)
 		}
 	}
 	waitForSnapshot(t, filepath.Join(data, "backups"))
 
-	// `fibre-recorder backup` asks the server for a snapshot of both, and
-	// `fibre-recorder busy` what it does, and `fibre-recorder pair` for a code.
-	cmd := Options{
-		ConfigPath: filepath.Join(data, "fibre-recorder.toml"),
-		Sets:       []string{"paths.data=" + data, "paths.recordings=" + filepath.Join(dir, "recordings")},
-		GOOS:       "linux",
-	}
-	if busy, err := Busy(t.Context(), cmd); err != nil || len(busy) != 0 {
-		t.Errorf("busy: %v, %v", busy, err)
-	}
-	if code, expires, err := Pair(t.Context(), cmd); err != nil || len(code) != 6 || !expires.After(time.Now()) {
-		t.Errorf("pair: %q, %v, %v", code, expires, err)
-	}
-	path, err := Backup(t.Context(), cmd)
-	if err != nil {
-		t.Fatalf("backup: %v", err)
-	}
-	for _, f := range []string{path, backup.EventsPath(path)} {
-		if _, err := os.Stat(f); err != nil {
-			t.Errorf("backup: %v", err)
-		}
-	}
-
 	// Two of them would record into the same files.
-	err = Serve(t.Context(), Options{
+	err := Serve(t.Context(), Options{
 		ConfigPath: filepath.Join(data, "fibre-recorder.toml"),
 		Sets:       []string{"listen=127.0.0.1:0", "paths.data=" + data, "paths.recordings=" + filepath.Join(dir, "recordings")},
 		GOOS:       "linux",
@@ -123,9 +96,6 @@ func TestServeStartsAndStops(t *testing.T) {
 		}
 	case <-time.After(8 * time.Second):
 		t.Fatal("server didn't stop")
-	}
-	if _, err := os.Lstat(filepath.Join(data, "fibre-recorder.sock")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the socket stayed: %v", err)
 	}
 }
 
@@ -174,9 +144,6 @@ func waitForSnapshot(t *testing.T, dir string) {
 			if id, err := st.ServerID(context.Background()); err != nil || id == "" {
 				t.Fatalf("snapshot has no server id: %q, %v", id, err)
 			}
-			if _, err := os.Stat(backup.EventsPath(names[0])); err != nil {
-				t.Fatalf("the daily snapshot has no event log: %v", err)
-			}
 			return
 		}
 		if time.Now().After(deadline) {
@@ -207,16 +174,12 @@ func TestServeRejectsBadTLSBeforeListening(t *testing.T) {
 func firstCode(t *testing.T, exposure string) (string, *auth.Store) {
 	t.Helper()
 	dir := t.TempDir()
-	ev, err := events.Open(t.Context(), events.Options{Dir: dir})
+	st, err := store.Open(context.Background(), filepath.Join(dir, "fr.db"), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(ev.Close)
-	stream := events.NewWriter(ev)
-	devices := auth.New(stream, clock.Real{})
-	if err := stream.Start(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { st.Close() })
+	devices := auth.New(st.DB(), clock.Real{})
 	cfg := config.Defaults("linux", "")
 	cfg.Exposure = exposure
 	return logCode(t, cfg, devices), devices
@@ -225,7 +188,7 @@ func firstCode(t *testing.T, exposure string) (string, *auth.Store) {
 func logCode(t *testing.T, cfg config.Config, devices *auth.Store) string {
 	t.Helper()
 	var logs bytes.Buffer
-	if err := firstPairingCode(cfg, devices, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+	if err := firstPairingCode(context.Background(), cfg, devices, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 		t.Fatal(err)
 	}
 	if m := regexp.MustCompile(`code=(\d{6})`).FindStringSubmatch(logs.String()); m != nil {
@@ -235,9 +198,15 @@ func logCode(t *testing.T, cfg config.Config, devices *auth.Store) string {
 }
 
 func TestFirstPairingCode(t *testing.T) {
-	t.Run("internet: none", func(t *testing.T) {
-		if code, _ := firstCode(t, "internet"); code != "" {
+	t.Run("internet: none, and earlier codes are void", func(t *testing.T) {
+		code, devices := firstCode(t, "lan")
+		cfg := config.Defaults("linux", "")
+		cfg.Exposure = "internet"
+		if logCode(t, cfg, devices) != "" {
 			t.Error("a code was logged in internet mode")
+		}
+		if _, _, err := devices.Pair(context.Background(), code, "first", "Ada"); !errors.Is(err, auth.ErrInvalidCode) {
+			t.Errorf("the LAN code still pairs in internet mode: %v", err)
 		}
 	})
 	t.Run("lan: one until a device is paired", func(t *testing.T) {

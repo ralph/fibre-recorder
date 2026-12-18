@@ -1,9 +1,8 @@
 #!/bin/sh
 # Fibre Recorder: packs compose.yaml and the data folder (settings, admin
-# token, a snapshot of the database and the event log) into a dated archive
-# in DESTINATION, and keeps the newest KEEP (14) there. Keep it next to
-# compose.yaml and run it once a day as a scheduled task, as root. The
-# recordings aren't in it.
+# token, database snapshots) into a dated archive in DESTINATION, and keeps
+# the newest KEEP (14) there. Keep it next to compose.yaml and run it once a
+# day as a scheduled task, as root. The recordings aren't in it.
 # Usage: backup.sh DESTINATION [KEEP]
 # Guide: https://github.com/ralph/fibre-recorder/blob/main/docs/guide/backup.md
 set -eu
@@ -31,19 +30,13 @@ data=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/config"}
 data=$(cd -P "$data" 2>/dev/null && pwd) || { log "can't find the data folder"; exit 1; }
 case $dest/ in "$data"/*) log "DESTINATION can't be in the data folder"; exit 1 ;; esac
 
-# The database and the event log may be in the middle of a change: a fresh
-# snapshot of both in backups stands in for them, and it's the only one the
-# archive needs. A stopped recorder, or a failed snapshot, leaves the newest
-# daily one.
+# The database itself may be in the middle of a change: a fresh snapshot
+# in backups stands in for it, and it's the only one the archive needs. A
+# stopped recorder, or a failed snapshot, leaves the newest daily one.
 snapshot=
 if [ "$(docker inspect --format '{{.State.Running}}' "$container")" = true ]; then
 	snapshot=$(docker exec "$container" fibre-recorder backup) || log "no snapshot now, so the newest daily one"
 	snapshot=${snapshot##*/}
-fi
-if [ -z "$snapshot" ]; then # the newest complete pair, else the newest database alone (from before the event log)
-	for f in "$data"/backups/fibre-recorder-*.db; do
-		[ -e "$f" ] && [ -e "${f%.db}.events" ] && snapshot=${f##*/}
-	done
 fi
 if [ -z "$snapshot" ]; then
 	for f in "$data"/backups/fibre-recorder-*.db; do
@@ -51,11 +44,10 @@ if [ -z "$snapshot" ]; then
 	done
 fi
 [ -n "$snapshot" ] || { log "there's no snapshot of the database, so no archive"; exit 1; }
-set -- --exclude fibre-recorder.db --exclude fibre-recorder.db-wal --exclude fibre-recorder.db-shm \
-	--exclude events --exclude fibre-recorder.sock
+set -- --exclude fibre-recorder.db --exclude fibre-recorder.db-wal --exclude fibre-recorder.db-shm
 for f in "$data"/backups/*; do
 	[ -e "$f" ] || continue # none at all
-	case ${f##*/} in "$snapshot" | "${snapshot%.db}.events") ;; *) set -- "$@" --exclude "${f##*/}" ;; esac
+	[ "${f##*/}" = "$snapshot" ] || set -- "$@" --exclude "${f##*/}"
 done
 
 name=fibre-recorder-$(date +%Y-%m-%d-%H%M%S).tar.gz

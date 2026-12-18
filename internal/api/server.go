@@ -17,7 +17,6 @@ import (
 // Deps is what the handlers need.
 type Deps struct {
 	DB      Pinger
-	Events  Pinger // the event log
 	Auth    *auth.Store
 	Library *library.Library
 	// Recordings books and keeps the recordings.
@@ -31,15 +30,12 @@ type Deps struct {
 	Clock      clock.Clock
 	// LocalNetworks are the networks the host is on; nil: its interfaces'.
 	LocalNetworks func() []netip.Prefix
-	// Done is closed when the server stops: event channels end then.
-	Done <-chan struct{}
 }
 
 type server struct {
 	Deps
-	proxies  atomic.Pointer[proxySet] // trusted_proxies parsed for the current settings
-	local    atomic.Pointer[localSet] // LocalNetworks, looked at now and then
-	channels channels                 // the open event channels
+	proxies atomic.Pointer[proxySet] // trusted_proxies parsed for the current settings
+	local   atomic.Pointer[localSet] // LocalNetworks, looked at now and then
 }
 
 // access is who may call a route. NewHandler applies it, so a route can't
@@ -67,7 +63,6 @@ func (s *server) routes() []route {
 		{"POST", "/api/v1/pair", pairing, s.pair},
 		{"POST", "/api/v1/proof", pairing, s.proof},
 		{"GET", "/api/v1/info", token, s.info},
-		{"GET", "/api/v1/events", token, s.events},
 		{"POST", "/api/v1/pairing-codes", token, s.newPairingCode},
 		{"GET", "/api/v1/devices", token, s.listDevices},
 		{"DELETE", "/api/v1/devices/{id}", token, s.revokeDevice},
@@ -95,11 +90,6 @@ func (s *server) routes() []route {
 
 // NewHandler returns the server's routes behind the exposure gate.
 func NewHandler(d Deps) http.Handler {
-	_, h := newHandler(d)
-	return h
-}
-
-func newHandler(d Deps) (*server, http.Handler) {
 	s := &server{Deps: d}
 	mux := http.NewServeMux()
 	for _, r := range s.routes() {
@@ -115,5 +105,5 @@ func newHandler(d Deps) (*server, http.Handler) {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusNotFound, codeNotFound, "no such API path")
 	})
-	return s, s.gate(mux)
+	return s.gate(mux)
 }

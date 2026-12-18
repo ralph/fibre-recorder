@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Busy says what would suffer from a restart now.
+// Busy says what would suffer from a restart now, from the database alone.
 func TestBusy(t *testing.T) {
 	onBench(t, func(b *bench) {
 		b.finalizer(func(f *fakeFinalizer) { f.takes = time.Minute })
@@ -13,7 +13,7 @@ func TestBusy(t *testing.T) {
 		r := b.book("One 20:15 Film") // 20:13 with padding
 		busy := func(want Status) {
 			b.Helper()
-			got, err := b.s.Busy(b.Context())
+			got, err := Busy(b.Context(), b.st.DB(), time.Now())
 			if err != nil {
 				b.Fatal(err)
 			}

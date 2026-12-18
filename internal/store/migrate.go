@@ -31,6 +31,9 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 		if !ok || err != nil || !isSQL {
 			return nil, fmt.Errorf("migration %q: name must be NNN_name.sql", e.Name())
 		}
+		if slices.Contains(rc13Migrations, v) {
+			return nil, fmt.Errorf("migration %q: version %d means rc.13 (decision 49), use 009 or later", e.Name(), v)
+		}
 		body, err := fs.ReadFile(fsys, e.Name())
 		if err != nil {
 			return nil, err
@@ -118,6 +121,27 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS, backupDir string) error
 		}
 	}
 	return s.apply(ctx, pending)
+}
+
+// checkCurrent fails unless the database has exactly the migrations in fsys:
+// tools that write must not run against another version's schema.
+func (s *Store) checkCurrent(ctx context.Context, fsys fs.FS) error {
+	all, err := loadMigrations(fsys)
+	if err != nil {
+		return err
+	}
+	applied, err := s.appliedVersions(ctx)
+	if err != nil {
+		return err
+	}
+	pending, err := pendingMigrations(all, applied)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("database schema lacks migration %03d_%s: start the matching server once, then retry", pending[0].version, pending[0].name)
+	}
+	return nil
 }
 
 // apply runs all pending migrations in one transaction, so a failed upgrade
