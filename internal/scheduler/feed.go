@@ -133,6 +133,22 @@ func newEra() string {
 	return fmt.Sprintf("%x", b)
 }
 
+// Reconfigured tells the event channel that the settings were reloaded. If
+// who sees what has changed, a new era begins, and every client gets a
+// reset: also if it changes back before anybody asks.
+func (s *Scheduler) Reconfigured() {
+	separate := s.Config().Recording.Separate
+	f := s.feed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.open || separate == f.separate {
+		return
+	}
+	f.from, f.separate, f.era = f.pos, separate, newEra()
+	close(f.wake)
+	f.wake = make(chan struct{})
+}
+
 // Changed is closed at the next change.
 func (s *Scheduler) Changed() <-chan struct{} {
 	f := s.feed
@@ -165,16 +181,13 @@ func touch(ctx context.Context, tx *sql.Tx, id string) error {
 	if err != nil {
 		return err
 	}
-	if _, seen := t.people[id]; !seen {
+	if !slices.Contains(t.ids, id) {
 		t.ids = append(t.ids, id)
 	}
 	for _, p := range people {
 		if !slices.Contains(t.people[id], p) {
 			t.people[id] = append(t.people[id], p)
 		}
-	}
-	if t.people[id] == nil {
-		t.people[id] = []string{}
 	}
 	return nil
 }

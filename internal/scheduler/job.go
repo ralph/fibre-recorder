@@ -137,6 +137,7 @@ func (s *Scheduler) start(ctx context.Context, r *Recording, end time.Time, src 
 // the capture is over: it doesn't write any more, nor has it a connection.
 func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (done, again bool) {
 	timer := s.Clock.After(s.statusEvery)
+	var phase recorder.Phase // as clients last heard of it
 	for {
 		var batch []recorder.Event
 		over := false
@@ -164,6 +165,12 @@ func (s *Scheduler) watch(ctx context.Context, r *Recording, c liveCapture) (don
 				}
 			}
 			r.progress(status)
+			if status.Phase != phase { // clients see it, but it isn't stored
+				phase = status.Phase
+				if err := touch(ctx, tx, r.ID); err != nil {
+					return err
+				}
+			}
 			again = false
 			if !over || res.Interrupted {
 				return nil

@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"slices"
@@ -68,6 +69,23 @@ func TestFeed(t *testing.T) {
 	check2("ben", "b")
 	check2("admin", "a", "b")
 
+	// A reload that changes who sees what starts an era at once, even if
+	// it's changed back before anybody asks.
+	_, before, _ := s.changed("ada", mark(5))
+	woken = s.Changed()
+	cfg.Recording.Separate = false
+	s.Reconfigured()
+	cfg.Recording.Separate = true
+	if _, _, ok := s.changed("ada", before); ok {
+		t.Error("an id from before a reload: ok")
+	}
+	select {
+	case <-woken:
+	default:
+		t.Error("a reload didn't wake the channels")
+	}
+	s.Reconfigured() // separate as the era has it: nothing changes
+
 	// Too many: the oldest can't be told any more.
 	for i := range feedSize {
 		f.note(fmt.Sprint(i), nil)
@@ -99,20 +117,16 @@ func TestFeedFromBookings(t *testing.T) {
 		}
 		next(Status(Cancelled))
 		// A capture's progress alone isn't an event; a restart is a new era.
-		if err := b.s.tx(b.Context(), func(tx *sql.Tx) error {
-			got, err := load(b.Context(), tx, b.s.now(), r.ID)
-			if err != nil {
-				return err
-			}
-			got.Bytes, got.Duration = 1000, time.Second
-			return save(b.Context(), tx, got, b.s.now())
-		}); err != nil {
-			b.Fatal(err)
+		if !b.s.update(b.Context(), r, func(context.Context, *sql.Tx, time.Time) error {
+			r.Bytes, r.Duration = 1000, time.Second
+			return nil
+		}) {
+			b.Fatal("not updated")
 		}
 		if shown, upTo, _, _ := b.s.Changes(b.Context(), auth.Admin, mark); len(shown) != 0 || upTo != mark {
 			b.Errorf("progress: %+v, %s", shown, upTo)
 		}
-		restarted := &Scheduler{Options: b.s.Options, feed: newFeed()}
+		restarted := New(b.s.Options)
 		if _, _, ok := restarted.changed(auth.Admin, mark); ok {
 			b.Error("an id from before a restart: ok")
 		}
@@ -121,6 +135,23 @@ func TestFeedFromBookings(t *testing.T) {
 		}
 		if shown, upTo, _, _ := b.s.Changes(b.Context(), auth.Admin, mark); len(shown) != 0 || upTo != mark {
 			b.Errorf("a cancel that changed nothing: %+v, %s", shown, upTo)
+		}
+	})
+}
+
+// Booking a programme one has booked already changes nothing, and tells
+// nobody.
+func TestFeedRepeatBooking(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide("one 20:15 21:45 Film")
+		b.book("One 20:15 Film")
+		_, mark, _ := b.s.changed(auth.Admin, "")
+		r, created := b.books(auth.Admin, Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("20:15"), "Film"}})
+		if created {
+			b.Fatalf("booked again: %+v", r)
+		}
+		if shown, upTo, _, _ := b.s.Changes(b.Context(), auth.Admin, mark); len(shown) != 0 || upTo != mark {
+			b.Errorf("%+v, %s", shown, upTo)
 		}
 	})
 }

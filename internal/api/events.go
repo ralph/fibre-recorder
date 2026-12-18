@@ -103,8 +103,23 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	// The connection may serve other requests after this one, and the
 	// server only resets write deadlines with a WriteTimeout.
 	defer ch.rc.SetWriteDeadline(time.Time{})
-	// Ending it, as on a revocation, also ends a write that hangs.
-	defer context.AfterFunc(ctx, func() { ch.rc.SetWriteDeadline(time.Now()) })()
+	// Ending it, as on a revocation or when the server stops, also ends a
+	// write that hangs. The handler waits for that, as the writer mustn't be
+	// used after it returns.
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { defer close(stopped); ch.rc.SetWriteDeadline(time.Now()) })
+	defer func() {
+		if !stop() {
+			<-stopped
+		}
+	}()
+	go func() {
+		select {
+		case <-s.Done:
+			end()
+		case <-ctx.Done():
+		}
+	}()
 	ch.printf("retry: 3000\n\n")
 	pos := r.Header.Get("Last-Event-ID")
 	tick := time.NewTicker(keepAlive)

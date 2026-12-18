@@ -244,6 +244,7 @@ func Serve(ctx context.Context, o Options) error {
 			return err
 		case <-hup:
 			reload(o, &current, log)
+			rec.Reconfigured()
 		}
 	}
 }
