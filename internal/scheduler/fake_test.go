@@ -283,7 +283,11 @@ func (b *bench) set(change func(c *config.Recording)) {
 // start starts the scheduler, as after a restart.
 func (b *bench) start() {
 	b.viewers = playback.New(func() string { return b.cfg.Paths.Recordings }, clock.Real{})
-	b.s = New(Options{DB: b.st.DB(), Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
+	writer, err := b.st.Writer(b.Context()) // as serve has it: one connection
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.s = New(Options{DB: b.st.DB(), Writer: writer, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(io.MultiWriter(b.Output(), &b.logs), nil)),
 		Config: b.config, Library: b.lib, Fetch: b.net, Free: fsutil.Free, Finalize: b.fin, Viewers: b.viewers})
 	b.s.statusEvery = time.Minute // each one is a real transaction
 	b.s.commit = func(tx *sql.Tx) error {
