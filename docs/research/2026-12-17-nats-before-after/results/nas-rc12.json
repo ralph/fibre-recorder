@@ -1,0 +1,70 @@
+{
+    "binary": "fr12-linux-amd64",
+    "sync": "always",
+    "n": 200,
+    "phases": {
+        "book": {
+            "median_ms": 26.5,
+            "p95_ms": 50.1,
+            "max_ms": 552.0,
+            "codes": {
+                "201": 200
+            },
+            "seconds": 6.1,
+            "write_bytes": 6860800,
+            "syscw": 3537,
+            "read_bytes": 0,
+            "mem_kb": {
+                "VmHWM": 22900,
+                "VmRSS": 22272
+            }
+        },
+        "list": {
+            "median_ms": 25.8,
+            "p95_ms": 37.3,
+            "max_ms": 46.6,
+            "seconds": 1.4,
+            "write_bytes": 0,
+            "syscw": 158,
+            "read_bytes": 0,
+            "mem_kb": {
+                "VmHWM": 22900,
+                "VmRSS": 22804
+            }
+        },
+        "cancel": {
+            "median_ms": 23.3,
+            "p95_ms": 62.9,
+            "max_ms": 1734.9,
+            "seconds": 9.3,
+            "write_bytes": 7213056,
+            "syscw": 3456,
+            "read_bytes": 0,
+            "mem_kb": {
+                "VmHWM": 23088,
+                "VmRSS": 23036
+            }
+        },
+        "idle": {
+            "seconds": 300.1,
+            "write_bytes": 0,
+            "syscw": 9,
+            "read_bytes": 0,
+            "mem_kb": {
+                "VmHWM": 23088,
+                "VmRSS": 21180
+            }
+        }
+    },
+    "start_s": 2.64,
+    "mem_start_kb": {
+        "VmHWM": 15320,
+        "VmRSS": 15320
+    },
+    "data_kb": "468",
+    "restart_s": 0.06,
+    "mem_restart_kb": {
+        "VmHWM": 13868,
+        "VmRSS": 13868
+    }
+}

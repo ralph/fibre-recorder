@@ -1,0 +1,175 @@
+{
+    "tag": "frcmp:13",
+    "sync": "2m",
+    "n": 500,
+    "strace": true,
+    "phases": {
+        "playlist": {
+            "seconds": 3.42,
+            "wchar": 109279,
+            "syscw": 67,
+            "write_bytes": 131072,
+            "rchar": 70879,
+            "syscr": 44,
+            "read_bytes": 0,
+            "syscalls": {
+                "read": 26,
+                "pwrite64": 52,
+                "write": 14,
+                "pread64": 17,
+                "openat": 5
+            },
+            "channels": 3,
+            "mem_kb": {
+                "VmHWM": 36580,
+                "VmRSS": 36580,
+                "Threads": 13
+            }
+        },
+        "pair_20": {
+            "seconds": 3.26,
+            "wchar": 31926,
+            "syscw": 112,
+            "write_bytes": 20480,
+            "rchar": 11705,
+            "syscr": 83,
+            "read_bytes": 0,
+            "syscalls": {
+                "write": 70,
+                "read": 78,
+                "pwrite64": 40,
+                "openat": 4,
+                "pread64": 3
+            },
+            "ok": 20,
+            "lat_ms_median": 1.4,
+            "mem_kb": {
+                "VmHWM": 36736,
+                "VmRSS": 36736,
+                "Threads": 13
+            }
+        },
+        "book_500": {
+            "seconds": 4.69,
+            "wchar": 854138,
+            "syscw": 1535,
+            "write_bytes": 327680,
+            "rchar": 262067,
+            "syscr": 1070,
+            "read_bytes": 0,
+            "syscalls": {
+                "write": 1033,
+                "read": 1057,
+                "pwrite64": 500,
+                "pread64": 11,
+                "openat": 4
+            },
+            "codes": {
+                "201": 500
+            },
+            "lat_ms_median": 3.0,
+            "lat_ms_p95": 4.8,
+            "lat_ms_max": 6.2,
+            "mem_kb": {
+                "VmHWM": 43364,
+                "VmRSS": 41900,
+                "Threads": 15
+            }
+        },
+        "list_100x": {
+            "seconds": 3.51,
+            "wchar": 13120412,
+            "syscw": 314,
+            "write_bytes": 0,
+            "rchar": 23353,
+            "syscr": 228,
+            "read_bytes": 0,
+            "syscalls": {
+                "read": 221,
+                "write": 313,
+                "pread64": 4,
+                "openat": 4
+            },
+            "lat_ms_median": 3.1,
+            "lat_ms_p95": 6.1,
+            "mem_kb": {
+                "VmHWM": 45148,
+                "VmRSS": 44616,
+                "Threads": 15
+            }
+        },
+        "cancel_delete_250": {
+            "seconds": 4.8,
+            "wchar": 557157,
+            "syscw": 1883,
+            "write_bytes": 303104,
+            "rchar": 140619,
+            "syscr": 902,
+            "read_bytes": 0,
+            "syscalls": {
+                "write": 881,
+                "pwrite64": 1000,
+                "read": 895,
+                "openat": 5,
+                "pread64": 5
+            },
+            "codes": {
+                "cancel 200": 250,
+                "delete 204": 250
+            },
+            "cancel_lat_ms_median": 1.9,
+            "mem_kb": {
+                "VmHWM": 45148,
+                "VmRSS": 43672,
+                "Threads": 15
+            }
+        },
+        "idle_300s": {
+            "seconds": 303.22,
+            "wchar": 28885,
+            "syscw": 1309,
+            "write_bytes": 20480,
+            "rchar": 113874,
+            "syscr": 2268,
+            "read_bytes": 0,
+            "syscalls": {
+                "read": 1969,
+                "write": 1307,
+                "openat": 336,
+                "pread64": 295,
+                "fsync": 3
+            },
+            "mem_kb": {
+                "VmHWM": 45148,
+                "VmRSS": 40672,
+                "Threads": 15
+            }
+        }
+    },
+    "start_ready_s": 0.01,
+    "mem_after_start_kb": {
+        "VmHWM": 35944,
+        "VmRSS": 35944,
+        "Threads": 13
+    },
+    "usable_channels": 3,
+    "data_kb": [
+        "1084\t/config",
+        "4\t/config/admin-token",
+        "88\t/config/backups",
+        "684\t/config/events",
+        "4\t/config/fibre-recorder.db",
+        "32\t/config/fibre-recorder.db-shm",
+        "264\t/config/fibre-recorder.db-wal",
+        "0\t/config/fibre-recorder.sock",
+        "4\t/config/fibre-recorder.toml",
+        "0\t/config/server.lock"
+    ],
+    "restart_ready_s": 0.11,
+    "restart_total_s": 0.23,
+    "mem_after_restart_kb": {
+        "VmHWM": 35668,
+        "VmRSS": 35668,
+        "Threads": 13
+    }
+}
