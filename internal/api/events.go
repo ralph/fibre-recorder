@@ -137,8 +137,15 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if requests {
+			if ctx.Err() != nil { // revoked: nothing more for it
+				return
+			}
 			asking = s.Requests.Changed()
-			asked = showRequests(ch, asked, s.Requests.Open())
+			var open []auth.Request
+			if s.Config().PairRequests() { // switched off: those shown are gone
+				open = s.Requests.Open()
+			}
+			asked = showRequests(ch, asked, open)
 		}
 		if ch.flush(); ch.err != nil {
 			return

@@ -45,10 +45,9 @@ func wrongNumber(a asked, i int) string {
 	return n
 }
 
-// waiting returns once a wait for a request has begun: it waits for the end
-// of the wait and the request's expiry.
+// waiting returns once a wait for a request has begun.
 func (f *fixture) waiting() {
-	for f.clk.Waiters() < 2 {
+	for f.clk.Waiters() < 1 {
 		time.Sleep(time.Millisecond)
 	}
 }
@@ -63,7 +62,7 @@ func TestPairRequestFlow(t *testing.T) {
 
 	// Paired devices see it, without its number or secret.
 	rec := f.do("GET", "/api/v1/pair-requests", adaToken, "")
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), a.Number) || strings.Contains(rec.Body.String(), a.Secret) {
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"number"`) || strings.Contains(rec.Body.String(), a.Secret) {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body)
 	}
 	list := decode[struct {
@@ -191,6 +190,56 @@ func TestPairRequestWaits(t *testing.T) {
 	}
 }
 
+// One wait at a time: a new one ends the one before, which gets "pending".
+func TestPairRequestOneWait(t *testing.T) {
+	f := newFixture(t, nil)
+	_, token := f.pair(t, "Ada")
+	a := f.ask(t, "Ada", lanClient)
+	first, second := make(chan *httptest.ResponseRecorder), make(chan *httptest.ResponseRecorder)
+	go func() { first <- f.wait(a, a.Secret) }()
+	f.waiting()
+	go func() { second <- f.wait(a, a.Secret) }()
+	if rec := <-first; rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "pending") {
+		t.Fatalf("the first: %d %s", rec.Code, rec.Body)
+	}
+	f.waiting()
+	if rec := f.approve(a, token, a.Number); rec.Code != http.StatusNoContent {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+	if rec := <-second; rec.Code != http.StatusCreated {
+		t.Fatalf("the second: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A request whose approver was revoked before its device came for the token
+// is turned down.
+func TestPairRequestApproverRevoked(t *testing.T) {
+	f := newFixture(t, nil)
+	ada, token := f.pair(t, "Ada")
+	a := f.ask(t, "Ada", lanClient)
+	if rec := f.approve(a, token, a.Number); rec.Code != http.StatusNoContent {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do("DELETE", "/api/v1/devices/"+ada.ID, f.admin, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
+	}
+	wantProblem(t, f.wait(a, a.Secret), http.StatusForbidden, "pair_request_denied")
+}
+
+func TestPairRequestBadBodies(t *testing.T) {
+	f := newFixture(t, nil)
+	_, token := f.pair(t, "Ada")
+	a := f.ask(t, "Ada", lanClient)
+	for _, body := range []string{`{}`, `{"number":null}`, `{"number":"12345"}`, `{"number":"1234567"}`, `{"number":"12a456"}`} {
+		wantProblem(t, f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", token, body), http.StatusBadRequest, "invalid_request")
+	}
+	wantProblem(t, f.do("POST", "/api/v1/pair-requests/"+a.ID+"/wait", "", `{}`), http.StatusBadRequest, "invalid_request")
+	// None of them counted as a wrong number.
+	if rec := f.approve(a, token, a.Number); rec.Code != http.StatusNoContent {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+}
+
 // At most 3 requests from one address, and 10 in all.
 func TestPairRequestLimits(t *testing.T) {
 	f := newFixture(t, nil)
@@ -206,6 +255,16 @@ func TestPairRequestLimits(t *testing.T) {
 		f.ask(t, "Ada", fmt.Sprintf("192.168.1.%d:1", 30+i))
 	}
 	wantProblem(t, tryAsk("192.168.1.99:1"), http.StatusConflict, "limit_reached")
+
+	// Those turned down don't count, though their devices haven't heard yet.
+	_, token := f.pair(t, "Ada")
+	rec := f.do("GET", "/api/v1/pair-requests", token, "")
+	for _, r := range decode[struct{ Items []pairRequestJSON }](t, rec.Body.String()).Items {
+		if rec := f.do("DELETE", "/api/v1/pair-requests/"+r.ID, token, ""); rec.Code != http.StatusNoContent {
+			t.Fatalf("deny: %d %s", rec.Code, rec.Body)
+		}
+	}
+	f.ask(t, "Ada", "192.168.1.99:1")
 }
 
 // Each request counts against the address, so one can't send many.
@@ -230,8 +289,32 @@ func TestPairRequestsFromInternet(t *testing.T) {
 	proxied := []func(*http.Request){from("192.168.1.2:443"), header("X-Forwarded-For", "203.0.113.7"), header("X-Forwarded-Proto", "https")}
 	body := `{"device_name":"x","person_name":"Ada"}`
 	wantProblem(t, behind(false).do("POST", "/api/v1/pair-requests", "", body, proxied...), http.StatusNotFound, "not_found")
-	if rec := behind(true).do("POST", "/api/v1/pair-requests", "", body, proxied...); rec.Code != http.StatusCreated {
+	f := behind(true)
+	rec := f.do("POST", "/api/v1/pair-requests", "", body, proxied...)
+	if rec.Code != http.StatusCreated {
 		t.Fatalf("allowed: %d %s", rec.Code, rec.Body)
+	}
+	a := decode[asked](t, rec.Body.String())
+	if rec := f.do("POST", "/api/v1/pair-requests/"+a.ID+"/approve", f.admin, `{"number":"`+a.Number+`"}`, proxied...); rec.Code != http.StatusNoContent {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+
+	// Switched off (a reload), nothing goes any more, also not the approved one.
+	f.cfg.Pairing.RequestsFromInternet = false
+	for _, call := range [][3]string{
+		{"GET", "/api/v1/pair-requests", f.admin},
+		{"DELETE", "/api/v1/pair-requests/" + a.ID, f.admin},
+		{"POST", "/api/v1/pair-requests/" + a.ID + "/approve", f.admin},
+		{"POST", "/api/v1/pair-requests/" + a.ID + "/wait", ""},
+	} {
+		body := ""
+		switch {
+		case strings.HasSuffix(call[1], "/approve"):
+			body = `{"number":"` + a.Number + `"}`
+		case strings.HasSuffix(call[1], "/wait"):
+			body = `{"secret":"` + a.Secret + `"}`
+		}
+		wantProblem(t, f.do(call[0], call[1], call[2], body, proxied...), http.StatusNotFound, "not_found")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"time"
 
 	"fibre-recorder/internal/auth"
@@ -11,6 +12,8 @@ import (
 
 // waitFor is how long one wait for an approval lasts at most.
 const waitFor = 25 * time.Second
+
+var sixDigits = regexp.MustCompile(`^[0-9]{6}$`)
 
 type pairRequestJSON struct {
 	ID         string    `json:"id"`
@@ -73,17 +76,20 @@ func (s *server) waitToPair(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) || s.pairRequestsOff(w) {
 		return
 	}
+	if req.Secret == "" {
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "secret is missing")
+		return
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	go func() {
+	go func() { // a recorder that stops ends the wait, as the client going does
 		select {
-		case <-s.Clock.After(waitFor):
 		case <-s.Done:
+			cancel()
 		case <-ctx.Done():
 		}
-		cancel()
 	}()
-	asked, by, err := s.Requests.Wait(ctx, r.PathValue("id"), req.Secret)
+	asked, by, err := s.Requests.Wait(ctx, r.PathValue("id"), req.Secret, waitFor)
 	switch {
 	case errors.Is(err, auth.ErrRequestGone):
 		s.failed(r)
@@ -94,7 +100,7 @@ func (s *server) waitToPair(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 	case by == nil:
 		writeJSON(w, http.StatusOK, map[string]any{"status": "pending", "expires_at": asked.ExpiresAt.UTC()})
-	default:
+	case !s.pairRequestsOff(w): // switched off meanwhile: the approval is spent
 		s.pairApproved(w, r, asked, *by)
 	}
 }
@@ -122,6 +128,9 @@ func requestGone(w http.ResponseWriter) {
 }
 
 func (s *server) listPairRequests(w http.ResponseWriter, _ *http.Request) {
+	if s.pairRequestsOff(w) {
+		return
+	}
 	open := s.Requests.Open()
 	items := make([]pairRequestJSON, len(open))
 	for i, r := range open {
@@ -136,7 +145,11 @@ func (s *server) approvePairRequest(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Number string `json:"number"`
 	}
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req) || s.pairRequestsOff(w) {
+		return
+	}
+	if !sixDigits.MatchString(req.Number) {
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "number must be six digits")
 		return
 	}
 	id := r.PathValue("id")
@@ -172,6 +185,9 @@ func (s *server) approve(r *http.Request, id, number string) error {
 }
 
 func (s *server) denyPairRequest(w http.ResponseWriter, r *http.Request) {
+	if s.pairRequestsOff(w) {
+		return
+	}
 	id := r.PathValue("id")
 	if err := s.Requests.Deny(id); err != nil {
 		requestGone(w)

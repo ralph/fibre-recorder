@@ -63,6 +63,7 @@ type request struct {
 	answered bool
 	by       *Approval     // once answered; nil: turned down
 	settled  chan struct{} // closed once it's answered or gone
+	waiter   chan struct{} // closed when another wait takes over
 }
 
 // Requests keeps the open pair requests in memory: a restart voids them, and
@@ -125,14 +126,18 @@ func (q *Requests) Ask(device, person string, client netip.Addr) (Request, strin
 	defer q.mu.Unlock()
 	q.sweep()
 	numbers := map[string]bool{}
-	mine := 0
+	open, mine := 0, 0
 	for _, r := range q.all {
 		numbers[r.number] = true
+		if r.answered { // gone once its device waits; a paired device answered it
+			continue
+		}
+		open++
 		if key(r.Client) == key(client) {
 			mine++
 		}
 	}
-	if len(q.all) >= MaxRequests || mine >= maxRequestsPerClient {
+	if open >= MaxRequests || mine >= maxRequestsPerClient {
 		return Request{}, "", "", ErrTooManyRequests
 	}
 	var number string
@@ -216,11 +221,13 @@ func (q *Requests) answer(id string, by *Approval) error {
 	return nil
 }
 
-// Wait waits for the request until ctx ends, for its device, which proves
-// itself with the secret. Approved, it returns the request and the approval,
-// once: the request is gone then, and the caller pairs the device. Still
-// open, the approval is nil.
-func (q *Requests) Wait(ctx context.Context, id, secret string) (Request, *Approval, error) {
+// Wait waits up to max for the request's answer, for its device, which
+// proves itself with the secret. Approved, it returns the request and the
+// approval, once: the request is gone then, and the caller pairs the device.
+// Still open, the approval is nil. One wait at a time: a new one ends the one
+// before, which then is still open. So does ctx ending, as nobody is there
+// to get the token.
+func (q *Requests) Wait(ctx context.Context, id, secret string, max time.Duration) (Request, *Approval, error) {
 	q.mu.Lock()
 	q.sweep()
 	r := q.all[id]
@@ -228,10 +235,17 @@ func (q *Requests) Wait(ctx context.Context, id, secret string) (Request, *Appro
 		q.mu.Unlock()
 		return Request{}, nil, ErrRequestGone
 	}
+	if r.waiter != nil {
+		close(r.waiter)
+	}
+	mine := make(chan struct{})
+	r.waiter = mine
+	max = min(max, r.ExpiresAt.Sub(q.clk.Now()))
 	q.mu.Unlock()
 	select {
 	case <-r.settled:
-	case <-q.clk.After(r.ExpiresAt.Sub(q.clk.Now())):
+	case <-mine:
+	case <-q.clk.After(max):
 	case <-ctx.Done():
 	}
 	q.mu.Lock()
@@ -240,6 +254,10 @@ func (q *Requests) Wait(ctx context.Context, id, secret string) (Request, *Appro
 	if q.all[id] != r { // expired, or taken by another call
 		return Request{}, nil, ErrRequestGone
 	}
+	if r.waiter != mine || ctx.Err() != nil {
+		return r.Request, nil, nil
+	}
+	r.waiter = nil
 	if !r.answered {
 		return r.Request, nil, nil
 	}

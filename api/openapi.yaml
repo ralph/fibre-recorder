@@ -7,8 +7,9 @@ info:
     The contract between Fibre Recorder and its clients. Features add their
     endpoints here first (spec §7). Errors are RFC 9457 problem details with a
     stable `code`. Every `/api/v1` call needs `Authorization: Bearer <token>`
-    (the admin token or a device token) except `POST /api/v1/pair` and
-    `POST /api/v1/proof`. The URLs
+    (the admin token or a device token) except `POST /api/v1/pair`,
+    `POST /api/v1/proof`, `POST /api/v1/pair-requests` and
+    `POST /api/v1/pair-requests/{id}/wait`. The URLs
     below `/media/` need none.
   license:
     name: To be decided with the open-source release
@@ -264,8 +265,8 @@ paths:
         somebody approves the request on a paired device by typing it. Then
         `POST /api/v1/pair-requests/{id}/wait` with `secret` returns the
         device token. A request lasts 10 minutes. At most 10 are open, and 3
-        from one address; each one counts against the address like a failed
-        attempt. Paired devices see it on the event channel (`pair_request`).
+        from one address that wait for an answer; each one counts against
+        the address like a failed attempt. Paired devices see it on the event channel (`pair_request`).
 
         With `exposure = "internet"` only if `pairing.requests_from_internet`
         is true; otherwise a 404 (`not_found`). Then use a pairing code.
@@ -328,6 +329,11 @@ paths:
                     items: { $ref: "#/components/schemas/PairRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Refused" }
+        "404":
+          description: Pair requests are off (`not_found`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/TooManyFailures" }
 
   /api/v1/pair-requests/{id}:
@@ -351,7 +357,8 @@ paths:
       summary: Let a new device in, with the number it shows
       description: |
         Type the number the new device shows: there is no approving without
-        it (decision 51c). Three wrong numbers void the request. A name that
+        it (decision 51c). Three wrong numbers void the request; a number
+        that isn't six digits is a 400 and doesn't count. A name that
         belongs to somebody else is a 409 (`person_taken`), unless the admin
         approves; turn the request down then.
       parameters:
@@ -393,7 +400,9 @@ paths:
         Without a token: the new device proves itself with `secret`. Waits up
         to 25 seconds; call it again while the answer is `pending`. Once the
         request is approved, the answer is the device token, as from `/pair`,
-        once. An unknown request or a wrong secret counts as a failed attempt.
+        once. One wait at a time: a new one ends the one before, which answers
+        `pending`. An unknown request or a wrong secret counts as a failed
+        attempt.
       security: []
       parameters:
         - $ref: "#/components/parameters/ID"
