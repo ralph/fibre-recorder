@@ -61,7 +61,18 @@ func OpenExisting(ctx context.Context, path string) (*Store, error) {
 		return nil, err
 	}
 	// Read-only: SQLite never creates, converts or writes the file.
-	return connect(ctx, path, "mode=ro&_pragma=busy_timeout(5000)")
+	s, err := connect(ctx, path, "mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	// Other programs' files may be read, but not a retired release's.
+	if applied, err := s.appliedVersions(ctx); err == nil {
+		if release := retiredBy(applied); release != "" {
+			s.Close()
+			return nil, fmt.Errorf("%w: %s used this data folder; start the server once and it sets the folder aside", ErrRetiredSchema, release)
+		}
+	}
+	return s, nil
 }
 
 // OpenCurrent opens the existing database at path for writing, without

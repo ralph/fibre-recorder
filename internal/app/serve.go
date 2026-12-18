@@ -33,7 +33,6 @@ import (
 	"fibre-recorder/internal/logging"
 	"fibre-recorder/internal/playback"
 	"fibre-recorder/internal/scheduler"
-	"fibre-recorder/internal/store"
 )
 
 // Options are the inputs from the command line and the process environment.
@@ -101,14 +100,10 @@ func Serve(ctx context.Context, o Options) error {
 		defer unlock()
 	}
 
-	moved, err := store.SetAsideRC13(ctx, cfg.DatabasePath(), cfg.BackupDir(), time.Now())
-	if err != nil {
-		return err
-	}
+	st, moved, err := openStore(ctx, cfg, time.Now())
 	if moved != "" {
 		log.Warn("rc.13 used this data folder; its database, event log and backups were set aside, and the recorder starts fresh: pair your devices again", "folder", moved)
 	}
-	st, err := store.Open(ctx, cfg.DatabasePath(), cfg.BackupDir())
 	if err != nil {
 		return hint(err)
 	}

@@ -83,10 +83,10 @@ func setValue(v reflect.Value, raw string) error {
 	return nil
 }
 
-// retired are settings that a release once wrote into the file and that
+// retired are sections that a release once wrote into the file and that
 // mean nothing now. They're read and ignored: rc.13's default file has a
 // [storage] section for its event log (decision 49).
-var retired = []string{"storage", "storage.sync"}
+var retired = []string{"storage"}
 
 // Load starts from defaults and applies the file (if file is not empty), the
 // environment (KEY=VALUE pairs as from os.Environ) and sets ("key=value"), in
@@ -105,7 +105,7 @@ func Load(defaults Config, file string, environ, sets []string) (Config, error) 
 		}
 		var keys []string
 		for _, k := range md.Undecoded() {
-			if !slices.Contains(retired, k.String()) {
+			if !slices.Contains(retired, k[0]) {
 				keys = append(keys, k.String())
 			}
 		}

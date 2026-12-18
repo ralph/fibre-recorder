@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -31,8 +32,8 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 		if !ok || err != nil || !isSQL {
 			return nil, fmt.Errorf("migration %q: name must be NNN_name.sql", e.Name())
 		}
-		if slices.Contains(rc13Migrations, v) {
-			return nil, fmt.Errorf("migration %q: version %d means rc.13 (decision 49), use 009 or later", e.Name(), v)
+		if release, ok := retired[v]; ok {
+			return nil, fmt.Errorf("migration %q: version %d was %s's, use a later one", e.Name(), v, release)
 		}
 		body, err := fs.ReadFile(fsys, e.Name())
 		if err != nil {
@@ -80,9 +81,32 @@ func (s *Store) appliedVersions(ctx context.Context) (map[int]bool, error) {
 	return applied, rows.Err()
 }
 
+// retired are migrations of a release that was taken back. Their numbers
+// stay unused. rc.13 kept recordings, people and devices in an event log and
+// dropped their tables (decisions 44 to 48, taken back by decision 49).
+var retired = map[int]string{7: "rc.13", 8: "rc.13"}
+
+// ErrRetiredSchema means a release that was taken back made the database.
+// The server sets such a data folder aside and starts fresh.
+var ErrRetiredSchema = errors.New("a release that was taken back made this database")
+
+// retiredBy returns the release that was taken back and made the database,
+// or "".
+func retiredBy(applied map[int]bool) string {
+	for v := range applied {
+		if release, ok := retired[v]; ok {
+			return release
+		}
+	}
+	return ""
+}
+
 // pendingMigrations is what all adds to applied. A version in applied that
 // all doesn't have means a newer binary made the database: an error.
 func pendingMigrations(all []migration, applied map[int]bool) ([]migration, error) {
+	if release := retiredBy(applied); release != "" {
+		return nil, fmt.Errorf("%w: %s used this data folder; start the server once and it sets the folder aside", ErrRetiredSchema, release)
+	}
 	known := map[int]bool{}
 	var pending []migration
 	for _, m := range all {

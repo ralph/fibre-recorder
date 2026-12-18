@@ -83,7 +83,7 @@ func TestLoadRejectsUnknownKeys(t *testing.T) {
 }
 
 func TestLoadIgnoresRetiredSettings(t *testing.T) {
-	file := writeFile(t, "listen = \":9000\"\n[storage]\nsync = \"2m\"\n")
+	file := writeFile(t, "listen = \":9000\"\n[storage]\nsync = \"2m\"\nother = 1\n")
 	cfg, err := Load(Defaults("linux", ""), file, nil, nil)
 	if err != nil || cfg.Listen != ":9000" {
 		t.Fatalf("got %q, %v", cfg.Listen, err)
