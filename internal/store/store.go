@@ -178,8 +178,7 @@ func (s *Store) Writer(ctx context.Context) (*sql.DB, error) {
 	s.writerOnce.Do(func() {
 		db, err := sql.Open("sqlite", s.dsn)
 		if err == nil {
-			db.SetMaxOpenConns(1)
-			db.SetConnMaxIdleTime(0)
+			db.SetMaxOpenConns(1) // and it's kept: idle connections stay by default
 			err = db.PingContext(ctx)
 		}
 		s.writer, s.writerErr = db, err

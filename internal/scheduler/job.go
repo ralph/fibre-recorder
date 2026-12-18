@@ -215,9 +215,7 @@ func (r *Recording) progress(s recorder.Status) {
 // findsMedia reports whether a capture has found tracks, or playability,
 // that r doesn't have yet.
 func (r *Recording) findsMedia(s recorder.Status) bool {
-	c := *r
-	c.media(s)
-	return !slices.Equal(c.values(), r.values())
+	return s.Tracks != nil && (s.ApplePlayable != r.ApplePlayable || !slices.Equal(s.Tracks, r.Tracks))
 }
 
 // media takes over what a capture has found: its tracks, and whether Apple
