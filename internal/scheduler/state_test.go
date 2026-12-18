@@ -89,7 +89,7 @@ func TestOnlyTake(t *testing.T) {
 				}
 				for _, lhs := range as.Lhs {
 					sel, ok := lhs.(*ast.SelectorExpr)
-					if !ok || !slices.Contains([]string{"State", "Outcome", "FinishedAt"}, sel.Sel.Name) {
+					if !ok || !slices.Contains(allowed["take"], sel.Sel.Name) {
 						continue
 					}
 					if f != "state.go" || !slices.Contains(allowed[fn.Name.Name], sel.Sel.Name) {
@@ -99,7 +99,7 @@ func TestOnlyTake(t *testing.T) {
 				return true
 			})
 		}
-		if b, _ := os.ReadFile(f); regexp.MustCompile(`UPDATE recordings SET (state|outcome|finished_at)`).Match(b) {
+		if b, _ := os.ReadFile(f); regexp.MustCompile(`UPDATE recordings SET (state|outcome|finished_at|status)`).Match(b) {
 			t.Errorf("%s writes the state in SQL", f)
 		}
 	}
@@ -160,7 +160,7 @@ func TestPlaylistInUse(t *testing.T) {
 		}
 		b.stop()
 		var want []string
-		for i, state := range []State{StateScheduled, StateWaiting, StateRecording, StateEnding, StateJoining, StatePending, StateTidying, StateDone, StateDeleting} {
+		for i, state := range states {
 			status := (&Recording{State: state}).Status()
 			if _, err := b.st.DB().Exec(`UPDATE recordings SET state = ?, status = ? WHERE id = ?`, string(state), string(status), recs[i].ID); err != nil {
 				b.Fatal(err)

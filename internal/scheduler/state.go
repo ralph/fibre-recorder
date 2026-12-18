@@ -74,8 +74,9 @@ func (r *Recording) can(s step) bool { return slices.Contains(steps[s].from, r.S
 // A move is a step and what goes with it.
 type move struct {
 	step    step
-	outcome recorder.Outcome // what the capture came to, with stepCapture
-	detail  map[string]any   // of the step's entry in the history
+	outcome recorder.Outcome  // what the capture came to, with stepCapture
+	reasons []recorder.Reason // go with an outcome, or with stepFail
+	detail  map[string]any    // of the step's entry in the history
 }
 
 // take is the only way a recording's state, outcome and finish change, in
@@ -83,7 +84,8 @@ type move struct {
 //
 //   - checks the step against steps, or returns an ErrState;
 //   - moves the state;
-//   - sets the outcome that the step gives, or the capture's;
+//   - sets the outcome that the step gives, or the capture's, and the
+//     reasons;
 //   - when the recording starts to show its outcome, sets when it finished,
 //     and writes "finished" in the history if the step doesn't say itself
 //     how it ended;
@@ -96,15 +98,21 @@ func (r *Recording) take(ctx context.Context, tx *sql.Tx, now time.Time, m move)
 	}
 	_, showed := statusOf[r.State]
 	_, shows := statusOf[st.to]
+	concludes := showed && !shows // from now on, it shows its outcome
 	r.State = st.to
 	switch {
 	case st.ends != "":
-		r.Outcome, r.FinishedAt = st.ends, now
+		r.Outcome = st.ends
 	case m.outcome != "":
 		r.Outcome = m.outcome
 	}
-	if showed && !shows && st.ends == "" { // it ended as its capture said
+	if m.outcome != "" || m.reasons != nil {
+		r.Reasons = m.reasons
+	}
+	if concludes || st.ends != "" {
 		r.FinishedAt = now
+	}
+	if concludes && st.ends == "" { // it ended as its capture said
 		var detail map[string]any
 		if len(r.Reasons) > 0 {
 			detail = map[string]any{"reasons": r.Reasons}

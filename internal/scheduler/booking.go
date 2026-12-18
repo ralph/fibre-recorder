@@ -497,19 +497,15 @@ func (s *Scheduler) Cancel(ctx context.Context, by, id string) (r *Recording, er
 		case r.shared && r.claims():
 			return errShared
 		case r.planned():
-			err = callOff(ctx, tx, r, now)
+			return callOff(ctx, tx, r, now)
 		case r.State == StateRecording:
 			r.StoppedAt = now
-			err = r.take(ctx, tx, now, move{step: stepStop})
+			return r.take(ctx, tx, now, move{step: stepStop})
 		case r.State != StateDeleting && (r.Status() == StatusFinalizing || r.Outcome == Cancelled || !r.StoppedAt.IsZero()):
 			return nil // it's what the caller wants, or as good
 		default:
 			return fmt.Errorf("%w: the recording is over", ErrState)
 		}
-		if err != nil {
-			return err
-		}
-		return save(ctx, tx, r, now)
 	})
 	if err != nil {
 		return nil, err
@@ -537,10 +533,11 @@ func (s *Scheduler) Delete(ctx context.Context, by, id string) (left *Recording,
 			left = nil
 			return leave(ctx, tx, id, by)
 		}
-		if !left.can(stepDelete) {
+		if err := left.take(ctx, tx, now, move{step: stepDelete}); errors.Is(err, ErrState) {
 			return fmt.Errorf("%w: stop the recording first", ErrState)
+		} else {
+			return err
 		}
-		return left.take(ctx, tx, now, move{step: stepDelete})
 	})
 	if err != nil || left == nil {
 		return nil, err
@@ -599,11 +596,16 @@ func (s *Scheduler) List(ctx context.Context, by string, f Filter, after string,
 		args = append(args, by)
 	}
 	if len(f.Statuses) > 0 {
+		open := true
 		args = append(args, store.Time(now))
 		for _, status := range f.Statuses {
 			args = append(args, string(status))
+			open = open && slices.Contains(slices.Collect(maps.Values(statusOf)), status)
 		}
 		where += ` AND ` + listedStatus + ` IN (?` + strings.Repeat(`, ?`, len(f.Statuses)-1) + `)`
+		if open {
+			where += ` AND r.state <> 'done'` // which they aren't, and there's an index
+		}
 	}
 	rs, err := find(ctx, s.DB, now, where+` ORDER BY r.id LIMIT ?`, append(args, limit)...)
 	for _, r := range rs {

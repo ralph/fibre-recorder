@@ -349,14 +349,14 @@ func (s *Scheduler) observe(r *Recording) *Recording {
 
 // fail ends a recording that has no media.
 func (s *Scheduler) fail(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time, reason recorder.Reason, detail map[string]any) error {
-	if !r.can(stepFail) {
-		return fmt.Errorf("%w: %s while %s", ErrState, stepFail, r.State)
-	}
-	r.Reasons = []recorder.Reason{reason}
-	d := map[string]any{"reasons": r.Reasons}
+	reasons := []recorder.Reason{reason}
+	d := map[string]any{"reasons": reasons}
 	maps.Copy(d, detail)
+	if err := r.take(ctx, tx, now, move{step: stepFail, reasons: reasons, detail: d}); err != nil {
+		return err
+	}
 	s.Log.Warn("a recording failed", "recording", r.ID, "reason", reason)
-	return r.take(ctx, tx, now, move{step: stepFail, detail: d})
+	return nil
 }
 
 func (s *Scheduler) saveAll(ctx context.Context, tx *sql.Tx, recs []*Recording, now time.Time) error {

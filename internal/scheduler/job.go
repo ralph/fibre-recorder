@@ -223,14 +223,14 @@ func (s *Scheduler) captured(ctx context.Context, tx *sql.Tx, r *Recording, res 
 	}
 	// After a restart the runs are judged again, but they don't tell
 	// everything: why it ended, for one.
-	outcome := r.Outcome
-	if outcome != recorder.Partial {
-		outcome, r.Reasons = recorder.Completed, reasons
+	m := move{step: stepCapture}
+	if r.Outcome != recorder.Partial {
+		m.outcome, m.reasons = recorder.Completed, reasons
 		if len(reasons) > 0 {
-			outcome = recorder.Partial
+			m.outcome = recorder.Partial
 		}
 	}
-	return r.take(ctx, tx, now, move{step: stepCapture, outcome: outcome})
+	return r.take(ctx, tx, now, m)
 }
 
 // removeEmpty deletes the folder of a recording without media.
@@ -255,8 +255,7 @@ func (s *Scheduler) resume(ctx context.Context, r *Recording) bool {
 		}
 		// The database is an older copy: the files know more.
 		return s.update(ctx, r, func(ctx context.Context, tx *sql.Tx, now time.Time) error {
-			r.Reasons = info.Reasons
-			return r.take(ctx, tx, now, move{step: stepCapture, outcome: info.Outcome})
+			return r.take(ctx, tx, now, move{step: stepCapture, outcome: info.Outcome, reasons: info.Reasons})
 		})
 	}
 	if r.PlaybackAvailable() { // there was media, so there has to be a folder
