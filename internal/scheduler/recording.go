@@ -250,25 +250,6 @@ func find(ctx context.Context, q querier, now time.Time, where string, args ...a
 	return rs, err
 }
 
-// near is how far apart two bookings can be and still share room: each can
-// pad by MaxPadding, and plan looks back that far, and preflight.
-const near = 2*MaxPadding + preflight
-
-// findNear returns the recordings with something left to do that a booking
-// from start to end can share room with, and those that record. A booking
-// or a change plans with these only: the others can't be in its way, nor
-// it in theirs, and each pass plans with all of them (decision 49).
-func findNear(ctx context.Context, q querier, now, start, end time.Time) ([]*Recording, error) {
-	return find(ctx, q, now, `WHERE state <> 'done' AND (state = 'recording' OR start_at < ? AND end_at > ?) ORDER BY id`,
-		store.Time(end.Add(near)), store.Time(start.Add(-near)))
-}
-
-// countScheduled returns how many recordings are scheduled or waiting.
-func countScheduled(ctx context.Context, tx *sql.Tx) (n int, err error) {
-	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM recordings WHERE state IN ('scheduled', 'waiting')`).Scan(&n)
-	return n, err
-}
-
 // findOpen returns the recordings with something left to do.
 func findOpen(ctx context.Context, q querier, now time.Time) ([]*Recording, error) {
 	return find(ctx, q, now, `WHERE state <> 'done' ORDER BY id`)

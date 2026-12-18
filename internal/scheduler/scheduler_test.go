@@ -47,8 +47,8 @@ func TestProgramme(t *testing.T) {
 			b.Errorf("stored while recording: %+v %v", stored, err)
 		}
 		b.goTo("21:55")
-		if got := b.expect(r, "finalizing", "scheduled started"); got.State != StateEnding {
-			b.Errorf("%+v", got)
+		if got := b.expect(r, "finalizing", "scheduled started"); got.State != StateEnding || got.Duration < time.Hour || got.Bytes == 0 {
+			b.Errorf("ending, as the capture has it: %+v", got) // not as stored, which it is when it ends
 		}
 		b.goTo("21:55:02")
 		if got := b.expect(r, "finalizing", "scheduled started"); got.State != StateJoining {

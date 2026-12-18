@@ -151,8 +151,13 @@ func Serve(ctx context.Context, o Options) error {
 	defer func() { cancel(); <-libDone }()
 
 	sessions := playback.New(func() string { return current.Load().Paths.Recordings }, clock.Real{})
+	writer, err := st.Writer(ctx)
+	if err != nil {
+		return err
+	}
 	rec := scheduler.New(scheduler.Options{
 		DB:      st.DB(),
+		Writer:  writer,
 		Clock:   clock.Real{},
 		Log:     log,
 		Config:  current.Load,

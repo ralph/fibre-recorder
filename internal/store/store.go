@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -21,7 +22,12 @@ var migrations embed.FS
 
 // Store is the open database.
 type Store struct {
-	db *sql.DB
+	db  *sql.DB
+	dsn string
+
+	writerOnce sync.Once
+	writer     *sql.DB
+	writerErr  error
 }
 
 // Open opens (or creates) the database at path and applies pending
@@ -152,11 +158,34 @@ func connect(ctx context.Context, path, params string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, dsn: dsn}, nil
 }
 
 // Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.writer != nil {
+		s.writer.Close()
+	}
+	return s.db.Close()
+}
+
+// Writer is a handle with one connection, for a package whose transactions
+// come one after the other and read much of the same: SQLite keeps a
+// connection's cache only until another connection writes, so on its own
+// connection the next transaction finds the pages it read last time
+// (decision 49).
+func (s *Store) Writer(ctx context.Context) (*sql.DB, error) {
+	s.writerOnce.Do(func() {
+		db, err := sql.Open("sqlite", s.dsn)
+		if err == nil {
+			db.SetMaxOpenConns(1)
+			db.SetConnMaxIdleTime(0)
+			err = db.PingContext(ctx)
+		}
+		s.writer, s.writerErr = db, err
+	})
+	return s.writer, s.writerErr
+}
 
 // DB is the handle for packages that own their own tables.
 func (s *Store) DB() *sql.DB { return s.db }

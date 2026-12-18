@@ -42,7 +42,9 @@ const passRetry = 2 * time.Second
 
 // Options configures New. All are required.
 type Options struct {
-	DB      *sql.DB
+	DB *sql.DB
+	// Writer, if set, runs the scheduler's transactions: store.Writer.
+	Writer  *sql.DB
 	Clock   clock.Clock
 	Log     *slog.Logger
 	Config  func() *config.Config
@@ -343,7 +345,11 @@ func (s *Scheduler) observe(r *Recording) *Recording {
 		if c := s.captureOf(r); c != nil {
 			status := c.Status()
 			r.Phase = status.Phase
-			r.progress(status) // it's stored only now and then
+			r.progress(status) // it's stored when the capture ends
+		}
+	case StateEnding: // the capture may still be at it
+		if c := s.captureOf(r); c != nil {
+			r.progress(c.Status())
 		}
 	}
 	return r
@@ -373,7 +379,7 @@ func (s *Scheduler) saveAll(ctx context.Context, tx *sql.Tx, recs []*Recording, 
 // tx runs f in a transaction that has the write lock from the start, so
 // that what f reads is still true when it writes.
 func (s *Scheduler) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := cmp.Or(s.Writer, s.DB).BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
