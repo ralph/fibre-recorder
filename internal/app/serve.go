@@ -137,7 +137,7 @@ func Serve(ctx context.Context, o Options) error {
 	// One egress client for every fetch: it holds the connection pools.
 	fetcher := egress.New(egress.Options{
 		AllowPrivate: func() bool { return current.Load().Sources.AllowPrivate },
-		UserAgent:    "github.com/ralph/fibre-recorder/" + buildinfo.Version,
+		UserAgent:    "fibre-recorder/" + buildinfo.Version,
 	})
 	// ffmpeg reaches the sources through it, under the same policy.
 	proxy, err := fetcher.Proxy()
