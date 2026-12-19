@@ -56,7 +56,7 @@ In this order, so that nobody else can start a release once the secrets are ther
 - Done (16 December 2026): `OWNER` is `ralph` in `compose.yaml`, `docs/guide/` and `packaging/docker/`, and `ralph/homebrew-fibre-recorder` exists.
 - Done (19 December 2026, decision 52): `LICENSE` is Apache 2.0. The archives and the image carry it with `THIRD_PARTY_NOTICES`, the licenses of Go and the Go libraries; after a change to `go.mod`, run `packaging/notices.sh > THIRD_PARTY_NOTICES` (CI checks it). The Go module is `github.com/ralph/fibre-recorder` (decision 19).
 - Turn on *Private vulnerability reporting*, which [Security](guide/security.md) mentions.
-- Make the GHCR package public after the first release.
+- Done (19 December 2026): the GHCR package is public, since `v0.1.0`.
 
 ## The image's base
 
