@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 // av are the PIDs ffmpeg gives the video and audio of what it writes.

@@ -14,7 +14,7 @@ import (
 	"os"
 	"strings"
 
-	"fibre-recorder/internal/fsutil"
+	"github.com/ralph/fibre-recorder/internal/fsutil"
 )
 
 // Token prefixes make leaked tokens easy to recognise (and to scan for).

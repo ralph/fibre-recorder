@@ -10,9 +10,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 func TestCreateRefuses(t *testing.T) {

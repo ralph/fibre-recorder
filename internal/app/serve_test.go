@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/store"
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 func TestServeStartsAndStops(t *testing.T) {

@@ -11,6 +11,7 @@ cat <<RUBY
 class FibreRecorder < Formula
   desc "IPTV recorder for Fibre Tuner and other apps"
   homepage "https://github.com/$1"
+  license "Apache-2.0"
   url "https://github.com/$1/releases/download/v$2/$archive"
   sha256 "$sha"
 

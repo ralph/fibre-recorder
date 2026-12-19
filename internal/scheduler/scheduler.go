@@ -22,13 +22,13 @@ import (
 	"sync"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/finalize"
-	"fibre-recorder/internal/library"
-	"fibre-recorder/internal/playback"
-	"fibre-recorder/internal/recorder"
-	"fibre-recorder/internal/source"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/finalize"
+	"github.com/ralph/fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/playback"
+	"github.com/ralph/fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/source"
 )
 
 // lookEvery is how often Run looks at everything, if nothing is due before:

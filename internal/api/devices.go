@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/auth"
 )
 
 type deviceJSON struct {

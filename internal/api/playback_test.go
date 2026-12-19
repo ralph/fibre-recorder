@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/recorder"
-	"fibre-recorder/internal/scheduler"
+	"github.com/ralph/fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/scheduler"
 )
 
 // withMedia books a recording and makes it look recorded: the scheduler

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/clock"
 )
 
 // A wait whose client is gone leaves the approval for the next one: nobody

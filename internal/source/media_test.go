@@ -6,7 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 // record reads a stream to its end and returns its media and chunks.

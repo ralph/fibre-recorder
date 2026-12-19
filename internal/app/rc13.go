@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/fsutil"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/fsutil"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 // rc.13 kept recordings, people and devices in an event log in the data

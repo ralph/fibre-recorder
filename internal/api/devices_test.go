@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/config"
 )
 
 func decode[T any](t *testing.T, body string) T {

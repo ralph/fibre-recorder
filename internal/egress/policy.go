@@ -11,7 +11,7 @@ import (
 	"net/netip"
 	"slices"
 
-	"fibre-recorder/internal/netaddr"
+	"github.com/ralph/fibre-recorder/internal/netaddr"
 )
 
 // class is what an address is, for the policy.

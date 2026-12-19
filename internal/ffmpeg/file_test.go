@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 // measured describes a run in dir for a Join in a folder next to it, and

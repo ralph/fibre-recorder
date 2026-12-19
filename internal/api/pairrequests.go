@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"time"
 
-	"fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/auth"
 )
 
 // waitFor is how long one wait for an approval lasts at most.

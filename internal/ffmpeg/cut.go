@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"fibre-recorder/internal/logging"
+	"github.com/ralph/fibre-recorder/internal/logging"
 )
 
 // pieceList is the list of finished pieces a Cutter keeps, one line each:

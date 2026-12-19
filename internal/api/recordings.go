@@ -7,10 +7,10 @@ import (
 	"slices"
 	"time"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/finalize"
-	"fibre-recorder/internal/recorder"
-	"fibre-recorder/internal/scheduler"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/finalize"
+	"github.com/ralph/fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/scheduler"
 )
 
 type recordingJSON struct {

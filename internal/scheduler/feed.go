@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 // feedSize is how many changes the event channel remembers (decision 48c).

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/auth"
 )
 
 // Caller is who made a request: the admin token, or a paired device.

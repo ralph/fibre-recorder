@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/weburl"
+	"github.com/ralph/fibre-recorder/internal/weburl"
 )
 
 // FileName is the config file's name inside the data folder.

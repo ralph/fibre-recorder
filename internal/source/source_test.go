@@ -13,10 +13,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/hls"
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/hls"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 func options(s *streams.Server, path string) Options {

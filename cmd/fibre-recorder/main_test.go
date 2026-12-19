@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 func runCmd(t *testing.T, args ...string) (int, string, string) {

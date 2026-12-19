@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/egress"
 )
 
 // body is a response body that outlives the call that opened it and fails

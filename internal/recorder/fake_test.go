@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/ffmpeg"
-	"fibre-recorder/internal/source"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/source"
 )
 
 // step is what a fake source does on one call of Next: wait, then answer.

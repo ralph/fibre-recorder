@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/ffmpeg"
-	"fibre-recorder/internal/fsutil"
-	"fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/fsutil"
+	"github.com/ralph/fibre-recorder/internal/recorder"
 )
 
 // Files of a finished recording.

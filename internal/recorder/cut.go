@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"time"
 
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
 )
 
 const (

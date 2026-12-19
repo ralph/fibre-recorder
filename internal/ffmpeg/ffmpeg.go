@@ -21,8 +21,8 @@ import (
 	"syscall"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/hls"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/hls"
 )
 
 const (

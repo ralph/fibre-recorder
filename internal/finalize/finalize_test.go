@@ -18,13 +18,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/ffmpeg"
-	"fibre-recorder/internal/fsutil"
-	"fibre-recorder/internal/hls"
-	"fibre-recorder/internal/recorder"
-	"fibre-recorder/internal/source"
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/fsutil"
+	"github.com/ralph/fibre-recorder/internal/hls"
+	"github.com/ralph/fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/source"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 // pieces is a source that has some media at once, each for a run of its own,

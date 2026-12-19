@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/recorder"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 // states are all there are.

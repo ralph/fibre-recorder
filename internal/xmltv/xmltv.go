@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"fibre-recorder/internal/weburl"
+	"github.com/ralph/fibre-recorder/internal/weburl"
 )
 
 // Field caps, in runes. Longer values are cut.

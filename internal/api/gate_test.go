@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/config"
 )
 
 func TestGate(t *testing.T) {

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 // TestProxyWithFFmpeg has ffmpeg read HLS through the proxy, which it finds

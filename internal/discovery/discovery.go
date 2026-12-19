@@ -15,8 +15,8 @@ import (
 	"slices"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/netaddr"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/netaddr"
 )
 
 const (

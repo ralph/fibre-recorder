@@ -1,4 +1,4 @@
-module fibre-recorder
+module github.com/ralph/fibre-recorder
 
 go 1.27
 

@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/clock"
 )
 
 // Failed attempts allowed per client address before it is refused (spec §8.1).

@@ -9,7 +9,7 @@ builds:
     main: ./cmd/fibre-recorder
     env: [CGO_ENABLED=0]
     flags: [-trimpath]
-    ldflags: -s -w -X fibre-recorder/internal/buildinfo.Version={{ .Version }} -X fibre-recorder/internal/buildinfo.Commit={{ .FullCommit }}
+    ldflags: -s -w -X github.com/ralph/fibre-recorder/internal/buildinfo.Version={{ .Version }} -X github.com/ralph/fibre-recorder/internal/buildinfo.Commit={{ .FullCommit }}
     mod_timestamp: "{{ .CommitTimestamp }}"
     goos: [linux]
     goarch: [amd64, arm64]
@@ -46,11 +46,19 @@ archives:
       - src: packaging/systemd/fibre-recorder.service
         strip_parent: true
         info: *root
+      - src: LICENSE
+        info: *root
+      - src: THIRD_PARTY_NOTICES
+        info: *root
   - id: macos
     ids: [macos]
     name_template: "{{ .ProjectName }}_{{ .Version }}_macos"
     builds_info: *root
-    files: [none*] # no readme
+    files: # no readme
+      - src: LICENSE
+        info: *root
+      - src: THIRD_PARTY_NOTICES
+        info: *root
 
 checksum:
   name_template: checksums.txt

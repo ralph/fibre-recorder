@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/clock"
 )
 
 func TestLimiterBlocksAndForgives(t *testing.T) {
