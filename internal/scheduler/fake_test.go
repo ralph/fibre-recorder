@@ -19,16 +19,16 @@ import (
 	"testing/synctest"
 	"time"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/finalize"
-	"fibre-recorder/internal/fsutil"
-	"fibre-recorder/internal/library"
-	"fibre-recorder/internal/playback"
-	"fibre-recorder/internal/recorder"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/finalize"
+	"github.com/ralph/fibre-recorder/internal/fsutil"
+	"github.com/ralph/fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/playback"
+	"github.com/ralph/fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 // fakeNet serves playlists and guides by URL, and counts.

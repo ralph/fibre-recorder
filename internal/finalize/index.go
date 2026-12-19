@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
 )
 
 // Segments in the index are about this long. One fragment more may go in if

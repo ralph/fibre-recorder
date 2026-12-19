@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 // serveHLS serves media as a finished HLS stream, with segments that end

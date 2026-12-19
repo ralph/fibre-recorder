@@ -10,9 +10,9 @@ import (
 	"slices"
 	"time"
 
-	"fibre-recorder/internal/ffmpeg"
-	"fibre-recorder/internal/fsutil"
-	"fibre-recorder/internal/source"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/fsutil"
+	"github.com/ralph/fibre-recorder/internal/source"
 )
 
 const (

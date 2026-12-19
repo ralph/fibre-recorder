@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/library"
 )
 
 const (

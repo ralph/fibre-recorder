@@ -18,21 +18,21 @@ import (
 	"syscall"
 	"time"
 
-	"fibre-recorder/internal/api"
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/backup"
-	"fibre-recorder/internal/buildinfo"
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/discovery"
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/ffmpeg"
-	"fibre-recorder/internal/finalize"
-	"fibre-recorder/internal/fsutil"
-	"fibre-recorder/internal/library"
-	"fibre-recorder/internal/logging"
-	"fibre-recorder/internal/playback"
-	"fibre-recorder/internal/scheduler"
+	"github.com/ralph/fibre-recorder/internal/api"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/backup"
+	"github.com/ralph/fibre-recorder/internal/buildinfo"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/discovery"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/finalize"
+	"github.com/ralph/fibre-recorder/internal/fsutil"
+	"github.com/ralph/fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/logging"
+	"github.com/ralph/fibre-recorder/internal/playback"
+	"github.com/ralph/fibre-recorder/internal/scheduler"
 )
 
 // Options are the inputs from the command line and the process environment.
@@ -137,7 +137,7 @@ func Serve(ctx context.Context, o Options) error {
 	// One egress client for every fetch: it holds the connection pools.
 	fetcher := egress.New(egress.Options{
 		AllowPrivate: func() bool { return current.Load().Sources.AllowPrivate },
-		UserAgent:    "fibre-recorder/" + buildinfo.Version,
+		UserAgent:    "github.com/ralph/fibre-recorder/" + buildinfo.Version,
 	})
 	// ffmpeg reaches the sources through it, under the same policy.
 	proxy, err := fetcher.Proxy()

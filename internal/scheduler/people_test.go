@@ -8,9 +8,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/library"
 )
 
 // stranger makes a person without a playlist. The id is the name.

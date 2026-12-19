@@ -3,7 +3,7 @@ package finalize
 import (
 	"time"
 
-	"fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/recorder"
 )
 
 const infoVersion = 1

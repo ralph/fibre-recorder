@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/clock"
 )
 
 const (

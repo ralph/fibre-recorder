@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/buildinfo"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/buildinfo"
 )
 
 // info describes the server. Capabilities list only what works in this

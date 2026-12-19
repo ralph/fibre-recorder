@@ -9,9 +9,9 @@ import (
 	"slices"
 	"time"
 
-	"fibre-recorder/internal/finalize"
-	"fibre-recorder/internal/recorder"
-	"fibre-recorder/internal/source"
+	"github.com/ralph/fibre-recorder/internal/finalize"
+	"github.com/ralph/fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/source"
 )
 
 const (

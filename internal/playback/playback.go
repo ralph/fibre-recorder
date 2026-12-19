@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/finalize"
-	"fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/finalize"
+	"github.com/ralph/fibre-recorder/internal/recorder"
 )
 
 const (

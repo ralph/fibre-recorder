@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/library"
-	"fibre-recorder/internal/logging"
+	"github.com/ralph/fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/logging"
 )
 
 // Guide requests are bounded (spec §7).

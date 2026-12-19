@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 var t0 = time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)

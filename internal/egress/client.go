@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/logging"
+	"github.com/ralph/fibre-recorder/internal/logging"
 )
 
 // Size caps for Request.Limit (decision 24f).

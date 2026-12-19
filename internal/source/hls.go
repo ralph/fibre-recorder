@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/hls"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/hls"
 )
 
 // connectHLS picks what to record of an HLS stream and hands it over to

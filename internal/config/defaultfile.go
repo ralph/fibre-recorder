@@ -8,7 +8,7 @@ import (
 	"strings"
 	"text/template"
 
-	"fibre-recorder/internal/fsutil"
+	"github.com/ralph/fibre-recorder/internal/fsutil"
 )
 
 //go:embed default.toml.tmpl

@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/clock"
 )
 
 // With real sockets, next to whatever else uses the port on this computer.

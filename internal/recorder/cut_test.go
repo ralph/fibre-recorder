@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
 )
 
 func TestPickStreams(t *testing.T) {

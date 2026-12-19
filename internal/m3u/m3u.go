@@ -13,7 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"fibre-recorder/internal/weburl"
+	"github.com/ralph/fibre-recorder/internal/weburl"
 )
 
 // Caps on what a playlist may hold once parsed: relative URLs grow when

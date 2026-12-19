@@ -17,12 +17,12 @@ import (
 	"testing/synctest"
 	"time"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/finalize"
-	"fibre-recorder/internal/library"
-	"fibre-recorder/internal/playback"
-	"fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/finalize"
+	"github.com/ralph/fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/playback"
+	"github.com/ralph/fibre-recorder/internal/recorder"
 )
 
 // The spec has the same steps.

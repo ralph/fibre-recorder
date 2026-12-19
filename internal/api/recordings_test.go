@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/recorder"
-	"fibre-recorder/internal/scheduler"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/scheduler"
 )
 
 type recordingResp struct {

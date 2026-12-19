@@ -10,10 +10,10 @@ import (
 	"time"
 	"unicode"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/finalize"
-	"fibre-recorder/internal/recorder"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/finalize"
+	"github.com/ralph/fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 // Origin is how a recording was booked.

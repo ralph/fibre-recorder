@@ -12,10 +12,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/ffmpeg"
-	"fibre-recorder/internal/source"
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/source"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 const sec = time.Second

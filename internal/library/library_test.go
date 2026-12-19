@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 var t0 = time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC)

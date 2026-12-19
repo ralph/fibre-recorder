@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/auth"
 )
 
 // The event channel (decision 48).

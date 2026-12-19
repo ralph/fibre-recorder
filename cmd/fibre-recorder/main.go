@@ -13,14 +13,14 @@ import (
 	"syscall"
 	"time"
 
-	"fibre-recorder/internal/app"
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/backup"
-	"fibre-recorder/internal/buildinfo"
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/scheduler"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/app"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/backup"
+	"github.com/ralph/fibre-recorder/internal/buildinfo"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/scheduler"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 const usage = `Usage: fibre-recorder <command> [flags]

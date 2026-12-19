@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/netaddr"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/netaddr"
 )
 
 type clientKey struct{}

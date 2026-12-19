@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 // Channel is a playlist entry as the API shows it: never the stream URL.

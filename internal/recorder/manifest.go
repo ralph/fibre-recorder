@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/ffmpeg"
-	"fibre-recorder/internal/fsutil"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/fsutil"
 )
 
 // Folders and files of a recording while it's captured.

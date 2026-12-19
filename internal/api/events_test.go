@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/config"
 )
 
 // sse is one server-sent event.

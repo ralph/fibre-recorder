@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/hls"
+	"github.com/ralph/fibre-recorder/internal/hls"
 )
 
 // Media describes a synthetic programme: a test picture and a tone.

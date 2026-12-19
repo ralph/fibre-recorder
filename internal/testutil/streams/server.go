@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/egress"
 )
 
 // Host is the name the test server answers to.

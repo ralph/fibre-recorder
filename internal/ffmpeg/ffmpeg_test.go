@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/testutil/streams"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
 func tools(t *testing.T) *Tools {

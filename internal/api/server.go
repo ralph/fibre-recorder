@@ -6,12 +6,12 @@ import (
 	"net/netip"
 	"sync/atomic"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/library"
-	"fibre-recorder/internal/playback"
-	"fibre-recorder/internal/scheduler"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/playback"
+	"github.com/ralph/fibre-recorder/internal/scheduler"
 )
 
 // Deps is what the handlers need.

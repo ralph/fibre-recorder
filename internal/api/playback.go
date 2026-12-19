@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/playback"
-	"fibre-recorder/internal/scheduler"
+	"github.com/ralph/fibre-recorder/internal/playback"
+	"github.com/ralph/fibre-recorder/internal/scheduler"
 )
 
 // mediaPath is where the playback sessions are, followed by the token.

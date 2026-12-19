@@ -17,12 +17,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/store"
-	"fibre-recorder/internal/weburl"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/weburl"
 
 	"github.com/google/uuid"
 )

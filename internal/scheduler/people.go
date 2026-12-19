@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"fibre-recorder/internal/auth"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 // Whose recordings these are, and who may see them (decision 34). Nothing

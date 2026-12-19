@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"fibre-recorder/internal/ffmpeg"
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
 )
 
 const (

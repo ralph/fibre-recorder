@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/m3u"
-	"fibre-recorder/internal/store"
-	"fibre-recorder/internal/xmltv"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/m3u"
+	"github.com/ralph/fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/xmltv"
 
 	"github.com/google/uuid"
 )

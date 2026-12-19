@@ -1,5 +1,5 @@
 // Package buildinfo holds the version and commit, set at build time with
-// -ldflags "-X fibre-recorder/internal/buildinfo.Version=... -X fibre-recorder/internal/buildinfo.Commit=...".
+// -ldflags "-X github.com/ralph/fibre-recorder/internal/buildinfo.Version=... -X github.com/ralph/fibre-recorder/internal/buildinfo.Commit=...".
 package buildinfo
 
 var (

@@ -11,8 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/store"
 
 	"github.com/google/uuid"
 )

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"fibre-recorder/internal/recorder"
+	"github.com/ralph/fibre-recorder/internal/recorder"
 )
 
 // State is where a recording is in its life (spec §5). Only take changes

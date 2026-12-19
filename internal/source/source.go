@@ -16,9 +16,9 @@ import (
 	"net/url"
 	"time"
 
-	"fibre-recorder/internal/clock"
-	"fibre-recorder/internal/egress"
-	"fibre-recorder/internal/hls"
+	"github.com/ralph/fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/egress"
+	"github.com/ralph/fibre-recorder/internal/hls"
 )
 
 var (

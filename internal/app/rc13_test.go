@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"fibre-recorder/internal/config"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/store"
 )
 
 var rc13Now = time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)

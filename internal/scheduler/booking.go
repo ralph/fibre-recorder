@@ -16,9 +16,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"fibre-recorder/internal/finalize"
-	"fibre-recorder/internal/library"
-	"fibre-recorder/internal/store"
+	"github.com/ralph/fibre-recorder/internal/finalize"
+	"github.com/ralph/fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/store"
 
 	"github.com/google/uuid"
 )

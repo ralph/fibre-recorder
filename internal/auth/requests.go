@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"fibre-recorder/internal/clock"
+	"github.com/ralph/fibre-recorder/internal/clock"
 
 	"github.com/google/uuid"
 )

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/config"
 )
 
 type fakeDB struct{ err error }
