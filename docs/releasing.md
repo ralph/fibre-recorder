@@ -22,7 +22,7 @@ A run that failed can be repeated ("Re-run failed jobs"). It replaces what it ha
 
 ## Once: pulling from Docker Hub as a user
 
-CI and the release pull BuildKit, Go and Alpine from Docker Hub. Anonymously, that counts against the GitHub runner's address, which many share: Docker Hub limits it, and now and then blocks it for a while ("too many failed login attempts"). So both log in first, if these two **repository** secrets are there (Settings, *Secrets and variables*, *Actions*), and pull anonymously if not:
+The image builds in CI and the release pull BuildKit, Go and Alpine from Docker Hub (CI's test container is pulled before any step, anonymously; GitHub's runners are exempt from the limit). Anonymously, that counts against the GitHub runner's address, which many share: Docker Hub limits it, and now and then blocks it for a while ("too many failed login attempts"). So both log in first, if these two **repository** secrets are there (Settings, *Secrets and variables*, *Actions*), and pull anonymously if not:
 
 | Secret | |
 |---|---|

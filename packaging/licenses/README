@@ -1,0 +1,20 @@
+Licenses of the software the image adds to Fibre Recorder (decision 54)
+
+The image is Alpine Linux 3.25 with its ffmpeg package. ffmpeg is built
+with GPL and version 3 parts, so the ffmpeg and ffprobe programs in the
+image are under the GNU General Public License, version 3 or later; some
+of its libraries are under the LGPL. Fibre Recorder runs them as separate
+programs and stays under the Apache License 2.0 (its LICENSE file).
+
+  ffmpeg-LICENSE.md   ffmpeg's own summary of its licenses
+  COPYING.GPLv2       GNU General Public License, version 2
+  COPYING.GPLv3       GNU General Public License, version 3
+  COPYING.LGPLv2.1    GNU Lesser General Public License, version 2.1
+  COPYING.LGPLv3      GNU Lesser General Public License, version 3
+  packages.txt        every Alpine package in the image, with its
+                      version and license (written when the image is built)
+
+The source of every package, with Alpine's patches and build scripts:
+  https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.25-stable
+  (ffmpeg: community/ffmpeg), and the original sources Alpine builds from:
+  https://distfiles.alpinelinux.org/distfiles/v3.25/
