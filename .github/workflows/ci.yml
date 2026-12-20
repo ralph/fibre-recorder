@@ -43,20 +43,29 @@ jobs:
           REDOCLY_TELEMETRY: "off"
           REDOCLY_SUPPRESS_UPDATE_NOTICE: "true"
 
-  # The tests run with the image's ffmpeg (decision 43).
+  # The image's Alpine, ffmpeg and build-stage Go (decisions 43, 54); setup-go's
+  # Go needs glibc, hence the container's Go and a cache of our own.
   go-test:
     runs-on: ubuntu-latest
-    container: debian:forky-slim
+    container: golang:1.27-alpine3.25
     env:
       GOFLAGS: -buildvcs=false # no git in the container
+      GOCACHE: /go/cache # HOME is /github/home here
     steps:
       - name: ffmpeg, and a C compiler for -race
-        run: apt-get update -q && apt-get install -qy --no-install-recommends ca-certificates ffmpeg gcc libc6-dev
+        run: apk add --no-cache ffmpeg gcc musl-dev tar # actions/cache needs GNU tar
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          go-version-file: go.mod
-          check-latest: true
+          path: |
+            /go/pkg/mod
+            /go/cache
+          key: go-test-alpine-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-test-alpine-
+      - name: Dockerfile names this container's Alpine
+        run: |
+          v=$(cut -d. -f1,2 /etc/alpine-release)
+          grep -q "^FROM alpine:$v$" Dockerfile && grep -q "golang:1.27-alpine$v " Dockerfile
       - run: ffmpeg -version | head -1
       # The recorder's live tests replay streams faster than real time and
       # need the machine to themselves: with the other packages encoding

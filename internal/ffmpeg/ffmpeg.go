@@ -47,7 +47,7 @@ type Tools struct {
 }
 
 // MinVersion is the oldest ffmpeg we support: the image's, which the tests
-// run with (decision 43).
+// run with (decisions 43, 54).
 var MinVersion = [3]int{9, 1, 0}
 
 // Find looks for ffmpeg and ffprobe in the PATH, and checks ffmpeg's version.

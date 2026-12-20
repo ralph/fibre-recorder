@@ -22,7 +22,7 @@ A run that failed can be repeated ("Re-run failed jobs"). It replaces what it ha
 
 ## Once: pulling from Docker Hub as a user
 
-CI and the release pull BuildKit, Go and Debian from Docker Hub. Anonymously, that counts against the GitHub runner's address, which many share: Docker Hub limits it, and now and then blocks it for a while ("too many failed login attempts"). So both log in first, if these two **repository** secrets are there (Settings, *Secrets and variables*, *Actions*), and pull anonymously if not:
+The image builds in CI and the release pull BuildKit, Go and Alpine from Docker Hub (CI's test container is pulled before any step, anonymously; GitHub's runners are exempt from the limit). Anonymously, that counts against the GitHub runner's address, which many share: Docker Hub limits it, and now and then blocks it for a while ("too many failed login attempts"). So both log in first, if these two **repository** secrets are there (Settings, *Secrets and variables*, *Actions*), and pull anonymously if not:
 
 | Secret | |
 |---|---|
@@ -60,10 +60,10 @@ In this order, so that nobody else can start a release once the secrets are ther
 
 ## The image's base
 
-`Dockerfile` names the base images by tag, without a digest (decision 43): `debian:forky-slim` and `golang:1.27-trixie`. Every release build pulls their current state, with the latest security fixes and ffmpeg. Before a release, check which ffmpeg the image gets (the recorder needs 9.1 or later):
+`Dockerfile` names the base images by tag, without a digest (decisions 43, 54): `alpine:3.25` and `golang:1.27-alpine3.25`. Every release build pulls their current state, with the latest security fixes. Before a release, check which ffmpeg the image gets (the recorder needs 9.1 or later):
 
 ```bash
-docker run --rm debian:forky-slim sh -c 'apt-get update -q >/dev/null && apt-cache policy ffmpeg | sed -n 3p'
+docker run --rm alpine:3.25 sh -c 'apk update -q >/dev/null && apk policy ffmpeg | sed -n 2p'
 ```
 
-When Debian 14 is released, forky stays the tag until the next codename is worth moving to.
+On each Alpine release (decision 54 c), move the base image, the build stage and CI's test container to it together, and check the ffmpeg it brings. CI fails while they differ.
