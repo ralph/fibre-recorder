@@ -66,4 +66,4 @@ In this order, so that nobody else can start a release once the secrets are ther
 docker run --rm alpine:3.25 sh -c 'apk update -q >/dev/null && apk policy ffmpeg | sed -n 2p'
 ```
 
-Alpine fixes ffmpeg, which is in its `community` repository, only until the next Alpine release, about every six months. Then move `Dockerfile` and CI to it together: the base image, the build stage and CI's test container (`golang:1.27-alpineX.Y`), and check the ffmpeg it brings.
+On each Alpine release (decision 54 c), move the base image, the build stage and CI's test container to it together, and check the ffmpeg it brings. CI fails while they differ.

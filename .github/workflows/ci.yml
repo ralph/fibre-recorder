@@ -43,9 +43,8 @@ jobs:
           REDOCLY_TELEMETRY: "off"
           REDOCLY_SUPPRESS_UPDATE_NOTICE: "true"
 
-  # The tests run with the image's ffmpeg, in the image's Alpine and with the
-  # Go of its build stage (decisions 43, 54). setup-go would bring a Go built
-  # for glibc, so the container's Go it is, and a cache of our own.
+  # The image's Alpine, ffmpeg and build-stage Go (decisions 43, 54); setup-go's
+  # Go needs glibc, hence the container's Go and a cache of our own.
   go-test:
     runs-on: ubuntu-latest
     container: golang:1.27-alpine3.25
@@ -60,9 +59,12 @@ jobs:
           path: |
             /go/pkg/mod
             /root/.cache/go-build
-          key: go-test-alpine-${{ hashFiles('go.sum') }}
+          key: go-test-alpine-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: go-test-alpine-
-      - run: go version
+      - name: Dockerfile names this container's Alpine
+        run: |
+          v=$(cut -d. -f1,2 /etc/alpine-release)
+          grep -q "^FROM alpine:$v$" Dockerfile && grep -q "golang:1.27-alpine$v " Dockerfile
       - run: ffmpeg -version | head -1
       # The recorder's live tests replay streams faster than real time and
       # need the machine to themselves: with the other packages encoding

@@ -8,7 +8,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags "-s -w -X github.com/ralph/fibre-recorder/internal/buildinfo.Version=$VERSION -X github.com/ralph/fibre-recorder/internal/buildinfo.Commit=$COMMIT" \
     -o /out/fibre-recorder ./cmd/fibre-recorder
 
-# Alpine 3.25: ffmpeg 9.1 without Debian's desktop dependencies (decision 54).
+# Alpine 3.25 with its ffmpeg 9.1 (decision 54).
 FROM alpine:3.25
 # tzdata: TZ decides the dates in the names of the recordings' folders.
 RUN apk add --no-cache ca-certificates ffmpeg tzdata \

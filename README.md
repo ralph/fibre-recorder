@@ -40,6 +40,6 @@ To try the image: `docker build -t fibre-recorder:test .`, then `packaging/docke
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE). The binaries also contain Go and some Go libraries, whose licenses are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). The image adds Alpine Linux with ffmpeg, under their own licenses (ffmpeg there: GPL and LGPL); `apk info --license PACKAGE` in the image names each package's license, and Alpine publishes the sources at [gitlab.alpinelinux.org/alpine/aports](https://gitlab.alpinelinux.org/alpine/aports).
+Apache License 2.0, see [LICENSE](LICENSE). The binaries also contain Go and some Go libraries, whose licenses are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). The image adds Alpine Linux with ffmpeg, under their own licenses (ffmpeg: GPL and LGPL; `apk info --license` lists them, [sources](https://gitlab.alpinelinux.org/alpine/aports)).
 
 [Design](docs/specs/2026-12-13-fibre-recorder-design.md) · [Decisions](docs/decisions.md) · [Roadmap](docs/plans/2026-12-13-roadmap.md) · [Releasing](docs/releasing.md) · [API](api/openapi.yaml)
