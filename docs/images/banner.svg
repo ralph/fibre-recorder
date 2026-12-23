@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" role="img" aria-label="A small home server with a red recording light. A yellow cable leads from it to a TV, a tablet and a phone.">
+  <rect width="1280" height="400" rx="32" fill="#1B1130"/>
+  <g fill="#33295A">
+    <circle cx="90" cy="70" r="4"/><circle cx="560" cy="60" r="4"/><circle cx="470" cy="112" r="3"/><circle cx="1212" cy="80" r="4"/><circle cx="60" cy="330" r="3"/><circle cx="640" cy="345" r="4"/><circle cx="1010" cy="52" r="3"/>
+  </g>
+  <path d="M310 262C440 372 500 110 650 214" fill="none" stroke="#FFC23A" stroke-width="12" stroke-linecap="round"/>
+  <!-- the recorder -->
+  <path d="M190 306h30l-4 16h-22zM290 306h30l-4 16h-22z" fill="#E9E3FF"/>
+  <rect x="155" y="78" width="200" height="232" rx="32" fill="#E9E3FF"/>
+  <g fill="#211A3D">
+    <rect x="183" y="110" width="144" height="38" rx="11"/><rect x="183" y="160" width="144" height="38" rx="11"/><rect x="183" y="210" width="144" height="38" rx="11"/>
+  </g>
+  <g fill="#7A68B8"><circle cx="308" cy="129" r="5"/><circle cx="308" cy="179" r="5"/><circle cx="308" cy="229" r="5"/></g>
+  <circle cx="202" cy="279" r="12" fill="#FF4D5E"/>
+  <text x="224" y="287" font-family="Inter,system-ui,-apple-system,'Segoe UI',sans-serif" font-size="23" font-weight="700" fill="#1B1130">REC</text>
+  <!-- the TV -->
+  <path d="M748 106L712 62M748 106L790 56" stroke="#fff" stroke-width="9" stroke-linecap="round"/>
+  <path d="M656 308h30l-4 16h-22zM814 308h30l-4 16h-22z" fill="#fff"/>
+  <rect x="620" y="104" width="260" height="206" rx="42" fill="#fff"/>
+  <rect x="642" y="126" width="180" height="162" rx="28" fill="#211A3D"/>
+  <path d="M712 180L760 207L712 234Z" fill="#fff"/>
+  <circle cx="851" cy="166" r="11" fill="#7A68B8"/><circle cx="851" cy="206" r="8" fill="#7A68B8"/>
+  <!-- the tablet and the phone -->
+  <rect x="926" y="170" width="136" height="154" rx="18" fill="#fff"/>
+  <rect x="937" y="181" width="114" height="132" rx="10" fill="#211A3D"/>
+  <path d="M980 229L1010 247L980 265Z" fill="#fff"/>
+  <rect x="1096" y="204" width="68" height="120" rx="16" fill="#fff"/>
+  <rect x="1104" y="212" width="52" height="104" rx="10" fill="#211A3D"/>
+  <path d="M1123 252L1143 264L1123 276Z" fill="#fff"/>
+</svg>
