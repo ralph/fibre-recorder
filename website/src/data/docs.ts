@@ -11,7 +11,6 @@ export const docs = {
     title: 'Guide',
     description: 'How to install Fibre Recorder on a NAS, Raspberry Pi, Mac or Linux server, pair Fibre Tuner and record.',
     lead: 'The short way through. The full guides, with every step, are on GitHub.',
-    status: 'Fibre Recorder is in testing: there are test versions on GitHub, no release yet, and the recorder’s part of Fibre Tuner is still being tested too.',
     contents: 'On this page',
     sections: [
       {
@@ -21,7 +20,7 @@ export const docs = {
         list: [
           ['A computer that’s on when the programme is: a NAS with Docker, a Raspberry Pi with a 64-bit system, a Linux server or a Mac that stays awake.'],
           ['Your M3U playlist and an XMLTV guide if you want to record from the guide. Both come from your TV provider or your own server.'],
-          ['Fibre Tuner on your iPhone, iPad, Mac or Apple TV, to choose and to watch.'],
+          ['Fibre Tuner 1.0.3 or later on your iPhone, iPad, Mac or Apple TV, to choose and to watch.'],
         ],
       },
       {
@@ -31,8 +30,8 @@ export const docs = {
         list: [
           [{ text: 'Docker', guide: 'docker.md' }, ': Synology (DSM 7.4 or later) and other NAS, Linux, Raspberry Pi. 64-bit Intel and ARM.'],
           [{ text: 'Mac', guide: 'mac.md' }, ': runs in the background whenever you’re signed in.'],
-          [{ text: 'Linux without Docker', guide: 'linux.md' }, ': with systemd and ffmpeg 6.1 or later.'],
-          [{ text: 'With an AI agent', guide: 'agents.md' }, ': a runbook it follows step by step, including nightly updates and backups, from the first release on. It never asks for your passwords.'],
+          [{ text: 'Linux without Docker', guide: 'linux.md' }, ': with systemd and ffmpeg 9.1 or later.'],
+          [{ text: 'With an AI agent', guide: 'agents.md' }, ': a runbook it follows step by step, including nightly updates and backups. It never asks for your passwords.'],
         ],
       },
       {
@@ -45,7 +44,7 @@ export const docs = {
         list: [
           ['Fibre Tuner finds the recorder on your network by itself. If it doesn’t, enter its address, e.g. ', { code: '192.168.1.5:8080' }, '.'],
           ['Paired once, it works on all your devices with the same iCloud account.'],
-          ['Others in your household pair their own app, each with a code and a name of their own. Everybody sees, plays and deletes all recordings, unless you set ', { text: 'recording.separate', guide: 'configuration.md#recording' }, '.'],
+          ['Others in your household pair their own app, each with a name of their own. Their app asks to be let in and shows a number: type it in the app on one of your devices. A code works as well. Everybody sees, plays and deletes all recordings, unless you set ', { text: 'recording.separate', guide: 'configuration.md#recording' }, '.'],
           ['Set up for access from the internet (', { code: 'exposure = "internet"' }, '), the recorder doesn’t announce itself and puts no code in its log: run the command, and enter the address. Over a VPN, everything stays as at home.'],
         ],
       },
@@ -68,7 +67,7 @@ export const docs = {
         id: 'updates',
         title: 'Updates and backup',
         body: [
-          ['With Docker, ', { code: 'update.sh' }, ' comes with every release. Run it once a day as a scheduled task: it installs a new version only when nothing is being recorded and nothing starts within 15 minutes. That needs a tag in ', { code: 'compose.yaml' }, ' that moves on, such as ', { code: 'latest' }, '; a test version stays as it is. See ', { text: 'Updates', guide: 'docker.md#updates' }, ' and ', { text: 'Backup', guide: 'backup.md' }, '.'],
+          ['With Docker, ', { code: 'update.sh' }, ' comes with every release. Run it once a day as a scheduled task: it installs a new version only when nothing is being recorded and nothing starts within 15 minutes. That needs a tag in ', { code: 'compose.yaml' }, ' that moves on, such as ', { code: 'latest' }, '; with a fixed version, nothing changes. See ', { text: 'Updates', guide: 'docker.md#updates' }, ' and ', { text: 'Backup', guide: 'backup.md' }, '.'],
         ],
       },
       {
@@ -92,7 +91,6 @@ export const docs = {
     title: 'Anleitung',
     description: 'So installierst du Fibre Recorder auf einem NAS, Raspberry Pi, Mac oder Linux-Server, verbindest Fibre Tuner und nimmst auf.',
     lead: 'Der kurze Weg. Die ausführlichen Anleitungen mit jedem Schritt liegen auf GitHub, auf Englisch.',
-    status: 'Fibre Recorder ist in der Testphase: Auf GitHub gibt es Testversionen, noch keine fertige Version, und auch der Teil für den Recorder in Fibre Tuner ist noch im Test.',
     contents: 'Auf dieser Seite',
     sections: [
       {
@@ -102,7 +100,7 @@ export const docs = {
         list: [
           ['Einen Computer, der an ist, wenn die Sendung läuft: ein NAS mit Docker, einen Raspberry Pi mit 64-Bit-System, einen Linux-Server oder einen Mac, der wach bleibt.'],
           ['Deine M3U-Playlist und einen XMLTV-Guide, wenn du aus dem Programm aufnehmen willst. Beides bekommst du von deinem TV-Anbieter oder deinem eigenen Server.'],
-          ['Fibre Tuner auf deinem iPhone, iPad, Mac oder Apple TV, zum Auswählen und Anschauen.'],
+          ['Fibre Tuner ab Version 1.0.3 auf deinem iPhone, iPad, Mac oder Apple TV, zum Auswählen und Anschauen.'],
         ],
       },
       {
@@ -112,8 +110,8 @@ export const docs = {
         list: [
           [{ text: 'Docker', guide: 'docker.md' }, ': Synology (ab DSM 7.4) und andere NAS, Linux, Raspberry Pi. 64-Bit Intel und ARM.'],
           [{ text: 'Mac', guide: 'mac.md' }, ': läuft im Hintergrund, solange du angemeldet bist.'],
-          [{ text: 'Linux ohne Docker', guide: 'linux.md' }, ': mit systemd und ffmpeg ab 6.1.'],
-          [{ text: 'Mit einem KI-Agenten', guide: 'agents.md' }, ': eine Anleitung, die er Schritt für Schritt abarbeitet, mit nächtlichen Updates und Backups, ab der ersten fertigen Version. Nach deinen Passwörtern fragt er nie.'],
+          [{ text: 'Linux ohne Docker', guide: 'linux.md' }, ': mit systemd und ffmpeg ab 9.1.'],
+          [{ text: 'Mit einem KI-Agenten', guide: 'agents.md' }, ': eine Anleitung, die er Schritt für Schritt abarbeitet, mit nächtlichen Updates und Backups. Nach deinen Passwörtern fragt er nie.'],
         ],
       },
       {
@@ -126,7 +124,7 @@ export const docs = {
         list: [
           ['Fibre Tuner findet den Recorder in deinem Netzwerk von selbst. Wenn nicht, gib seine Adresse ein, etwa ', { code: '192.168.1.5:8080' }, '.'],
           ['Einmal verbunden, klappt es auf allen deinen Geräten mit demselben iCloud-Account.'],
-          ['Andere in deinem Haushalt verbinden ihre eigene App, jede mit eigenem Code und Namen. Alle sehen, spielen und löschen alle Aufnahmen, außer du stellst ', { text: 'recording.separate', guide: 'configuration.md#recording' }, ' ein.'],
+          ['Andere in deinem Haushalt verbinden ihre eigene App, jede mit eigenem Namen. Ihre App bittet um Einlass und zeigt eine Zahl: Tipp sie in der App auf einem deiner Geräte ein. Ein Code geht auch. Alle sehen, spielen und löschen alle Aufnahmen, außer du stellst ', { text: 'recording.separate', guide: 'configuration.md#recording' }, ' ein.'],
           ['Ist der Recorder für den Zugang aus dem Internet eingerichtet (', { code: 'exposure = "internet"' }, '), meldet er sich nicht im Netzwerk und schreibt keinen Code ins Log: Nimm den Befehl, und gib die Adresse ein. Über ein VPN bleibt alles wie zu Hause.'],
         ],
       },
@@ -149,7 +147,7 @@ export const docs = {
         id: 'updates',
         title: 'Updates und Backup',
         body: [
-          ['Mit Docker kommt zu jeder Version ', { code: 'update.sh' }, ' mit. Lass es einmal am Tag als geplante Aufgabe laufen: Es installiert eine neue Version nur, wenn gerade nichts aufgenommen wird und in den nächsten 15 Minuten nichts anfängt. Dafür braucht ', { code: 'compose.yaml' }, ' einen Tag, der weiterzieht, etwa ', { code: 'latest' }, '; eine Testversion bleibt, wie sie ist. Siehe ', { text: 'Updates', guide: 'docker.md#updates' }, ' und ', { text: 'Backup', guide: 'backup.md' }, '.'],
+          ['Mit Docker kommt zu jeder Version ', { code: 'update.sh' }, ' mit. Lass es einmal am Tag als geplante Aufgabe laufen: Es installiert eine neue Version nur, wenn gerade nichts aufgenommen wird und in den nächsten 15 Minuten nichts anfängt. Dafür braucht ', { code: 'compose.yaml' }, ' einen Tag, der weiterzieht, etwa ', { code: 'latest' }, '; mit einer festen Version ändert sich nichts. Siehe ', { text: 'Updates', guide: 'docker.md#updates' }, ' und ', { text: 'Backup', guide: 'backup.md' }, '.'],
         ],
       },
       {
