@@ -67,8 +67,8 @@ func (s *server) setPosition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	at := secondsIn(in.Seconds)
-	if at == nil {
-		problem(w, http.StatusBadRequest, codeInvalidRequest, "seconds is missing")
+	if at == nil || *in.Seconds < 0 { // here, too: a tiny one would be rounded to 0
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "seconds must be there, and not negative")
 		return
 	}
 	if err := s.Recordings.SetPosition(r.Context(), by(r), r.PathValue("id"), *at); err != nil {

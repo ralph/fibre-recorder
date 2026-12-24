@@ -143,7 +143,7 @@ func TestPosition(t *testing.T) {
 	if rec := f.do("PUT", path, tv, `{"seconds":0}`); rec.Code != http.StatusNoContent || at(tv) != 0 {
 		t.Errorf("%d %s, %v", rec.Code, rec.Body, at(tv))
 	}
-	for _, body := range []string{`{}`, `{"seconds":-1}`, `{"seconds":1e300}`, `{"seconds":"1"}`, `{"seconds":1,"at":2}`} {
+	for _, body := range []string{`{}`, `{"seconds":-1}`, `{"seconds":-1e-10}`, `{"seconds":1e300}`, `{"seconds":"1"}`, `{"seconds":1,"at":2}`} {
 		wantProblem(t, f.do("PUT", path, tv, body), http.StatusBadRequest, "invalid_request")
 	}
 	wantProblem(t, f.do("PUT", "/api/v1/recordings/nope/position", tv, `{"seconds":1}`), http.StatusNotFound, "not_found")
