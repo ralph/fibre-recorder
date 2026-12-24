@@ -66,13 +66,12 @@ func (s *server) setPosition(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	if in.Seconds == nil {
+	at := secondsIn(in.Seconds)
+	if at == nil {
 		problem(w, http.StatusBadRequest, codeInvalidRequest, "seconds is missing")
 		return
 	}
-	// Far out of range stays out of range, instead of wrapping around.
-	seconds := min(max(*in.Seconds, -1), 1e9)
-	if err := s.Recordings.SetPosition(r.Context(), by(r), r.PathValue("id"), time.Duration(seconds*float64(time.Second))); err != nil {
+	if err := s.Recordings.SetPosition(r.Context(), by(r), r.PathValue("id"), *at); err != nil {
 		s.recordingError(w, r, err)
 		return
 	}

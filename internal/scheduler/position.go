@@ -42,7 +42,7 @@ func (s *Scheduler) SetPosition(ctx context.Context, by, id string, at time.Dura
 			return forgetPosition(ctx, tx, id, by)
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO recording_positions (recording_id, person_id, position_ms) VALUES (?, ?, ?)
-			ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms`, id, by, at.Milliseconds())
+			ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms WHERE position_ms <> excluded.position_ms`, id, by, at.Milliseconds())
 		return err
 	})
 }

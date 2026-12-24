@@ -83,10 +83,11 @@ func TestPositionSeparate(t *testing.T) {
 	onBench(t, func(b *bench) {
 		b.set(func(c *config.Recording) { c.Separate = true })
 		anna, ben, carl := b.person("Anna"), b.person("Ben"), b.stranger("Carl")
-		r, _ := b.books(anna, Request{ChannelID: b.channels["One"], Now: true, Duration: time.Hour})
-		if _, err := b.st.DB().Exec(`INSERT INTO recording_people (recording_id, person_id) VALUES (?, ?)`, r.ID, ben); err != nil {
-			t.Fatal(err)
-		}
+		b.guide("one 20:15 22:00 Film")
+		film := Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("20:15"), "Film"}}
+		r, _ := b.books(anna, film)
+		b.books(ben, film)
+		b.goTo("21:00")
 		for _, by := range []string{anna, ben} {
 			if err := b.s.SetPosition(b.Context(), by, r.ID, time.Minute); err != nil {
 				t.Fatal(err)
