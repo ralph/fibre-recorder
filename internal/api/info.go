@@ -17,7 +17,8 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) {
 		Protocols           []string `json:"protocols"`
 		WatchWhileRecording bool     `json:"watch_while_recording"`
 		RecordNow           bool     `json:"record_now"`
-		Events              bool     `json:"events"` // GET /api/v1/events
+		Events              bool     `json:"events"`    // GET /api/v1/events
+		Positions           bool     `json:"positions"` // PUT /api/v1/recordings/{id}/position
 	}
 	type limits struct {
 		MaxConcurrent      int   `json:"max_concurrent"`
@@ -39,7 +40,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) {
 		Version:      buildinfo.Version,
 		PublicURL:    cfg.PublicURL,
 		Exposure:     cfg.Exposure,
-		Capabilities: capabilities{Sources: []string{"m3u"}, Protocols: []string{"ts", "hls"}, WatchWhileRecording: true, RecordNow: true, Events: true},
+		Capabilities: capabilities{Sources: []string{"m3u"}, Protocols: []string{"ts", "hls"}, WatchWhileRecording: true, RecordNow: true, Events: true, Positions: true},
 		Limits: limits{
 			MaxConcurrent:      cfg.Recording.MaxConcurrent,
 			MaxDurationSeconds: int64(cfg.Recording.MaxDuration.Seconds()),

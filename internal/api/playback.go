@@ -27,6 +27,11 @@ func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusConflict, codeInvalidState, "the recording is being deleted")
 		return
 	}
+	position, err := s.Recordings.Position(r.Context(), by(r), rec.ID)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	// What is there is on the disk, whatever the state.
 	session, err := s.Playback.Create(playback.Recording{ID: rec.ID, Dir: rec.Dir}, caller(r).DeviceID)
 	switch {
@@ -49,7 +54,29 @@ func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt time.Time `json:"expires_at"`
 		Format    string    `json:"format"`
 		Live      bool      `json:"live"`
-	}{mediaPath + session.Token + "/" + playback.IndexFile, session.Expires.UTC(), "hls", session.Live})
+		Position  float64   `json:"position_seconds"`
+	}{mediaPath + session.Token + "/" + playback.IndexFile, session.Expires.UTC(), "hls", session.Live, position.Seconds()})
+}
+
+// setPosition keeps how far the caller has watched a recording (decision 55).
+func (s *server) setPosition(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Seconds *float64 `json:"seconds"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	if in.Seconds == nil {
+		problem(w, http.StatusBadRequest, codeInvalidRequest, "seconds is missing")
+		return
+	}
+	// Far out of range stays out of range, instead of wrapping around.
+	seconds := min(max(*in.Seconds, -1), 1e9)
+	if err := s.Recordings.SetPosition(r.Context(), by(r), r.PathValue("id"), time.Duration(seconds*float64(time.Second))); err != nil {
+		s.recordingError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // media serves the files of a playback session. Its token is in the path, so
