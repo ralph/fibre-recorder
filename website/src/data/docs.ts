@@ -53,6 +53,7 @@ export const docs = {
         title: 'Record and watch',
         body: [
           ['In Fibre Tuner, choose a programme in the guide, or record the channel you’re watching for a while. The recorder starts on time and follows the guide if the programme moves or runs late. Watch the recording in the app, even while it’s still running.'],
+          ['The recorder remembers how far you’ve watched, so you can carry on at the same place on your other devices. Everyone in the household has their own place. This needs Fibre Tuner 1.0.4 and Fibre Recorder 0.2.0, or later.'],
           ['Recordings are ordinary MP4 files in the folder you chose, so other players can open them as well.'],
         ],
       },
@@ -133,6 +134,7 @@ export const docs = {
         title: 'Aufnehmen und anschauen',
         body: [
           ['Wähl in Fibre Tuner eine Sendung im Programmguide aus, oder nimm den Sender, den du gerade schaust, eine Weile auf. Der Recorder fängt pünktlich an und folgt dem Guide, wenn die Sendung sich verschiebt oder überzieht. Die Aufnahme schaust du in der App, auch schon während sie läuft.'],
+          ['Der Recorder merkt sich, wie weit du geschaut hast. So schaust du auf deinen anderen Geräten an derselben Stelle weiter. Jede Person im Haushalt hat ihre eigene Stelle. Dafür brauchst du Fibre Tuner ab 1.0.4 und Fibre Recorder ab 0.2.0.'],
           ['Aufnahmen sind ganz normale MP4-Dateien in dem Ordner, den du gewählt hast. Andere Player öffnen sie also auch.'],
         ],
       },

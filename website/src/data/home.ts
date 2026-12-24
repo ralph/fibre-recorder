@@ -20,10 +20,10 @@ export const home = {
       steps: [
         { title: 'Choose', text: 'Tap a programme in Fibre Tuner’s guide, or record what you’re watching right now.' },
         { title: 'Record', text: 'The recorder fetches the stream itself, at home, at the right time. Your devices can sleep.' },
-        { title: 'Watch', text: 'On iPhone, iPad, Mac and Apple TV, even while it’s still recording.' },
+        { title: 'Watch', text: 'On iPhone, iPad, Mac and Apple TV, even while it’s still recording. Start on one device and carry on where you left off on another.' },
       ],
       link: 'More about Fibre Tuner',
-      needs: 'Works with Fibre Tuner 1.0.3 or later.',
+      needs: 'Works with Fibre Tuner 1.0.3 or later. To continue on another device, you need Fibre Tuner 1.0.4 and Fibre Recorder 0.2.0, or later.',
     },
     features: {
       title: 'Small, quiet, and yours.',
@@ -71,10 +71,10 @@ export const home = {
       steps: [
         { title: 'Auswählen', text: 'Tipp im Programmguide von Fibre Tuner auf eine Sendung, oder nimm auf, was du gerade schaust.' },
         { title: 'Aufnehmen', text: 'Der Recorder holt den Stream selbst, zu Hause, zur richtigen Zeit. Deine Geräte dürfen schlafen.' },
-        { title: 'Anschauen', text: 'Auf iPhone, iPad, Mac und Apple TV, auch schon während der Aufnahme.' },
+        { title: 'Anschauen', text: 'Auf iPhone, iPad, Mac und Apple TV, auch schon während der Aufnahme. Fang auf einem Gerät an und schau auf einem anderen an derselben Stelle weiter.' },
       ],
       link: 'Mehr über Fibre Tuner',
-      needs: 'Klappt mit Fibre Tuner ab Version 1.0.3.',
+      needs: 'Klappt mit Fibre Tuner ab Version 1.0.3. Zum Weiterschauen auf einem anderen Gerät brauchst du Fibre Tuner ab 1.0.4 und Fibre Recorder ab 0.2.0.',
     },
     features: {
       title: 'Klein, leise und deiner.',
