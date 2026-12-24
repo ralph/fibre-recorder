@@ -153,12 +153,12 @@ func (s *server) recordingError(w http.ResponseWriter, r *http.Request, err erro
 
 // secondsIn reads a number of seconds that can be absent. What is far out of
 // range stays out of range, instead of wrapping around.
-func secondsIn(n *int64) *time.Duration {
+func secondsIn[N int64 | float64](n *N) *time.Duration {
 	if n == nil {
 		return nil
 	}
-	const most = int64(1000 * time.Hour / time.Second)
-	d := time.Duration(min(max(*n, -1), most)) * time.Second
+	const most = 1001 * time.Hour / time.Second // more than anything allows
+	d := time.Duration(min(max(*n, -1), N(most)) * N(time.Second))
 	return &d
 }
 

@@ -94,6 +94,7 @@ func (s *server) routes() []route {
 		{"POST", "/api/v1/recordings/{id}/cancel", token, s.cancelRecording},
 		{"GET", "/api/v1/recordings/{id}/thumbnail", token, s.thumbnail},
 		{"POST", "/api/v1/recordings/{id}/playback", token, s.startPlayback},
+		{"PUT", "/api/v1/recordings/{id}/position", token, s.setPosition},
 		{"GET", mediaPath + "{session}/{file}", open, s.media},
 		{"GET", mediaPath + "{session}/{run}/{file}", open, s.media},
 	}

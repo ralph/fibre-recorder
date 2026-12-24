@@ -1045,7 +1045,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [url, expires_at, format, live]
+                required: [url, expires_at, format, live, position_seconds]
                 properties:
                   url:
                     type: string
@@ -1056,6 +1056,45 @@ paths:
                   expires_at: { type: string, format: date-time, description: "If it isn't used until then." }
                   format: { type: string, const: hls }
                   live: { type: boolean, description: The recording is still running. }
+                  position_seconds:
+                    type: number
+                    description: |
+                      How far the caller's person has watched it, on any of
+                      their devices (`PUT …/position`). 0: from the start.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/recordings/{id}/position:
+    put:
+      tags: [playback]
+      operationId: setPosition
+      summary: Keep how far a recording was watched
+      description: |
+        Each person has their own, the same on all of their devices; nobody
+        else sees it. The last one sent counts. Starting playback returns it.
+        It goes with the recording, and isn't an event.
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [seconds]
+              properties:
+                seconds:
+                  type: number
+                  minimum: 0
+                  maximum: 3600000
+                  description: "On the player's timeline, from the recording's start. 0 forgets it, as after watching to the end."
+      responses:
+        "204": { description: Kept. }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1231,13 +1270,14 @@ components:
         capabilities:
           type: object
           description: Only what works in this version; later versions switch more on.
-          required: [sources, protocols, watch_while_recording, record_now, events]
+          required: [sources, protocols, watch_while_recording, record_now, events, positions]
           properties:
             sources: { type: array, items: { type: string, enum: [m3u] } }
             protocols: { type: array, items: { type: string, enum: [ts, hls] } }
             watch_while_recording: { type: boolean }
             record_now: { type: boolean }
             events: { type: boolean, description: "`GET /api/v1/events` is there (decision 48)." }
+            positions: { type: boolean, description: "`PUT /api/v1/recordings/{id}/position` is there (decision 55)." }
         limits:
           type: object
           required: [max_concurrent, max_duration_seconds]

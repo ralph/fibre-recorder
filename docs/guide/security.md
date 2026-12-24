@@ -43,7 +43,7 @@ It runs as an ordinary user, without any privileges, and can write only to its t
 
 ## What it can't do
 
-- **Somebody with access to the data folder** has everything: the tokens, the playlists, the list of recordings. The same goes for your backups.
+- **Somebody with access to the data folder** has everything: the tokens, the playlists, the list of recordings, and how far each person has watched them. The same goes for your backups.
 - **Somebody with the admin token or a paired app** can delete recordings: all of them, or with `recording.separate = true` and a paired app only their own.
 - **`recording.separate`** keeps recordings apart in the app. In the recordings folder everybody who has access to it sees all files. And it can't hide that the recorder is busy: if there's no room for a recording, the app says that others are in the way, but not what.
 - **Updates** don't come by themselves, unless you let [`update.sh`](docker.md#updates) install them. ffmpeg is part of the image, so update it now and then even if you don't miss anything.

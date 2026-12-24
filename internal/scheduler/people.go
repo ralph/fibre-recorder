@@ -94,13 +94,16 @@ func want(ctx context.Context, tx *sql.Tx, id, by string) error {
 	return touch(ctx, tx, id)
 }
 
-// leave takes somebody off a recording that others want, too.
+// leave takes somebody off a recording that others want, too, and forgets
+// how far they have watched it.
 func leave(ctx context.Context, tx *sql.Tx, id, by string) error {
 	if err := touch(ctx, tx, id); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM recording_people WHERE recording_id = ? AND person_id = ?`, id, by)
-	return err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM recording_people WHERE recording_id = ? AND person_id = ?`, id, by); err != nil {
+		return err
+	}
+	return forgetPosition(ctx, tx, id, by)
 }
 
 // errShared is a change to a recording that others want as it is.

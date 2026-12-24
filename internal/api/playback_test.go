@@ -44,6 +44,7 @@ type playbackResp struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	Format    string    `json:"format"`
 	Live      bool      `json:"live"`
+	Position  *float64  `json:"position_seconds"`
 }
 
 func (f *fixture) play(t *testing.T, id, token string) playbackResp {
@@ -112,6 +113,41 @@ func TestPlayback(t *testing.T) {
 	if _, secret, _ := strings.Cut(strings.TrimSuffix(base, "/"), "/s/"); secret == "" || strings.Contains(f.logs.String(), secret) {
 		t.Error("the log has a session's token")
 	}
+}
+
+// Playing goes on where the same person left it, on any of their devices.
+func TestPosition(t *testing.T) {
+	f := newFixture(t, nil)
+	_, one, _ := f.withChannels(t)
+	id := f.withMedia(t, one, scheduler.StateDone, recorder.Completed, map[string]string{"index.m3u8": "index"})
+	_, tv := f.pair(t, "Anna")
+	_, phone := f.pair(t, "Ben")
+	path := "/api/v1/recordings/" + id + "/position"
+	at := func(token string) float64 {
+		t.Helper()
+		p := f.play(t, id, token).Position
+		if p == nil {
+			t.Fatal("no position_seconds")
+		}
+		return *p
+	}
+	if got := at(tv); got != 0 {
+		t.Errorf("not watched yet: %v", got)
+	}
+	if rec := f.do("PUT", path, tv, `{"seconds":754.25}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if a, b := at(tv), at(phone); a != 754.25 || b != 0 {
+		t.Errorf("Anna %v, Ben %v", a, b)
+	}
+	if rec := f.do("PUT", path, tv, `{"seconds":0}`); rec.Code != http.StatusNoContent || at(tv) != 0 {
+		t.Errorf("%d %s, %v", rec.Code, rec.Body, at(tv))
+	}
+	for _, body := range []string{`{}`, `{"seconds":-1}`, `{"seconds":-1e-10}`, `{"seconds":1e300}`, `{"seconds":"1"}`, `{"seconds":1,"at":2}`} {
+		wantProblem(t, f.do("PUT", path, tv, body), http.StatusBadRequest, "invalid_request")
+	}
+	wantProblem(t, f.do("PUT", "/api/v1/recordings/nope/position", tv, `{"seconds":1}`), http.StatusNotFound, "not_found")
+	wantProblem(t, f.do("PUT", path, "", `{"seconds":1}`), http.StatusUnauthorized, "unauthorized")
 }
 
 func TestNothingToPlay(t *testing.T) {
