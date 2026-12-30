@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ralph/fibre-recorder/internal/playback"
@@ -121,10 +122,17 @@ func writePlaylist(w http.ResponseWriter, r *http.Request, b []byte) {
 		return
 	}
 	h.Set("Content-Encoding", "gzip")
-	z := gzip.NewWriter(w)
+	z := gzipWriters.Get().(*gzip.Writer)
+	z.Reset(w)
 	z.Write(b)
 	z.Close()
+	z.Reset(io.Discard) // the pool doesn't keep the response
+	gzipWriters.Put(z)
 }
+
+// gzipWriters are used again: each takes about 1 MB, whatever it compresses,
+// and every player loads the playlist of a running recording again and again.
+var gzipWriters = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 
 func acceptsGzip(r *http.Request) bool {
 	for _, v := range strings.Split(strings.Join(r.Header.Values("Accept-Encoding"), ","), ",") {
