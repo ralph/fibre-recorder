@@ -242,6 +242,11 @@ func (g *grant) rewrite(b []byte, base *url.URL) []byte {
 		switch {
 		case line == "":
 		case strings.HasPrefix(line, "#"):
+			variant = strings.HasPrefix(line, "#EXT-X-STREAM-INF:")
+			if !strings.Contains(line, `URI="`) { // most lines: the regexp costs more than all the rest
+				lines[i] = line
+				continue
+			}
 			// Rendition and I-frame playlists are playlists; the rest (the
 			// init section, keys, parts) is media.
 			playlist := strings.HasPrefix(line, "#EXT-X-MEDIA:") || strings.HasPrefix(line, "#EXT-X-I-FRAME-STREAM-INF:") ||
@@ -250,7 +255,6 @@ func (g *grant) rewrite(b []byte, base *url.URL) []byte {
 				s := uriAttr.FindStringSubmatch(m)
 				return s[1] + `"` + g.local(base, s[2], playlist) + `"`
 			})
-			variant = strings.HasPrefix(line, "#EXT-X-STREAM-INF:")
 		default:
 			lines[i] = g.local(base, line, variant)
 			variant = false
