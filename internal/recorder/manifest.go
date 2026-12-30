@@ -254,27 +254,37 @@ const minTarget = 8
 // livePlaylist is an EVENT playlist over runs (spec §6.3). Players start at
 // its beginning: without EXT-X-START, AVPlayer begins with what is on now.
 func livePlaylist(runs []Run, ended bool) []byte {
-	target := minTarget
+	target, segments := minTarget, 0
 	for _, r := range runs {
+		segments += len(r.Segments)
 		for _, s := range r.Segments {
 			target = max(target, int(s.Duration+0.5))
 		}
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", target)
+	// It's written again with every new segment, and has thousands of them
+	// after a few hours: those are appended without fmt.
+	b := make([]byte, 0, 512+64*segments)
+	b = fmt.Appendf(b, "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", target)
 	for i, r := range runs {
 		if i > 0 {
-			b.WriteString("#EXT-X-DISCONTINUITY\n")
+			b = append(b, "#EXT-X-DISCONTINUITY\n"...)
 		}
-		fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s/%s\"\n#EXT-X-PROGRAM-DATE-TIME:%s\n", runName(r.Number), ffmpeg.InitFile, r.StartedAt.UTC().Format("2006-01-02T15:04:05.000Z"))
+		name := runName(r.Number)
+		b = fmt.Appendf(b, "#EXT-X-MAP:URI=\"%s/%s\"\n#EXT-X-PROGRAM-DATE-TIME:%s\n", name, ffmpeg.InitFile, r.StartedAt.UTC().Format("2006-01-02T15:04:05.000Z"))
 		for _, s := range r.Segments {
-			fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s/%s\n", s.Duration, runName(r.Number), s.Name)
+			b = append(b, "#EXTINF:"...)
+			b = strconv.AppendFloat(b, s.Duration, 'f', 6, 64)
+			b = append(b, ",\n"...)
+			b = append(b, name...)
+			b = append(b, '/')
+			b = append(b, s.Name...)
+			b = append(b, '\n')
 		}
 	}
 	if ended {
-		b.WriteString("#EXT-X-ENDLIST\n")
+		b = append(b, "#EXT-X-ENDLIST\n"...)
 	}
-	return []byte(b.String())
+	return b
 }
 
 // RemoveRuns deletes all captured runs and the live playlist.
