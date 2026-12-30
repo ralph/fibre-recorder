@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/ralph/fibre-recorder/internal/weburl"
@@ -371,6 +372,9 @@ func (l *latin1) Read(p []byte) (int, error) {
 }
 
 func clean(s string, max int) string {
+	if isClean(s, max) {
+		return s
+	}
 	s = strings.ToValidUTF8(strings.TrimSpace(s), "�")
 	s = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' {
@@ -386,6 +390,27 @@ func clean(s string, max int) string {
 		s = string([]rune(s)[:max])
 	}
 	return s
+}
+
+// isClean reports whether clean would return s as it is. Nearly every text of
+// a guide is like that, and the long way allocates several times for each.
+func isClean(s string, max int) bool {
+	n, space := 0, true // whether a space may not come next
+	for _, r := range s {
+		n++
+		switch {
+		case r == ' ':
+			if space {
+				return false
+			}
+			space = true
+			continue
+		case r < ' ', r == 0x7f, r == utf8.RuneError, r > 0x7f && unicode.IsSpace(r):
+			return false
+		}
+		space = false
+	}
+	return n <= max && !(space && n > 0)
 }
 
 func absHTTP(s string) string { return weburl.Abs(s, nil, maxURL) }

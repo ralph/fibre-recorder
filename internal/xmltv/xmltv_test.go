@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const sample = `<?xml version="1.0" encoding="UTF-8"?>
@@ -204,4 +205,21 @@ func TestRunLimit(t *testing.T) {
 	if err := Parse(strings.NewReader(ok), Handler{}); err != nil {
 		t.Errorf("%v", err)
 	}
+}
+
+// A text that isClean lets through is one that the long way wouldn't change.
+func FuzzIsClean(f *testing.F) {
+	for _, s := range []string{"", " ", "a", "a b", " a", "a ", "a  b", "a\tb", "a\nb", "a\x00b", "a\x7fb", "für", "a\u00a0b", "a\u2003b", "a\u0085b", "\xff", "a\ufffdb", "\u200b", "abcdefgh", "äöüäöüäöü", "äöüß äöü"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		const max = 8
+		if !isClean(s, max) {
+			return
+		}
+		if s != strings.Join(strings.Fields(s), " ") || !utf8.ValidString(s) || utf8.RuneCountInString(s) > max ||
+			strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+			t.Errorf("%q isn't clean", s)
+		}
+	})
 }
