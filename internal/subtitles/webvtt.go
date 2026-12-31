@@ -31,8 +31,7 @@ type File struct {
 }
 
 const (
-	maxCues = 20_000 // in one file
-	maxCue  = 4_000  // bytes of one text
+	maxCue = 4_000 // bytes of one text
 	// maxStyle is the most bytes of STYLE and REGION blocks.
 	maxStyle = 16_000
 )
@@ -78,7 +77,7 @@ func Parse(body []byte) (*File, error) {
 		}
 		c, ok := parseTimes(block.lines[i])
 		c.Text = strings.Join(block.lines[i+1:], "\n")
-		if !ok || c.Text == "" || len(c.Text) > maxCue || len(f.Cues) == maxCues {
+		if !ok || c.Text == "" || len(c.Text) > maxCue {
 			continue
 		}
 		c.Start, c.End = c.Start+shift, c.End+shift

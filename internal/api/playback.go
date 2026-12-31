@@ -56,7 +56,7 @@ func (s *server) startPlayback(w http.ResponseWriter, r *http.Request) {
 		Format    string    `json:"format"`
 		Live      bool      `json:"live"`
 		Position  float64   `json:"position_seconds"`
-	}{mediaPath + session.Token + "/" + playback.IndexFile, session.Expires.UTC(), "hls", session.Live, position.Seconds()})
+	}{mediaPath + session.Token + "/" + session.Playlist, session.Expires.UTC(), "hls", session.Live, position.Seconds()})
 }
 
 // setPosition keeps how far the caller has watched a recording (decision 55).
@@ -87,9 +87,10 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		http.NewResponseController(w).SetWriteDeadline(time.Unix(1, 0))
 	})
 	var list []byte
+	isList := path.Ext(name) == ".m3u8"
 	if err == nil {
 		defer f.Close()
-		if name == playback.IndexFile {
+		if isList {
 			list, err = io.ReadAll(f)
 		}
 	}
@@ -102,11 +103,15 @@ func (s *server) media(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store") // neither what's in it nor its URL
-	if name == playback.IndexFile {
+	if isList {
 		writePlaylist(w, r, list)
 		return
 	}
-	w.Header().Set("Content-Type", "video/mp4")
+	kind := "video/mp4"
+	if path.Ext(name) == ".vtt" {
+		kind = "text/vtt; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", kind)
 	http.ServeContent(w, r, "", f.Modified, f)
 }
 

@@ -557,7 +557,7 @@ func TestRecovers(t *testing.T) {
 		leave(".finalize/recording.mp4", ".finalize/run1.m3u8")
 		check("while joining", 1)
 		os.Remove(filepath.Join(dir, IndexFile))
-		leave("part1.mp4", "part2.mp4", ".recording.json.123.tmp")
+		leave("part1.mp4", "part2.mp4", "part1.de.vtt", "subtitles.de.m3u8", MasterFile, ".recording.json.123.tmp")
 		check("before the index", 2)
 		os.Remove(filepath.Join(dir, ThumbnailFile))
 		leave(".thumbnail.jpg")

@@ -71,11 +71,19 @@ type trackJSON struct {
 }
 
 type partJSON struct {
-	File            string      `json:"file"`
-	StartedAt       time.Time   `json:"started_at"`
-	DurationSeconds float64     `json:"duration_seconds"`
-	Bytes           int64       `json:"bytes"`
-	Tracks          []trackJSON `json:"tracks"`
+	File            string          `json:"file"`
+	StartedAt       time.Time       `json:"started_at"`
+	DurationSeconds float64         `json:"duration_seconds"`
+	Bytes           int64           `json:"bytes"`
+	Tracks          []trackJSON     `json:"tracks"`
+	Subtitles       []subtitlesJSON `json:"subtitles"`
+}
+
+type subtitlesJSON struct {
+	File     string `json:"file"`
+	Name     string `json:"name,omitempty"`
+	Language string `json:"language,omitempty"`
+	Forced   bool   `json:"forced"`
 }
 
 type eventJSON struct {
@@ -111,7 +119,10 @@ func toTracksJSON(tracks []recorder.Track) []trackJSON {
 func toPartsJSON(parts []finalize.Part) []partJSON {
 	out := make([]partJSON, len(parts))
 	for i, p := range parts {
-		out[i] = partJSON{File: p.File, StartedAt: p.StartedAt, DurationSeconds: p.Seconds, Bytes: p.Bytes, Tracks: toTracksJSON(p.Tracks)}
+		out[i] = partJSON{File: p.File, StartedAt: p.StartedAt, DurationSeconds: p.Seconds, Bytes: p.Bytes, Tracks: toTracksJSON(p.Tracks), Subtitles: make([]subtitlesJSON, len(p.Subtitles))}
+		for j, s := range p.Subtitles {
+			out[i].Subtitles[j] = subtitlesJSON{s.File, s.Name, s.Language, s.Forced}
+		}
 	}
 	return out
 }
