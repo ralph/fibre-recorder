@@ -144,6 +144,39 @@ func TestSubtitlesUnreadable(t *testing.T) {
 	})
 }
 
+// A recording is finished without its subtitles if they can't be put there.
+func TestSubtitlesFail(t *testing.T) {
+	t.Parallel()
+	bench(t, func(t *testing.T, dir string, f *Finalizer, tools *fakeTools) {
+		german := subtitles.Info{Language: "de"}
+		subtitle(t, dir, 1, map[subtitles.Info][]subtitles.Cue{german: {cue(1, 2, "a")}}, german)
+		tools.laidOut = func() { // something is in the way
+			if err := os.Mkdir(filepath.Join(dir, MasterFile), 0o755); err != nil {
+				t.Error(err)
+			}
+		}
+		if info, err := f.Run(t.Context(), job(dir)); err != nil || info.Parts[0].Subtitles != nil || len(tools.joins) != 1 {
+			t.Errorf("%+v, %v", info, err)
+		}
+		if got := files(t, dir); got != "index.m3u8 master.m3u8 recording.json recording.mp4 runs" {
+			t.Errorf("files: %s", got)
+		}
+	})
+}
+
+func TestReadUpTo(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x")
+	if err := os.WriteFile(path, []byte("1234"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readUpTo(path, 4); err != nil || len(b) != 4 {
+		t.Error(b, err)
+	}
+	if _, err := readUpTo(path, 3); err == nil {
+		t.Error("it was read")
+	}
+}
+
 // Channels don't send their style with each segment.
 func TestSubtitleStyle(t *testing.T) {
 	dir := t.TempDir()

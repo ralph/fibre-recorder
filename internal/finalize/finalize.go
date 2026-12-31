@@ -194,26 +194,25 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 		}
 		parts = append(parts, p)
 	}
-	subs, more, err := f.subtitles(work, parts)
+	for _, p := range parts {
+		if err := move(ctx, work, job.Dir, p.File); err != nil {
+			return Info{}, err
+		}
+	}
+	subs, err := f.addSubtitles(ctx, filepath.Join(work, "subtitles"), job.Dir, parts)
+	if ctx.Err() != nil {
+		return Info{}, ctx.Err()
+	}
 	if err != nil {
 		// A recording is never held up by its subtitles.
 		f.Log.Error("the recording gets no subtitles", "dir", job.Dir, "error", err)
-		subs, more = make([][]Subtitles, len(parts)), nil
+		subs = make([][]Subtitles, len(parts))
 	}
 	info := job.Info
 	info.Version, info.Parts = infoVersion, nil
-	var files []string
 	for i, p := range parts {
 		p.Subtitles = subs[i]
-		info.Parts, files = append(info.Parts, p.Part), append(files, p.File)
-	}
-	for _, name := range append(files, more...) {
-		if ctx.Err() != nil { // moving waits for the disk
-			return Info{}, ctx.Err()
-		}
-		if err := fsutil.MoveDurably(filepath.Join(work, name), filepath.Join(job.Dir, name), fileMode); err != nil {
-			return Info{}, err
-		}
+		info.Parts = append(info.Parts, p.Part)
 	}
 	b, err := json.MarshalIndent(info, "", "  ")
 	if err != nil {
@@ -223,6 +222,14 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 		return Info{}, err
 	}
 	return info, fsutil.ReplaceDurably(filepath.Join(job.Dir, IndexFile), index(parts), fileMode)
+}
+
+// move moves a finished file.
+func move(ctx context.Context, from, to, name string) error {
+	if ctx.Err() != nil { // it waits for the disk
+		return ctx.Err()
+	}
+	return fsutil.MoveDurably(filepath.Join(from, name), filepath.Join(to, name), fileMode)
 }
 
 var tmpFile = regexp.MustCompile(`^\..+\.tmp$`) // of fsutil

@@ -2,6 +2,7 @@ package finalize
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,11 +27,37 @@ type Subtitles struct {
 	File string `json:"file"`
 }
 
+// maxSubtitles is how many bytes of subtitles are read for one recording:
+// they are in memory together. An hour in one language has about 100 kB.
+const maxSubtitles = 32_000_000
+
 // track is a subtitle track of the whole recording. Tracks that say the same
 // about themselves are told apart by their order.
 type track struct {
 	subtitles.Info
 	nth int
+}
+
+// addSubtitles puts the recording's subtitles into the folder dir, and returns
+// each part's. If that fails, it leaves nothing behind that takes up space.
+func (f *Finalizer) addSubtitles(ctx context.Context, work, dir string, parts []joined) ([][]Subtitles, error) {
+	defer os.RemoveAll(work)
+	if err := os.Mkdir(work, 0o755); err != nil {
+		return nil, err
+	}
+	subs, files, err := f.subtitles(work, parts)
+	if err != nil {
+		return nil, err
+	}
+	for i, name := range files { // the master is the last one
+		if err := move(ctx, work, dir, name); err != nil {
+			for _, name := range files[:i] {
+				os.Remove(filepath.Join(dir, name))
+			}
+			return nil, err
+		}
+	}
+	return subs, nil
 }
 
 // subtitles makes the recording's subtitles in the folder work: a WebVTT file
@@ -78,6 +105,7 @@ func (f *Finalizer) subtitles(work string, parts []joined) (subs [][]Subtitles, 
 // collect reads the runs' subtitles and puts them on their parts' time. It
 // returns the tracks that have any, and each part's.
 func (f *Finalizer) collect(parts []joined) (tracks []track, texts []map[track]*subtitles.File) {
+	left := int64(maxSubtitles)
 	for _, p := range parts {
 		of := map[track]*subtitles.File{}
 		texts = append(texts, of)
@@ -87,7 +115,8 @@ func (f *Finalizer) collect(parts []joined) (tracks []track, texts []map[track]*
 			for _, s := range r.Subtitles {
 				t := track{s.Info, seen[s.Info]}
 				seen[s.Info]++
-				b, err := os.ReadFile(filepath.Join(r.Dir, filepath.Base(s.File)))
+				b, err := readUpTo(filepath.Join(r.Dir, filepath.Base(s.File)), left)
+				left -= int64(len(b))
 				if errors.Is(err, fs.ErrNotExist) {
 					continue // it had nothing to show
 				}
@@ -117,6 +146,16 @@ func (f *Finalizer) collect(parts []joined) (tracks []track, texts []map[track]*
 		}
 	}
 	return tracks, texts
+}
+
+// readUpTo reads a file that has at most limit bytes.
+func readUpTo(path string, limit int64) ([]byte, error) {
+	if fi, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if fi.Size() > limit {
+		return nil, fmt.Errorf("%d bytes are too many", fi.Size())
+	}
+	return os.ReadFile(path)
 }
 
 // appendMedia adds a track to the master playlist: it's off until somebody
