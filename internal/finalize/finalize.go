@@ -173,7 +173,7 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 		return Info{}, ErrNoMedia
 	}
 	work := filepath.Join(job.Dir, workDir)
-	if err := removeRest(job.Dir, work); err != nil {
+	if err := errors.Join(os.RemoveAll(work), removeRest(job.Dir)); err != nil {
 		return Info{}, err
 	}
 	if err := f.space(job.Dir, runs); err != nil {
@@ -185,24 +185,34 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 	defer os.RemoveAll(work)
 
 	groups := group(runs)
-	info := job.Info
-	info.Version, info.Parts = infoVersion, nil
-	var layouts []ffmpeg.Layout
+	var parts []joined
 	for i, g := range groups {
 		name := partName(i, len(groups))
-		part, layout, err := f.join(ctx, work, name, g)
+		p, err := f.join(ctx, work, name, g)
 		if err != nil {
 			return Info{}, fmt.Errorf("%s: %w", name, err)
 		}
-		info.Parts, layouts = append(info.Parts, part), append(layouts, layout)
+		parts = append(parts, p)
 	}
-	for _, p := range info.Parts {
-		if ctx.Err() != nil { // moving waits for the disk
-			return Info{}, ctx.Err()
-		}
-		if err := fsutil.MoveDurably(filepath.Join(work, p.File), filepath.Join(job.Dir, p.File), fileMode); err != nil {
+	for _, p := range parts {
+		if err := move(ctx, work, job.Dir, p.File); err != nil {
 			return Info{}, err
 		}
+	}
+	subs, err := f.addSubtitles(ctx, filepath.Join(work, "subtitles"), job.Dir, parts)
+	if ctx.Err() != nil {
+		return Info{}, ctx.Err()
+	}
+	if err != nil {
+		// A recording is never held up by its subtitles.
+		f.Log.Error("the recording gets no subtitles", "dir", job.Dir, "error", err)
+		subs = make([][]Subtitles, len(parts))
+	}
+	info := job.Info
+	info.Version, info.Parts = infoVersion, nil
+	for i, p := range parts {
+		p.Subtitles = subs[i]
+		info.Parts = append(info.Parts, p.Part)
 	}
 	b, err := json.MarshalIndent(info, "", "  ")
 	if err != nil {
@@ -211,24 +221,28 @@ func (f *Finalizer) try(ctx context.Context, job Job) (Info, error) {
 	if err := fsutil.ReplaceDurably(filepath.Join(job.Dir, InfoFile), append(b, '\n'), fileMode); err != nil {
 		return Info{}, err
 	}
-	return info, fsutil.ReplaceDurably(filepath.Join(job.Dir, IndexFile), index(info.Parts, layouts), fileMode)
+	return info, fsutil.ReplaceDurably(filepath.Join(job.Dir, IndexFile), index(parts), fileMode)
 }
 
-// restName is a part, or a temporary file of fsutil.
-var restName = regexp.MustCompile(`^(recording|part[0-9]+)\.mp4$|^\..+\.tmp$`)
+// move moves a finished file.
+func move(ctx context.Context, from, to, name string) error {
+	if ctx.Err() != nil { // it waits for the disk
+		return ctx.Err()
+	}
+	return fsutil.MoveDurably(filepath.Join(from, name), filepath.Join(to, name), fileMode)
+}
+
+var tmpFile = regexp.MustCompile(`^\..+\.tmp$`) // of fsutil
 
 // removeRest deletes the files of a try that didn't get to the index. The
 // runs are still there, and the files would take up the space for new ones.
-func removeRest(dir, work string) error {
-	if err := os.RemoveAll(work); err != nil {
-		return err
-	}
+func removeRest(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if restName.MatchString(e.Name()) {
+		if IsMedia(e.Name()) || tmpFile.MatchString(e.Name()) {
 			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
 				return err
 			}
@@ -264,11 +278,20 @@ func group(runs []recorder.Run) (groups [][]recorder.Run) {
 	return groups
 }
 
+// joined is a part, and what it was made from.
+type joined struct {
+	Part
+	layout  ffmpeg.Layout
+	runs    []recorder.Run
+	lengths []time.Duration // of the runs, in the part's file
+}
+
 // join makes one file from runs and checks that everything is in there.
-func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder.Run) (part Part, layout ffmpeg.Layout, err error) {
+func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder.Run) (joined, error) {
 	var in []ffmpeg.Run
 	var bytes, samples int64
 	var length time.Duration // the runs one after the other
+	var lengths []time.Duration
 	for _, r := range runs {
 		bytes += r.Bytes()
 	}
@@ -278,11 +301,11 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 	for _, r := range runs {
 		dir, err := filepath.Rel(work, r.Dir)
 		if err != nil {
-			return part, layout, err
+			return joined{}, err
 		}
 		init, err := os.ReadFile(filepath.Join(r.Dir, ffmpeg.InitFile))
 		if err != nil {
-			return part, layout, err
+			return joined{}, err
 		}
 		run := ffmpeg.Run{Dir: dir}
 		var files []ffmpeg.File
@@ -292,36 +315,38 @@ func (f *Finalizer) join(ctx context.Context, work, name string, runs []recorder
 		}
 		media, err := f.Tools.Measure(ctx, init, files)
 		if err != nil {
-			return part, layout, fmt.Errorf("run %d: %w", r.Number, err)
+			return joined{}, fmt.Errorf("run %d: %w", r.Number, err)
 		}
 		run.Length = media.End
 		in = append(in, run)
-		samples, length = samples+media.Samples, length+media.End
+		samples, length, lengths = samples+media.Samples, length+media.End, append(lengths, media.End)
 	}
 	tracks := runs[0].Tracks
 	if err := f.Tools.Join(ctx, work, in, hasVideo(tracks), name); err != nil {
-		return part, layout, err
+		return joined{}, err
 	}
 
 	path := filepath.Join(work, name)
 	fi, err := os.Stat(path)
 	if err != nil {
-		return part, layout, err
+		return joined{}, err
 	}
-	if layout, err = f.Tools.Layout(ctx, path); err != nil {
-		return part, layout, err
+	layout, err := f.Tools.Layout(ctx, path)
+	if err != nil {
+		return joined{}, err
 	}
 	if !slices.EqualFunc(tracks, layout.Streams, func(t recorder.Track, s ffmpeg.Stream) bool { return t.Type == s.Type && t.Codec == s.Codec }) {
-		return part, layout, fmt.Errorf("the file's tracks aren't the recorded ones: %+v", layout.Streams)
+		return joined{}, fmt.Errorf("the file's tracks aren't the recorded ones: %+v", layout.Streams)
 	}
 	if missing := samples - layout.Samples; missing > 0 {
-		return part, layout, fmt.Errorf("%d of %d pictures and audio frames are missing in the file", missing, samples)
+		return joined{}, fmt.Errorf("%d of %d pictures and audio frames are missing in the file", missing, samples)
 	}
 	got := layout.Duration()
 	if (got - length).Abs() > max(time.Second, length/50) {
-		return part, layout, fmt.Errorf("the file is %v long instead of %v", got, length)
+		return joined{}, fmt.Errorf("the file is %v long instead of %v", got, length)
 	}
-	return Part{File: name, StartedAt: runs[0].StartedAt, Seconds: got.Seconds(), Bytes: fi.Size(), Tracks: tracks}, layout, nil
+	part := Part{File: name, StartedAt: runs[0].StartedAt, Seconds: got.Seconds(), Bytes: fi.Size(), Tracks: tracks}
+	return joined{part, layout, runs, lengths}, nil
 }
 
 func hasVideo(tracks []recorder.Track) bool {
@@ -392,8 +417,8 @@ func partName(i, n int) string {
 	return fmt.Sprintf("part%d.mp4", i+1)
 }
 
-var isPart = regexp.MustCompile(`^(recording|part[0-9]+)\.mp4$`)
+var isMedia = regexp.MustCompile(`^(recording|part[0-9]+)(\.mp4|(\.[a-z0-9-]+)+\.vtt)$|^subtitles(\.[a-z0-9-]+)+\.m3u8$|^master\.m3u8$`)
 
-// IsPart reports whether a file in a recording's folder is one of its video
-// files, by its name.
-func IsPart(name string) bool { return isPart.MatchString(name) }
+// IsMedia reports whether a file in a recording's folder is one of its video
+// or subtitle files, or a playlist other than the index, by its name.
+func IsMedia(name string) bool { return isMedia.MatchString(name) }

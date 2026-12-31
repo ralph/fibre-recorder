@@ -75,3 +75,13 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestTidy(t *testing.T) {
+	cue := func(from, to time.Duration, text string) Cue {
+		return Cue{Start: from * time.Second, End: to * time.Second, Text: text}
+	}
+	got := Tidy([]Cue{cue(5, 6, "a"), cue(1, 2, "a"), cue(1, 3, "b"), cue(2, 4, "a"), cue(1, 2, "a")})
+	if want := []Cue{cue(1, 4, "a"), cue(1, 3, "b"), cue(5, 6, "a")}; !slices.Equal(got, want) {
+		t.Errorf("%v", got)
+	}
+}

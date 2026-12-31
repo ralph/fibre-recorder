@@ -54,7 +54,7 @@ The same cues, as a subtitle playlist that grows with the picture's. Until then,
 
 ## Check on devices
 
-A synthetic recording of 2 h in two parts: one `.vtt` per part is enough in both simulators, and short segments made no difference. Still open: the same on a real iPhone and Apple TV, before the release. If it fails there, only finalize's output changes.
+A synthetic recording of 2 h in two parts: one `.vtt` per part is enough in both simulators, and short segments made no difference. A folder that finalize wrote from three runs in two parts plays in AVPlayer on a Mac: subtitles off at first, each cue within 0.05 s of its place in the files. Still open: the same on a real iPhone and Apple TV, before the release. If it fails there, only finalize's output changes.
 
 ## Done when
 

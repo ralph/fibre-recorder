@@ -93,12 +93,22 @@ func TestPlayback(t *testing.T) {
 	}
 	wantProblem(t, f.do("GET", p.URL, "", "", from("203.0.113.7:50000")), http.StatusForbidden, "public_address_refused")
 
-	finished := f.withMedia(t, two, scheduler.StateDone, recorder.Completed, map[string]string{"index.m3u8": "index", "recording.mp4": "video", "thumbnail.jpg": "picture"})
+	finished := f.withMedia(t, two, scheduler.StateDone, recorder.Completed, map[string]string{"index.m3u8": "index", "recording.mp4": "video", "thumbnail.jpg": "picture",
+		"master.m3u8": "master", "subtitles.de.m3u8": "list", "recording.de.vtt": "WEBVTT"})
 	if p = f.play(t, finished, f.admin); p.Live {
 		t.Errorf("%+v", p)
 	}
-	if rec = f.do("GET", strings.TrimSuffix(p.URL, "index.m3u8")+"recording.mp4", "", ""); rec.Code != http.StatusOK || rec.Body.String() != "video" {
-		t.Errorf("%d %s", rec.Code, rec.Body)
+	files, ok := strings.CutSuffix(p.URL, "master.m3u8")
+	if !ok {
+		t.Errorf("%+v", p)
+	}
+	for name, want := range map[string]string{
+		"master.m3u8": "application/vnd.apple.mpegurl master", "index.m3u8": "application/vnd.apple.mpegurl index", "subtitles.de.m3u8": "application/vnd.apple.mpegurl list",
+		"recording.de.vtt": "text/vtt; charset=utf-8 WEBVTT", "recording.mp4": "video/mp4 video",
+	} {
+		if rec = f.do("GET", files+name, "", ""); rec.Code != http.StatusOK || rec.Header().Get("Content-Type")+" "+rec.Body.String() != want {
+			t.Errorf("%s: %d %v %s", name, rec.Code, rec.Header(), rec.Body)
+		}
 	}
 	rec = f.do("GET", "/api/v1/recordings/"+finished+"/thumbnail", f.admin, "")
 	if rec.Code != http.StatusOK || rec.Body.String() != "picture" || rec.Header().Get("Content-Type") != "image/jpeg" {

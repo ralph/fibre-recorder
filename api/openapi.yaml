@@ -1051,7 +1051,9 @@ paths:
                     type: string
                     description: |
                       The playlist, as a path on the address this request went
-                      to. The files named in the recording's `parts` are next
+                      to. With subtitles, it's an HLS master playlist that
+                      offers them, off by default; a recording that is
+                      still running has none yet. The files named in the recording's `parts` are next
                       to it, for downloads and players without HLS.
                   expires_at: { type: string, format: date-time, description: "If it isn't used until then." }
                   format: { type: string, const: hls }
@@ -1105,9 +1107,9 @@ paths:
     get:
       tags: [playback]
       operationId: getMedia
-      summary: A session's playlist or video file
+      summary: A session's playlist, video or subtitle file
       description: |
-        `index.m3u8`, or a video file. Video files take `Range` and
+        A playlist (`.m3u8`), subtitles (`.vtt`), or a video file. Video files take `Range` and
         `If-Range`. `HEAD` works as well.
       security: []
       parameters:
@@ -1463,13 +1465,24 @@ components:
               description: "The video files, one per format. Empty until they're made."
               items:
                 type: object
-                required: [file, started_at, duration_seconds, bytes, tracks]
+                required: [file, started_at, duration_seconds, bytes, tracks, subtitles]
                 properties:
                   file: { type: string }
                   started_at: { type: string, format: date-time }
                   duration_seconds: { type: number }
                   bytes: { type: integer }
                   tracks: { type: array, items: { $ref: "#/components/schemas/Track" } }
+                  subtitles:
+                    type: array
+                    description: WebVTT files with the part's subtitles, on its time. Players that use the playlist needn't care.
+                    items:
+                      type: object
+                      required: [file, forced]
+                      properties:
+                        file: { type: string }
+                        name: { type: string, description: What the channel calls them. }
+                        language: { type: string, description: "As the channel has it, e.g. `de`." }
+                        forced: { type: boolean, description: Only for what isn't in the language of the sound. }
             events:
               type: array
               description: What happened, oldest first.
@@ -1503,6 +1516,7 @@ components:
       content:
         application/vnd.apple.mpegurl: {}
         video/mp4: {}
+        text/vtt: {}
     Ready:
       description: Readiness, naming failing checks only.
       content:

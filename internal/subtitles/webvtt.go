@@ -6,6 +6,7 @@ package subtitles
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -31,8 +32,7 @@ type File struct {
 }
 
 const (
-	maxCues = 20_000 // in one file
-	maxCue  = 4_000  // bytes of one text
+	maxCue = 4_000 // bytes of one text
 	// maxStyle is the most bytes of STYLE and REGION blocks.
 	maxStyle = 16_000
 )
@@ -78,7 +78,7 @@ func Parse(body []byte) (*File, error) {
 		}
 		c, ok := parseTimes(block.lines[i])
 		c.Text = strings.Join(block.lines[i+1:], "\n")
-		if !ok || c.Text == "" || len(c.Text) > maxCue || len(f.Cues) == maxCues {
+		if !ok || c.Text == "" || len(c.Text) > maxCue {
 			continue
 		}
 		c.Start, c.End = c.Start+shift, c.End+shift
@@ -194,4 +194,32 @@ func appendTime(b []byte, d time.Duration) []byte {
 // says so to players that would guess.
 func Header(style string) []byte {
 	return []byte("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n\n" + style)
+}
+
+// Format writes the whole file, with times as Header says.
+func (f *File) Format() []byte {
+	b := Header(f.Style)
+	for _, c := range f.Cues {
+		b = AppendCue(b, c)
+	}
+	return b
+}
+
+// Tidy sorts cues and puts together what belongs together: channels cut a
+// text in two where their segments end, or send it with each segment that
+// it's shown in.
+func Tidy(cues []Cue) (out []Cue) {
+	const same = 20 * time.Millisecond // rounding
+	slices.SortStableFunc(cues, func(a, b Cue) int { return cmp.Compare(a.Start, b.Start) })
+	last := map[[2]string]int{} // where the last one with a text is
+	for _, c := range cues {
+		key := [2]string{c.Text, c.Settings}
+		if i, ok := last[key]; ok && c.Start <= out[i].End+same {
+			out[i].End = max(out[i].End, c.End)
+			continue
+		}
+		last[key] = len(out)
+		out = append(out, c)
+	}
+	return out
 }

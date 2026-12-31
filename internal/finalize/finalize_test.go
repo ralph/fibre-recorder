@@ -557,7 +557,7 @@ func TestRecovers(t *testing.T) {
 		leave(".finalize/recording.mp4", ".finalize/run1.m3u8")
 		check("while joining", 1)
 		os.Remove(filepath.Join(dir, IndexFile))
-		leave("part1.mp4", "part2.mp4", ".recording.json.123.tmp")
+		leave("part1.mp4", "part2.mp4", "part1.de.vtt", "subtitles.de.m3u8", MasterFile, ".recording.json.123.tmp")
 		check("before the index", 2)
 		os.Remove(filepath.Join(dir, ThumbnailFile))
 		leave(".thumbnail.jpg")
@@ -706,14 +706,14 @@ func TestFolder(t *testing.T) {
 }
 
 // What is served is what's written.
-func TestIsPart(t *testing.T) {
-	for _, name := range []string{partName(0, 1), partName(0, 2), partName(11, 12)} {
-		if !IsPart(name) {
+func TestIsMedia(t *testing.T) {
+	for _, name := range []string{partName(0, 1), partName(0, 2), partName(11, 12), MasterFile} {
+		if !IsMedia(name) {
 			t.Errorf("%s isn't served", name)
 		}
 	}
-	for _, name := range []string{"", "part.mp4", "part1.mp4/", "recording.json", "xrecording.mp4", ThumbnailFile, IndexFile} {
-		if IsPart(name) {
+	for _, name := range []string{"", "part.mp4", "part1.mp4/", "recording.json", "xrecording.mp4", "recording.vtt", "x.de.vtt", "recording.de.vtt/x", "recording.../x.vtt", "subtitles.m3u8", ThumbnailFile, IndexFile} {
+		if IsMedia(name) {
 			t.Errorf("%q is served", name)
 		}
 	}

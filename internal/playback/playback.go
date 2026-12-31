@@ -33,7 +33,7 @@ const (
 	MaxSessions = 1000
 )
 
-// IndexFile is the playlist of every session.
+// IndexFile is the playlist of the video, in every session.
 const IndexFile = finalize.IndexFile
 
 var (
@@ -84,6 +84,9 @@ type Session struct {
 	Token   string // a secret
 	Expires time.Time
 	Live    bool // it's still being recorded: the playlist grows
+	// Playlist is the file to play: IndexFile, or the master playlist if
+	// there are subtitles.
+	Playlist string
 }
 
 // Create starts a session for the paired device, or the admin if that's "".
@@ -97,7 +100,7 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 	if err := s.add(key, n, now); err != nil {
 		return Session{}, err
 	}
-	runs, live, err := s.look(r.Dir)
+	list, runs, live, err := s.look(r.Dir)
 	s.mu.Lock()
 	n.runs = runs
 	if err == nil {
@@ -116,7 +119,7 @@ func (s *Sessions) Create(r Recording, device string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	return Session{Token: token, Expires: now.Add(idle), Live: live}, nil
+	return Session{Token: token, Expires: now.Add(idle), Live: live, Playlist: list}, nil
 }
 
 func (s *Sessions) add(key [sha256.Size]byte, n *session, now time.Time) error {
@@ -145,30 +148,35 @@ func (s *Sessions) refused(n *session) error {
 }
 
 // look finds out what there is to play in a recording's folder: its runs, or
-// the finished files.
-func (s *Sessions) look(dir string) (runs, live bool, err error) {
+// the finished files, and by which playlist.
+func (s *Sessions) look(dir string) (list string, runs, live bool, err error) {
 	root, err := s.open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, false, ErrNoMedia
+		return "", false, false, ErrNoMedia
 	}
 	if err != nil {
-		return false, false, err
+		return "", false, false, err
 	}
 	defer root.Close()
 	if _, err := root.Stat(finalize.IndexFile); err == nil {
-		return false, false, nil
+		if _, err := root.Stat(finalize.MasterFile); err == nil {
+			return finalize.MasterFile, false, false, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", false, false, err
+		}
+		return IndexFile, false, false, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, false, err
+		return "", false, false, err
 	}
 	b, err := root.ReadFile(recorder.LiveFile)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, false, err
+		return "", false, false, err
 	}
 	media, ended := recorder.LiveState(b)
 	if !media {
-		return false, false, ErrNoMedia
+		return "", false, false, ErrNoMedia
 	}
-	return true, !ended, nil
+	return IndexFile, true, !ended, nil
 }
 
 // open opens a recording's folder. Nothing outside of it can be reached
@@ -278,7 +286,7 @@ func (s *Sessions) File(token, name string, stop func()) (*File, error) {
 	}
 	run, isRun := recorder.RunFile(name)
 	switch {
-	case finalize.IsPart(name):
+	case finalize.IsMedia(name):
 	case name == IndexFile:
 		if n.runs {
 			name = recorder.LiveFile

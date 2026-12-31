@@ -43,6 +43,7 @@ type Part struct {
 	Seconds   float64          `json:"seconds"`
 	Bytes     int64            `json:"bytes"`
 	Tracks    []recorder.Track `json:"tracks"`
+	Subtitles []Subtitles      `json:"subtitles,omitempty"`
 }
 
 func (p Part) duration() time.Duration { return time.Duration(p.Seconds * float64(time.Second)) }
