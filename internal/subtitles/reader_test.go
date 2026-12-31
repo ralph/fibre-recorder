@@ -148,3 +148,19 @@ func TestReaderHangs(t *testing.T) {
 		}
 	})
 }
+
+// The header may be a file of its own (RFC 8216, 3.5).
+func TestReaderHeader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := streams.NewServer(t), playlist(3)
+		for i := range p.Segments {
+			p.Segments[i].Init = []byte("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00.000,MPEGTS:900000")
+			p.Segments[i].Data = p.Segments[i].Data[len("WEBVTT\n\n"):]
+		}
+		p.Publish(3)
+		s.AddHLS("subs", p)
+		if texts, failed := read(t, s, time.Minute); !slices.Equal(texts, numbers(0, 2)) || failed != nil {
+			t.Errorf("got %v, failed with %v", texts, failed)
+		}
+	})
+}

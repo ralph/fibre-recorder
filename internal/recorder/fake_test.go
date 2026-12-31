@@ -153,8 +153,9 @@ func (p *fakeProxy) Grant(_ []byte, header http.Header) (string, func()) {
 
 // fakeCutter is stage A: each chunk is a piece of its own.
 type fakeCutter struct {
-	dir  string
-	done chan struct{}
+	dir   string
+	clock ffmpeg.Clock
+	done  chan struct{}
 
 	mu     sync.Mutex
 	once   sync.Once
@@ -198,7 +199,7 @@ func (c *fakeCutter) Pieces() ([]ffmpeg.Piece, error) {
 }
 
 func (c *fakeCutter) Grew() bool            { return false }
-func (c *fakeCutter) Clock() ffmpeg.Clock   { return nil }
+func (c *fakeCutter) Clock() ffmpeg.Clock   { return c.clock }
 func (c *fakeCutter) Finish()               { c.once.Do(func() { close(c.done) }) }
 func (c *fakeCutter) Done() <-chan struct{} { return c.done }
 func (c *fakeCutter) Err() error            { return c.err }

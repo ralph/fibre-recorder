@@ -186,17 +186,23 @@ func audioOnly(v hls.Variant) bool {
 	return true
 }
 
-// sameVariant finds a variant again after a reconnect, whatever its URI and
-// its subtitles.
-func sameVariant(vs []hls.Variant, pin hls.Variant) (hls.Variant, bool) {
+// sameVariant finds a variant again after a reconnect, whatever its URI. If
+// there are several, or its subtitles have changed, the one with the same
+// subtitles comes first.
+func sameVariant(vs []hls.Variant, pin hls.Variant) (found hls.Variant, ok bool) {
+	if pin.URI == "" {
+		return found, false
+	}
 	for _, v := range vs {
 		same := v
 		same.URI, same.SubtitleGroup = pin.URI, pin.SubtitleGroup
-		if same == pin && pin.URI != "" {
-			return v, true
+		if same == pin && (!ok || v.SubtitleGroup == pin.SubtitleGroup) {
+			if found, ok = v, true; v.SubtitleGroup == pin.SubtitleGroup {
+				break
+			}
 		}
 	}
-	return hls.Variant{}, false
+	return found, ok
 }
 
 // pickAudio picks the variant's audio rendition, the default one if there

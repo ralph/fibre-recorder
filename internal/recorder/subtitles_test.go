@@ -190,3 +190,80 @@ func TestLiveSubtitlesBroken(t *testing.T) {
 		})
 	}
 }
+
+// cue is one at whole seconds.
+func cue(from, to int, text string) subtitles.Cue {
+	return subtitles.Cue{Start: time.Duration(from) * time.Second, End: time.Duration(to) * time.Second, Text: text}
+}
+
+// TestPlace checks what a track gives out as the pictures go on: their time
+// is 100 s behind the stream's clock, and from 60 s on 50 s.
+func TestPlace(t *testing.T) {
+	clock := ffmpeg.Clock{{Out: 0, Source: 100 * time.Second}, {Out: 60 * time.Second, Source: 110 * time.Second}}
+	for _, c := range []struct {
+		name  string
+		cues  []subtitles.Cue
+		comes int // where the pictures are then
+		want  string
+		lost  bool
+	}{
+		{"a long one next to a short one", []subtitles.Cue{cue(100, 145, "a"), cue(125, 127, "b"), cue(141, 142, "c")}, 20, "30 b 25-27, 45 a 0-45, 45 c 41-42, ", false},
+		{"until further notice", []subtitles.Cue{cue(121, 99999, "a")}, 20, "400 a 21-400, ", false},
+		{"before the start, and a jump back", []subtitles.Cue{cue(70, 71, "a"), cue(119, 120, "b")}, 20, "30 a -30--29, 30 b 19-20, ", false},
+		{"behind a jump back", []subtitles.Cue{cue(149, 150, "a"), cue(112, 113, "b")}, 50, "60 a 49-50, 64 b 62-63, ", false},
+		{"another clock", []subtitles.Cue{cue(5000, 5001, "a")}, 20, "", true},
+	} {
+		track := &captionTrack{arrived: make(chan *subtitles.File, 1), last: -beforeStart}
+		track.arrived <- &subtitles.File{Cues: c.cues}
+		got := ""
+		for _, at := range []int{30, 45, 60, 62, 64, 200, 400} {
+			if at > c.comes {
+				track.take(time.Duration(c.comes) * time.Second)
+			}
+			known := clock
+			if at < 62 {
+				known = clock[:1]
+			}
+			for _, q := range track.place(known, time.Duration(at)*time.Second, false, func(subtitles.Cue) bool { return true }) {
+				got += fmt.Sprintf("%d %s %v-%v, ", at, q.Text, q.Start.Seconds(), q.End.Seconds())
+			}
+		}
+		if got != c.want || track.lost != c.lost || len(track.held) > 0 {
+			t.Errorf("%s: got %q (lost %t), want %q", c.name, got, track.lost, c.want)
+		}
+	}
+}
+
+// TestSubtitlesAfterFailedRun checks that cues don't wait for a run that
+// never started, and go to the runs they are shown in.
+func TestSubtitlesAfterFailedRun(t *testing.T) {
+	newRun := func(n int, proc ffmpeg.Process) *run {
+		r := &run{Run: Run{Number: n, Dir: t.TempDir(), Manifest: Manifest{Segments: []Segment{{}}}}, proc: proc}
+		return r
+	}
+	one, failed, two := newRun(1, &fakeProcess{}), newRun(2, nil), newRun(3, &fakeProcess{})
+	track := &captionTrack{Info: subtitles.Info{Name: "x"}, arrived: make(chan *subtitles.File, 1), last: -beforeStart}
+	track.arrived <- &subtitles.File{Style: "STYLE\na\n\n", Cues: []subtitles.Cue{cue(8, 14, "a")}}
+	l := &loop{cur: two}
+	cut := &cutting{end: 20 * time.Second, proc: &fakeCutter{clock: ffmpeg.Clock{{}}}, captions: &captions{
+		tracks: []*captionTrack{track}, spans: []span{{one, 0}, {failed, 10 * time.Second}, {two, 12 * time.Second}},
+	}}
+	l.placeSubtitles(cut, false)
+	for r, want := range map[*run]string{one: "00:00:08.000 --> 00:00:10.000", failed: "", two: "00:00:00.000 --> 00:00:02.000"} {
+		b, _ := os.ReadFile(filepath.Join(r.Dir, "subtitles-1.vtt"))
+		if want != "" {
+			want = string(subtitles.Header("STYLE\na\n\n")) + want + "\na\n\n"
+		}
+		if string(b) != want {
+			t.Errorf("run %d has %q", r.Number, b)
+		}
+		if want != "" {
+			if err := tidy(r.Dir, r.Manifest); err != nil {
+				t.Error(err)
+			}
+			if _, err := os.Stat(filepath.Join(r.Dir, "subtitles-1.vtt")); err != nil {
+				t.Errorf("tidying up deleted them: %v", err)
+			}
+		}
+	}
+}

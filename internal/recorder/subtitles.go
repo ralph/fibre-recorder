@@ -7,19 +7,22 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
+	"github.com/ralph/fibre-recorder/internal/ffmpeg"
 	"github.com/ralph/fibre-recorder/internal/subtitles"
 )
 
 const (
-	// maxCuesHeld is how many cues of a track wait for their pictures.
-	maxCuesHeld = 5000
-	// maxCueWait is for how much media they do. By then, they never come:
-	// the subtitles' clock is wrong.
+	// maxCuesHeld is how many cues of a track wait for their pictures. More
+	// aren't read until then.
+	maxCuesHeld = 1000
+	// maxCueWait is for how much media they do. By then, those that never
+	// fit are on a wrong clock.
 	maxCueWait = 5 * time.Minute
+	// beforeStart is how long before the media the first cues may be.
+	beforeStart = time.Minute
 	// lateCue is how far a cue may lie before the one placed last. ffmpeg
 	// closes the stream's jumps from ten seconds on: a cue further back
 	// belongs behind a jump that it hasn't come to yet.
@@ -48,21 +51,24 @@ type captions struct {
 
 type captionTrack struct {
 	subtitles.Info
-	mu      sync.Mutex
-	arrived []*subtitles.File // not looked at yet
-	failed  error             // not told yet
+	arrived chan *subtitles.File // the reader waits while it's full
+	failed  chan error
 
 	style  string
 	held   []heldCue
-	placed time.Duration // the start of the last one, on the pieces' time
+	last   time.Duration // the latest start of a cue so far, on the pieces' time
+	fits   bool          // one had a place there
+	lost   bool          // one never had
 	broken bool          // they can't be written
 }
 
-// heldCue is a cue on the stream's clock. since is how far the pieces were
-// when it came.
+// heldCue is a cue that waits for its pictures: on the stream's clock, and
+// on the pieces' time once it's placed. since is how far the pieces were when
+// it came.
 type heldCue struct {
 	subtitles.Cue
-	since time.Duration
+	placed bool
+	since  time.Duration
 }
 
 // span is where a run lies on the pieces' time: until the next one.
@@ -79,12 +85,22 @@ func (l *loop) readSubtitles(c read) *captions {
 	ctx, cancel := context.WithCancel(l.ctx)
 	s := &captions{cancel: cancel}
 	for _, info := range c.Subtitles {
-		t := &captionTrack{Info: info.Info}
+		t := &captionTrack{Info: info.Info, arrived: make(chan *subtitles.File, 4), failed: make(chan error, 1), last: -beforeStart}
 		s.tracks = append(s.tracks, t)
 		r := &subtitles.Reader{
 			Fetch: l.Fetch, Clock: l.Clock, Header: c.Header, Behind: c.Behind,
-			Cues:   func(f *subtitles.File) { t.mu.Lock(); t.arrived = append(t.arrived, f); t.mu.Unlock() },
-			Failed: func(err error) { t.mu.Lock(); t.failed = err; t.mu.Unlock() },
+			Cues: func(f *subtitles.File) {
+				select {
+				case t.arrived <- f:
+				case <-ctx.Done():
+				}
+			},
+			Failed: func(err error) {
+				select {
+				case t.failed <- err:
+				default: // the last one hasn't been told yet
+				}
+			},
 		}
 		s.gone.Go(func() { r.Read(ctx, info) })
 	}
@@ -108,34 +124,18 @@ func (l *loop) placeSubtitles(cut *cutting, ended bool) {
 	s.end = cut.end
 	clock := cut.proc.Clock()
 	for i, t := range s.tracks {
-		t.mu.Lock()
-		arrived, failed := t.arrived, t.failed
-		t.arrived, t.failed = nil, nil
-		t.mu.Unlock()
-		if failed != nil {
-			l.once(SubtitlesMissing, describeSubtitles(t.Info, failed))
+		select {
+		case err := <-t.failed:
+			l.once(SubtitlesMissing, describeSubtitles(t.Info, err))
+		default:
 		}
-		for _, f := range arrived {
-			t.style = cmp.Or(t.style, f.Style)
-			for _, c := range f.Cues {
-				t.held = append(t.held, heldCue{c, cut.end})
-			}
+		recorded := func(c subtitles.Cue) bool { return ended || l.recorded(s, c) }
+		cues := t.place(clock, cut.end, ended, recorded)
+		for t.take(cut.end) {
+			cues = append(cues, t.place(clock, cut.end, ended, recorded)...)
 		}
-		var cues []subtitles.Cue
-		t.held = slices.DeleteFunc(t.held, func(h heldCue) bool {
-			at, ok := clock.At(h.Start, cut.end, t.placed-lateCue)
-			c := h.Cue
-			c.Start, c.End = at, at+h.End-h.Start
-			if !ok || !ended && (c.End > cut.end || !s.started(c)) {
-				return cut.end-h.since > maxCueWait
-			}
-			c.End = min(c.End, cut.end)
-			t.placed = max(t.placed, at)
-			cues = append(cues, c)
-			return true
-		})
-		if extra := len(t.held) - maxCuesHeld; extra > 0 {
-			t.held = slices.Delete(t.held, 0, extra)
+		if !t.fits && t.lost {
+			l.once(SubtitlesMissing, describeSubtitles(t.Info, errors.New("their clock isn't the stream's")))
 		}
 		if t.broken {
 			continue
@@ -148,6 +148,53 @@ func (l *loop) placeSubtitles(cut *cutting, ended bool) {
 	}
 }
 
+// take takes what has arrived, unless enough cues are waiting. It reports
+// whether there was anything.
+func (t *captionTrack) take(end time.Duration) bool {
+	if len(t.held) >= maxCuesHeld {
+		return false
+	}
+	select {
+	case f := <-t.arrived:
+		t.style = cmp.Or(t.style, f.Style)
+		for _, c := range f.Cues {
+			t.held = append(t.held, heldCue{Cue: c, since: end})
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// place finds the cues' places on the pieces' time, which has come to end,
+// and returns those that are over: all that began if it has ended.
+func (t *captionTrack) place(clock ffmpeg.Clock, end time.Duration, ended bool, recorded func(subtitles.Cue) bool) (out []subtitles.Cue) {
+	kept := t.held[:0]
+	for _, h := range t.held {
+		if !h.placed {
+			if at, ok := clock.At(h.Start, end, t.last-lateCue); ok && at <= end {
+				h.Start, h.End, h.placed = at, at+h.End-h.Start, true
+				t.last, t.fits = max(t.last, at), true
+			}
+		}
+		// Some stay until further notice: they end here.
+		waited := ended || end-h.since > maxCueWait
+		c := h.Cue
+		c.End = min(c.End, end)
+		switch {
+		case h.placed && (waited || h.End <= end) && recorded(c):
+			out = append(out, c)
+		case h.placed || !waited:
+			kept = append(kept, h)
+		default:
+			t.lost = t.lost || !ended
+		}
+	}
+	clear(t.held[len(kept):])
+	t.held = kept
+	return out
+}
+
 func describeSubtitles(t subtitles.Info, err error) map[string]any {
 	d := map[string]any{"why": err.Error()}
 	if t.Language != "" {
@@ -156,9 +203,14 @@ func describeSubtitles(t subtitles.Info, err error) map[string]any {
 	return d
 }
 
-// started reports whether the runs that c is shown in have a folder.
-func (s *captions) started(c subtitles.Cue) bool {
-	return !slices.ContainsFunc(s.spans, func(p span) bool { return p.from < c.End && p.run.proc == nil })
+// recorded reports whether the runs that c is shown in have a folder: the
+// current one may still wait for ffmpeg.
+func (l *loop) recorded(s *captions, c subtitles.Cue) bool {
+	if len(s.spans) == 0 {
+		return false
+	}
+	last := s.spans[len(s.spans)-1]
+	return last.run != l.cur || last.run.proc != nil || last.from >= c.End
 }
 
 // write adds cues to the runs they are shown in.

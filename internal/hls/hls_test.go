@@ -173,3 +173,11 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// A recording never fails for its subtitles.
+func TestManySubtitles(t *testing.T) {
+	p := parse(t, "#EXTM3U\n"+strings.Repeat("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",URI=\"s\"\n", maxEntries+1)+"#EXT-X-STREAM-INF:BANDWIDTH=1\nv\n")
+	if len(p.Master.Subtitles) != maxEntries || len(p.Master.Variants) != 1 {
+		t.Errorf("%d subtitles", len(p.Master.Subtitles))
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -73,6 +74,8 @@ func (r *Reader) Read(ctx context.Context, t Track) {
 		next     int64 = math.MaxInt64 // the media sequence number to go on with; at first, none
 		failures int
 		tried    int // the next segment
+		head     []byte
+		headOf   hls.Map // what head was loaded from
 	)
 	fail := func(err error) (stop bool) {
 		if ctx.Err() != nil {
@@ -106,7 +109,18 @@ func (r *Reader) Read(ctx context.Context, t Track) {
 			}
 			for next < end {
 				s := media.Segments[next-media.Sequence]
-				f, err := r.segment(ctx, p.URL(s.URI), s)
+				var f *File
+				if s.Map != headOf { // most have none
+					if head, err = nil, nil; s.Map != (hls.Map{}) {
+						head, err = r.header(ctx, p.URL(s.Map.URI), s.Map)
+					}
+					if err == nil {
+						headOf = s.Map
+					}
+				}
+				if err == nil {
+					f, err = r.segment(ctx, p.URL(s.URI), s, head)
+				}
 				if err != nil {
 					if fail(err) {
 						return
@@ -164,18 +178,34 @@ func (r *Reader) playlist(ctx context.Context, address string) (*hls.Playlist, e
 	return p, nil
 }
 
-func (r *Reader) segment(ctx context.Context, address string, s hls.Segment) (*File, error) {
+// header loads what a playlist has all its segments start with (EXT-X-MAP).
+func (r *Reader) header(ctx context.Context, address string, m hls.Map) ([]byte, error) {
+	if address == "" {
+		return nil, errors.New("a header has no http or https URL")
+	}
+	body, _, err := r.get(ctx, address, maxSegment, m.Range)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := Parse(body); errors.Is(err, ErrNotWebVTT) {
+		return nil, fmt.Errorf("%w: in MP4", ErrUnsupported)
+	}
+	return body, nil
+}
+
+func (r *Reader) segment(ctx context.Context, address string, s hls.Segment, head []byte) (*File, error) {
 	switch {
 	case s.Encrypted:
 		return nil, fmt.Errorf("%w: encrypted", ErrUnsupported)
-	case s.Map != hls.Map{}:
-		return nil, fmt.Errorf("%w: in MP4", ErrUnsupported)
 	case address == "":
 		return nil, errors.New("a segment has no http or https URL")
 	}
 	body, _, err := r.get(ctx, address, maxSegment, s.Range)
 	if err != nil {
 		return nil, err
+	}
+	if len(head) > 0 && !bytes.HasPrefix(bytes.TrimPrefix(body, []byte("\ufeff")), []byte("WEBVTT")) {
+		body = slices.Concat(head, []byte("\n\n"), body)
 	}
 	return Parse(body)
 }

@@ -184,6 +184,9 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 				continue
 			}
 			if len(*list) >= maxEntries {
+				if list == &master.Subtitles {
+					continue // a recording never fails for them
+				}
 				return nil, ErrTooBig
 			}
 			*list = append(*list, Rendition{
