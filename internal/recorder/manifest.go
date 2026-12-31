@@ -45,6 +45,9 @@ type Manifest struct {
 	Gap      *float64  `json:"gap"`
 	Tracks   []Track   `json:"tracks"`
 	Segments []Segment `json:"segments"`
+	// Subtitles are the tracks that came with it, once one of them had
+	// something to show. They are no part of its format.
+	Subtitles []SubtitleTrack `json:"subtitles,omitempty"`
 }
 
 // Track is a recorded track.
@@ -189,7 +192,7 @@ func Reconcile(dir string) ([]Run, error) {
 				return nil, err
 			}
 		}
-		if err := tidy(run.Dir, segments); err != nil {
+		if err := tidy(run.Dir, run.Manifest); err != nil {
 			return nil, err
 		}
 		runs = append(runs, run)
@@ -221,10 +224,13 @@ func present(dir string, segments []Segment) ([]Segment, error) {
 }
 
 // tidy deletes what isn't part of a finished run.
-func tidy(dir string, segments []Segment) error {
+func tidy(dir string, m Manifest) error {
 	keep := map[string]bool{manifestFile: true, ffmpeg.InitFile: true}
-	for _, s := range segments {
+	for _, s := range m.Segments {
 		keep[s.Name] = true
+	}
+	for _, s := range m.Subtitles {
+		keep[s.File] = true
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

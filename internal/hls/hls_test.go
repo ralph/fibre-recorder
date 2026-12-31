@@ -21,21 +21,25 @@ func parse(t *testing.T, body string) *Playlist {
 
 func TestMaster(t *testing.T) {
 	p := parse(t, "\ufeff#EXTM3U\r\n"+`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Main, stereo",LANGUAGE="de",DEFAULT=YES,AUTOSELECT=YES,URI="audio/de.m3u8"
-#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Deutsch",URI="subs.m3u8"
-#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Deutsch",LANGUAGE="de",FORCED=YES,CHARACTERISTICS="public.accessibility.describes-music-and-sound",URI="subs.m3u8"
+#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="CC",INSTREAM-ID="CC1"
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud",SUBTITLES="subs"
 hd.m3u8
 #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=100000,URI="iframes.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=100000
 /radio.m3u8
 `)
-	if p.Media != nil || len(p.Master.Variants) != 2 || len(p.Master.Audio) != 1 {
+	if p.Media != nil || len(p.Master.Variants) != 2 || len(p.Master.Audio) != 1 || len(p.Master.Subtitles) != 1 {
 		t.Fatalf("%+v", p.Master)
 	}
-	if v := p.Master.Variants[0]; v != (Variant{URI: "hd.m3u8", Bandwidth: 5000000, Width: 1920, Height: 1080, Codecs: "avc1.640028,mp4a.40.2", AudioGroup: "aud"}) {
+	if v := p.Master.Variants[0]; v != (Variant{URI: "hd.m3u8", Bandwidth: 5000000, Width: 1920, Height: 1080, Codecs: "avc1.640028,mp4a.40.2", AudioGroup: "aud", SubtitleGroup: "subs"}) {
 		t.Errorf("%+v", v)
 	}
 	if a := p.Master.Audio[0]; a != (Rendition{Group: "aud", Name: "Main, stereo", Language: "de", Default: true, Autoselect: true, URI: "audio/de.m3u8"}) {
 		t.Errorf("%+v", a)
+	}
+	if s := p.Master.Subtitles[0]; s != (Rendition{Group: "subs", Name: "Deutsch", Language: "de", Forced: true, Characteristics: "public.accessibility.describes-music-and-sound", URI: "subs.m3u8"}) {
+		t.Errorf("%+v", s)
 	}
 	if u := p.URL("hd.m3u8"); u != "http://iptv.example.invalid/live/ch1/hd.m3u8" {
 		t.Errorf("%s", u)
@@ -70,7 +74,7 @@ b.mp4
 c.mp4
 `)
 	m := p.Media
-	if m.Target != 6*time.Second || m.Ended || len(m.Segments) != 5 {
+	if m.Target != 6*time.Second || m.Sequence != 41 || m.Ended || len(m.Segments) != 5 {
 		t.Fatalf("%+v", m)
 	}
 	map1, map2 := Map{URI: "init1.mp4", Range: Range{0, 800}}, Map{URI: "init2.mp4"}
@@ -168,4 +172,12 @@ func FuzzParse(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A recording never fails for its subtitles.
+func TestManySubtitles(t *testing.T) {
+	p := parse(t, "#EXTM3U\n"+strings.Repeat("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",URI=\"s\"\n", maxEntries+1)+"#EXT-X-STREAM-INF:BANDWIDTH=1\nv\n")
+	if len(p.Master.Subtitles) != maxEntries || len(p.Master.Variants) != 1 {
+		t.Errorf("%d subtitles", len(p.Master.Subtitles))
+	}
 }

@@ -68,6 +68,8 @@ type cutting struct {
 	first  read          // the first chunk, without its media: the pieces' times count from it
 	hls    bool          // it reads the stream itself, not what Go pipes in
 	revoke func()        // ends the proxy's grant, for HLS
+	// captions are the subtitles that came with an HLS stream, or nil.
+	captions *captions
 
 	// The probe of the start of the stream, how much it looked at, and how
 	// much the last try had.
@@ -133,6 +135,7 @@ func (l *loop) cutPlaylist(c read) error {
 		return err
 	}
 	l.cut.proc, l.cut.last = proc, l.Clock.Now()
+	l.cut.captions = l.readSubtitles(c)
 	return nil
 }
 
@@ -393,7 +396,10 @@ func (l *loop) place(h held) error {
 		}
 	}
 	if l.cur == nil {
-		l.begin(cut.first, p.Start)
+		l.begin(cut.first, p.Start-cut.proc.Clock().Origin())
+		if cut.captions != nil {
+			cut.captions.spans = append(cut.captions.spans, span{l.cur, p.Start})
+		}
 		l.cur.left, cut.format = cut.left, map[int]string{}
 	}
 	for id, f := range format {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,6 +47,9 @@ type Media struct {
 	LATM bool
 	// GOP is the pictures from one keyframe to the next, default 25.
 	GOP int
+	// Offset is added to all timestamps. MPEG-TS has them in 33 bits: they
+	// start over after 95443.7 s.
+	Offset time.Duration
 }
 
 // TS is the programme as one MPEG-TS stream.
@@ -133,6 +137,9 @@ func (m Media) args() []string {
 		}
 		out = append(out, "-c:a:1", "ac3", "-ac:a:1", "2", "-metadata:s:a:1", "language=eng")
 	}
+	if m.Offset > 0 {
+		out = append(out, "-output_ts_offset", seconds(m.Offset))
+	}
 	return append(append(in, out...), "-t", seconds(m.Length))
 }
 
@@ -148,13 +155,27 @@ func ffmpeg(t testing.TB, args ...string) []byte {
 // Last is the time of the last packet of the streams sel picks ("v", "a").
 func Last(t testing.TB, media []byte, sel string) time.Duration {
 	t.Helper()
-	var last float64
+	return slices.Max(times(t, media, sel))
+}
+
+// First is the time of the first packet in the file of those streams.
+func First(t testing.TB, media []byte, sel string) time.Duration {
+	t.Helper()
+	return times(t, media, sel)[0]
+}
+
+// times are those of the streams' packets, in the order of the file.
+func times(t testing.TB, media []byte, sel string) (out []time.Duration) {
+	t.Helper()
 	for _, f := range strings.Fields(FFprobe(t, media, "-select_streams", sel, "-show_entries", "packet=pts_time", "-of", "csv=p=0")) {
 		if v, err := strconv.ParseFloat(strings.Trim(f, ","), 64); err == nil {
-			last = max(last, v)
+			out = append(out, time.Duration(v*float64(time.Second)))
 		}
 	}
-	return time.Duration(last * float64(time.Second))
+	if len(out) == 0 {
+		t.Fatalf("no packets in the streams %q", sel)
+	}
+	return out
 }
 
 // Frames decodes media and returns how many pictures its first video has.

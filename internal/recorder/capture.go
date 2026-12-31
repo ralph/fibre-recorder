@@ -174,6 +174,7 @@ func capture(ctx context.Context, r *Recorder, job Job, c *Capture) Result {
 				break
 			}
 			l.startRun()
+			l.placeSubtitles(l.cut, false)
 			if l.cut != nil && l.cur == nil && l.Clock.Now().Sub(l.opened) >= keyframeTime {
 				l.broken(Internal, fmt.Errorf("%w: no keyframe", ffmpeg.ErrNoMedia))
 			}
@@ -366,8 +367,10 @@ func (l *loop) launch() error {
 
 // endStream ends the current run along with the stream it came from.
 func (l *loop) endStream() {
+	cut := l.cut
 	l.endCut()
 	l.endRun()
+	l.placeSubtitles(cut, true)
 }
 
 // endRun lets ffmpeg finish the current run. What was collected for one that

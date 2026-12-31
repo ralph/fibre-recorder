@@ -166,7 +166,7 @@ func (r *run) update(runner Runner) (changed bool, err error) {
 		if err == nil && len(r.Segments) == 0 {
 			err = os.RemoveAll(r.Dir)
 		} else if err == nil {
-			err = tidy(r.Dir, r.Segments)
+			err = tidy(r.Dir, r.Manifest)
 		}
 	}
 	return changed, errors.Join(err, unclear)
