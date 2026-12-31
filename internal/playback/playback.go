@@ -286,7 +286,7 @@ func (s *Sessions) File(token, name string, stop func()) (*File, error) {
 	}
 	run, isRun := recorder.RunFile(name)
 	switch {
-	case finalize.IsPart(name), finalize.IsSubtitles(name), name == finalize.MasterFile:
+	case finalize.IsMedia(name):
 	case name == IndexFile:
 		if n.runs {
 			name = recorder.LiveFile

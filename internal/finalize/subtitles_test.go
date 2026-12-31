@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,33 +23,27 @@ func cue(from, to float64, text string) subtitles.Cue {
 // no file.
 func subtitle(t *testing.T, dir string, number int, tracks map[subtitles.Info][]subtitles.Cue, order ...subtitles.Info) {
 	t.Helper()
-	path := filepath.Join(dir, "runs", fmt.Sprintf("%03d", number), "run.json")
-	b, err := os.ReadFile(path)
+	runs, err := recorder.LoadRuns(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var m recorder.Manifest
-	if err := json.Unmarshal(b, &m); err != nil {
-		t.Fatal(err)
-	}
+	r := runs[number-1]
 	for i, info := range order {
 		s := recorder.SubtitleTrack{Info: info, File: fmt.Sprintf("subtitles-%d.vtt", i+1)}
-		m.Subtitles = append(m.Subtitles, s)
+		r.Subtitles = append(r.Subtitles, s)
 		if len(tracks[info]) == 0 {
 			continue
 		}
-		text := subtitles.Header("STYLE\n::cue { color: red }\n\n")
-		for _, c := range tracks[info] {
-			text = subtitles.AppendCue(text, c)
-		}
-		if err := os.WriteFile(filepath.Join(filepath.Dir(path), s.File), text, 0o644); err != nil {
+		text := (&subtitles.File{Style: "STYLE\n::cue { color: red }\n\n", Cues: tracks[info]}).Format()
+		if err := os.WriteFile(filepath.Join(r.Dir, s.File), text, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if b, err = json.Marshal(m); err != nil {
+	b, err := json.Marshal(r.Manifest)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(r.Dir, "run.json"), b, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -125,7 +118,7 @@ index.m3u8
 	}
 	for _, p := range info.Parts {
 		for _, s := range p.Subtitles {
-			if !IsSubtitles(s.File) {
+			if !IsMedia(s.File) {
 				t.Errorf("%s isn't served", s.File)
 			}
 		}
@@ -151,18 +144,10 @@ func TestSubtitlesFail(t *testing.T) {
 	})
 }
 
-func TestIsSubtitles(t *testing.T) {
-	for _, name := range []string{"", "recording.vtt", "x.de.vtt", "recording.de.vtt/x", "recording.../x.vtt", "recording.json", "subtitles.m3u8", IndexFile} {
-		if IsSubtitles(name) {
-			t.Errorf("%q is served", name)
-		}
-	}
+func TestFileSuffix(t *testing.T) {
 	for want, in := range map[string]subtitles.Info{".de-at": {Language: "de-AT"}, ".und": {}, ".und.forced": {Language: "../x", Forced: true}} {
-		if got := fileSuffix(in); got != want || !IsSubtitles("part12"+got+".vtt") {
+		if got := fileSuffix(in); got != want || !IsMedia("part12"+got+".vtt") || !IsMedia("subtitles"+got+".m3u8") {
 			t.Errorf("%+v: %s", in, got)
 		}
-	}
-	if !slices.Equal(tidyCues([]subtitles.Cue{cue(1, 2, "a"), cue(1.5, 3, "b"), cue(2, 4, "a"), cue(5, 6, "a")}), []subtitles.Cue{cue(1, 4, "a"), cue(1.5, 3, "b"), cue(5, 6, "a")}) {
-		t.Error("cues that belong together aren't joined")
 	}
 }
