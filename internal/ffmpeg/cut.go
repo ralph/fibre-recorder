@@ -39,12 +39,21 @@ type Cutter interface {
 	// ffmpeg started: it leaves that out, so cutting has to start again to
 	// have it.
 	Grew() bool
+	// Clock relates the pieces' times to the stream's own clock, for a URL:
+	// each Tick holds until the next one.
+	Clock() []Tick
 }
+
+// Tick is a moment: Out on the time of the pieces, Source on the stream's
+// own clock. The first one is where the media begins, which ffmpeg may put
+// after zero.
+type Tick struct{ Out, Source time.Duration }
 
 type cutter struct {
 	*process
-	grew newStreams
-	read int64 // of the list
+	grew  newStreams
+	clock ticker
+	read  int64 // of the list
 }
 
 // CutStreams says what Cut cuts.
@@ -100,6 +109,9 @@ func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 		// and the policy: ffmpeg only ever talks to it.
 		args = append(args, "-protocol_whitelist", "http,tcp",
 			"-rw_timeout", strconv.FormatInt(rwTimeout.Microseconds(), 10))
+		// Its log has every packet's time before and after ffmpeg moves
+		// it: nothing else tells how far it does.
+		args = append(args, "-debug_ts")
 		// Segment addresses end in anything: .ts, .php, nothing.
 		args = append(args, "-allowed_segment_extensions", "ALL", "-extension_picky", "0")
 		args = append(args, "-f", "hls", "-i", s.URL, "-map", "0:u", "-sn", "-dn")
@@ -131,6 +143,9 @@ func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 	}
 	p, err := t.start(dir, pipe, args, func(keep io.Writer) io.Writer {
 		c.grew.keep = keep
+		if s.URL != "" {
+			c.grew.clock = &c.clock
+		}
 		return &c.grew
 	}, env)
 	if err != nil {
@@ -140,7 +155,8 @@ func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 	return c, nil
 }
 
-func (c *cutter) Grew() bool { return c.grew.seen.Load() }
+func (c *cutter) Grew() bool    { return c.grew.seen.Load() }
+func (c *cutter) Clock() []Tick { return c.clock.get() }
 
 // newStreams watches ffmpeg's log for audio or video it didn't know of: in
 // the streams it found at the start ("Stream #0:2[0x102]: Audio: ac3 …"),
@@ -150,6 +166,7 @@ func (c *cutter) Grew() bool { return c.grew.seen.Load() }
 // host.
 type newStreams struct {
 	known map[int]bool
+	clock *ticker // gets the lines of -debug_ts; nil: there are none
 	keep  io.Writer
 	line  []byte
 	seen  atomic.Bool
@@ -165,6 +182,10 @@ func (n *newStreams) Write(b []byte) (int, error) {
 			if len(n.line) < 512 {
 				n.line = append(n.line, c)
 			}
+			continue
+		}
+		if n.clock != nil && n.clock.line(n.line) {
+			n.line = n.line[:0]
 			continue
 		}
 		l := string(n.line)

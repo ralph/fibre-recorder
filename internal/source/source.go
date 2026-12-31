@@ -19,6 +19,7 @@ import (
 	"github.com/ralph/fibre-recorder/internal/clock"
 	"github.com/ralph/fibre-recorder/internal/egress"
 	"github.com/ralph/fibre-recorder/internal/hls"
+	"github.com/ralph/fibre-recorder/internal/subtitles"
 )
 
 var (
@@ -55,6 +56,9 @@ type Chunk struct {
 	// Behind is how far behind its live edge an HLS stream starts: ffmpeg
 	// starts three segments back.
 	Behind time.Duration
+	// Subtitles are the subtitles that come with Playlist. ffmpeg doesn't
+	// read them (decision 56), and nobody has tried whether they work.
+	Subtitles []subtitles.Track
 }
 
 // Source is a live stream. It isn't safe for concurrent use.

@@ -102,7 +102,7 @@ func New(o Options) *Scheduler {
 	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, statusEvery: 5 * time.Second, commit: (*sql.Tx).Commit, feed: newFeed()}
 	s.capture = func(ctx context.Context, j recorder.Job) capture {
 		r := o.Config().Recording
-		rec := &recorder.Recorder{Runner: o.Runner, Clock: o.Clock, Log: o.Log, Free: o.Free,
+		rec := &recorder.Recorder{Runner: o.Runner, Fetch: o.Fetch, Clock: o.Clock, Log: o.Log, Free: o.Free,
 			Reserve: int64(r.DiskReserve), Tolerance: r.GapTolerance.Duration, Proxy: o.Proxy}
 		return rec.Start(ctx, j)
 	}

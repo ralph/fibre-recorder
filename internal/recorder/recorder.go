@@ -13,6 +13,7 @@ import (
 	"github.com/ralph/fibre-recorder/internal/clock"
 	"github.com/ralph/fibre-recorder/internal/ffmpeg"
 	"github.com/ralph/fibre-recorder/internal/source"
+	"github.com/ralph/fibre-recorder/internal/subtitles"
 )
 
 // Runner is ffmpeg: *ffmpeg.Tools.
@@ -22,7 +23,7 @@ type Runner interface {
 	Cut(dir string, s ffmpeg.CutStreams) (ffmpeg.Cutter, error)
 }
 
-// Recorder captures recordings. All fields are required.
+// Recorder captures recordings. All fields but Fetch are required.
 type Recorder struct {
 	Runner Runner
 	Clock  clock.Clock
@@ -35,6 +36,9 @@ type Recorder struct {
 	Tolerance time.Duration
 	// Proxy lets ffmpeg read HLS streams itself: *egress.Proxy.
 	Proxy Granter
+	// Fetch loads the subtitles of HLS streams: *egress.Client. Optional:
+	// without it, there are none.
+	Fetch subtitles.Fetcher
 }
 
 // Granter gives an ffmpeg process its way out (plan "ffmpeg first",
@@ -80,6 +84,8 @@ const (
 	PartStarted    EventKind = "part_started"    // the format changed
 	AudioConverted EventKind = "audio_converted" // codec, language
 	TrackSkipped   EventKind = "track_skipped"   // type, codec, language, why
+	// SubtitlesMissing: they, or some of them, aren't recorded.
+	SubtitlesMissing EventKind = "subtitles_missing" // language, why
 )
 
 // Outcome is how a recording ended.

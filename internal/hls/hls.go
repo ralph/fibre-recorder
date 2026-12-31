@@ -19,7 +19,7 @@ import (
 // Caps on what a playlist may hold.
 const (
 	MaxSegments = 50_000 // a day of 2 s segments in an EVENT playlist is 43,200
-	maxEntries  = 1_000  // variants, and audio renditions
+	maxEntries  = 1_000  // variants, and renditions of a kind
 	maxURL      = 8192
 	maxDuration = time.Hour // of one segment
 )
@@ -45,10 +45,12 @@ type Playlist struct {
 // otherwise multiply the size of a playlist of short ones.
 func (p *Playlist) URL(uri string) string { return weburl.Abs(uri, p.base, maxURL) }
 
-// Master lists the variants of a stream and their separate audio.
+// Master lists the variants of a stream, their separate audio and their
+// subtitles.
 type Master struct {
-	Variants []Variant
-	Audio    []Rendition
+	Variants  []Variant
+	Audio     []Rendition
+	Subtitles []Rendition
 }
 
 // Variant is one quality of the stream.
@@ -58,19 +60,24 @@ type Variant struct {
 	Width, Height int // 0: not given
 	Codecs        string
 	AudioGroup    string // Rendition.Group; "" without separate audio
+	SubtitleGroup string // the same for subtitles
 }
 
-// Rendition is one audio track. Without a URI it's inside the variant.
+// Rendition is one audio or subtitle track. Audio without a URI is inside
+// the variant.
 type Rendition struct {
 	Group, Name, Language string
 	Default, Autoselect   bool
+	Forced                bool   // subtitles
+	Characteristics       string // e.g. for the hard of hearing
 	URI                   string
 }
 
 // Media is a media playlist: a window of segments on a live stream.
 type Media struct {
 	Target   time.Duration
-	Ended    bool // EXT-X-ENDLIST: no more segments will come
+	Sequence int64 // the media sequence number of Segments[0]
+	Ended    bool  // EXT-X-ENDLIST: no more segments will come
 	Segments []Segment
 }
 
@@ -160,7 +167,7 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 		switch tag {
 		case "#EXT-X-STREAM-INF":
 			a := parseAttrs(value)
-			variant = &Variant{Codecs: a["CODECS"], AudioGroup: a["AUDIO"]}
+			variant = &Variant{Codecs: a["CODECS"], AudioGroup: a["AUDIO"], SubtitleGroup: a["SUBTITLES"]}
 			variant.Bandwidth, _ = strconv.ParseInt(a["BANDWIDTH"], 10, 64)
 			if w, h, ok := strings.Cut(strings.ToLower(a["RESOLUTION"]), "x"); ok {
 				variant.Width, _ = strconv.Atoi(w)
@@ -168,16 +175,24 @@ func Parse(r io.Reader, base *url.URL) (*Playlist, error) {
 			}
 		case "#EXT-X-MEDIA":
 			a := parseAttrs(value)
-			if a["TYPE"] != "AUDIO" {
+			list := &master.Audio
+			switch a["TYPE"] {
+			case "AUDIO":
+			case "SUBTITLES":
+				list = &master.Subtitles
+			default:
 				continue
 			}
-			if len(master.Audio) >= maxEntries {
+			if len(*list) >= maxEntries {
 				return nil, ErrTooBig
 			}
-			master.Audio = append(master.Audio, Rendition{
+			*list = append(*list, Rendition{
 				Group: a["GROUP-ID"], Name: a["NAME"], Language: a["LANGUAGE"], URI: a["URI"],
 				Default: a["DEFAULT"] == "YES", Autoselect: a["AUTOSELECT"] == "YES",
+				Forced: a["FORCED"] == "YES", Characteristics: a["CHARACTERISTICS"],
 			})
+		case "#EXT-X-MEDIA-SEQUENCE":
+			media.Sequence, _ = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 		case "#EXT-X-TARGETDURATION":
 			isMedia = true
 			media.Target = parseSeconds(value)

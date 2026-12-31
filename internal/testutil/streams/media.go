@@ -46,6 +46,9 @@ type Media struct {
 	LATM bool
 	// GOP is the pictures from one keyframe to the next, default 25.
 	GOP int
+	// Offset is added to all timestamps. MPEG-TS has them in 33 bits: they
+	// start over after 95443.7 s.
+	Offset time.Duration
 }
 
 // TS is the programme as one MPEG-TS stream.
@@ -132,6 +135,9 @@ func (m Media) args() []string {
 			}
 		}
 		out = append(out, "-c:a:1", "ac3", "-ac:a:1", "2", "-metadata:s:a:1", "language=eng")
+	}
+	if m.Offset > 0 {
+		out = append(out, "-output_ts_offset", seconds(m.Offset))
 	}
 	return append(append(in, out...), "-t", seconds(m.Length))
 }

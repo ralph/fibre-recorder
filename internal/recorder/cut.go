@@ -68,6 +68,8 @@ type cutting struct {
 	first  read          // the first chunk, without its media: the pieces' times count from it
 	hls    bool          // it reads the stream itself, not what Go pipes in
 	revoke func()        // ends the proxy's grant, for HLS
+	// captions are the subtitles that came with an HLS stream, or nil.
+	captions *captions
 
 	// The probe of the start of the stream, how much it looked at, and how
 	// much the last try had.
@@ -133,6 +135,7 @@ func (l *loop) cutPlaylist(c read) error {
 		return err
 	}
 	l.cut.proc, l.cut.last = proc, l.Clock.Now()
+	l.cut.captions = l.readSubtitles(c)
 	return nil
 }
 
@@ -393,7 +396,11 @@ func (l *loop) place(h held) error {
 		}
 	}
 	if l.cur == nil {
-		l.begin(cut.first, p.Start)
+		start := cut.begins(p)
+		l.begin(cut.first, start-cut.begins(ffmpeg.Piece{}))
+		if cut.captions != nil {
+			cut.captions.spans = append(cut.captions.spans, span{l.cur, start})
+		}
 		l.cur.left, cut.format = cut.left, map[int]string{}
 	}
 	for id, f := range format {
@@ -407,6 +414,15 @@ func (l *loop) place(h held) error {
 		cut.videoReady = cut.videoReady || s.Type == "video" && s.HasFormat()
 	}
 	return l.cur.add(h.data)
+}
+
+// begins is when a piece's media begins. ffmpeg starts the first one at
+// zero, but the media of an HLS stream up to ten seconds later.
+func (c *cutting) begins(p ffmpeg.Piece) time.Duration {
+	if ticks := c.proc.Clock(); len(ticks) > 0 {
+		return max(p.Start, ticks[0].Out)
+	}
+	return p.Start
 }
 
 // keepDoubt hands on the pieces held back that are no longer in doubt, in

@@ -36,7 +36,7 @@ func captureLive(t *testing.T, s *streams.Server, path string, window time.Durat
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { proxy.Close() })
-	r := &Recorder{Runner: tools, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(t.Output(), nil)), Free: fsutil.Free, Tolerance: 10 * time.Second, Proxy: proxy}
+	r := &Recorder{Runner: tools, Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(t.Output(), nil)), Free: fsutil.Free, Tolerance: 10 * time.Second, Proxy: proxy, Fetch: s.Client()}
 	now := time.Now()
 	c := r.Start(t.Context(), Job{
 		Dir: dir, Start: now, End: now.Add(window),

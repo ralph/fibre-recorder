@@ -14,6 +14,7 @@ import (
 
 	"github.com/ralph/fibre-recorder/internal/egress"
 	"github.com/ralph/fibre-recorder/internal/hls"
+	"github.com/ralph/fibre-recorder/internal/subtitles"
 )
 
 // connectHLS picks what to record of an HLS stream and hands it over to
@@ -30,12 +31,14 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 	var variant hls.Variant
 	var audio hls.Rendition
 	var audioURL string
+	var subs []subtitles.Track
 	if p.Master != nil {
 		var ok bool
 		if variant, ok = sameVariant(p.Master.Variants, l.variant); !ok {
 			variant = pickVariant(p.Master.Variants, l.o.MaxHeight)
 		}
 		audio = pickAudio(p.Master.Audio, variant)
+		subs = pickSubtitles(p, variant)
 		var mp *hls.Playlist
 		if mp, mediaURL, err = l.mediaPlaylist(ctx, header, p.URL(variant.URI)); err != nil {
 			return err
@@ -54,7 +57,7 @@ func (l *Live) connectHLS(ctx context.Context, header http.Header, body []byte, 
 		return err
 	}
 	l.variant = variant
-	l.conn = &handedOver{chunk: &Chunk{Playlist: list, Header: header, Boundary: true, Behind: behind(media)}}
+	l.conn = &handedOver{chunk: &Chunk{Playlist: list, Header: header, Boundary: true, Behind: behind(media), Subtitles: subs}}
 	return nil
 }
 
@@ -183,13 +186,13 @@ func audioOnly(v hls.Variant) bool {
 	return true
 }
 
-// sameVariant finds a variant again after a reconnect, whatever its URI.
+// sameVariant finds a variant again after a reconnect, whatever its URI and
+// its subtitles.
 func sameVariant(vs []hls.Variant, pin hls.Variant) (hls.Variant, bool) {
 	for _, v := range vs {
-		uri := v.URI
-		v.URI = pin.URI
-		if v == pin && pin.URI != "" {
-			v.URI = uri
+		same := v
+		same.URI, same.SubtitleGroup = pin.URI, pin.SubtitleGroup
+		if same == pin && pin.URI != "" {
 			return v, true
 		}
 	}
@@ -221,4 +224,21 @@ func pickAudio(rs []hls.Rendition, v hls.Variant) (best hls.Rendition) {
 		}
 	}
 	return best
+}
+
+// maxSubtitles is how many subtitle tracks are recorded.
+const maxSubtitles = 20
+
+// pickSubtitles are the variant's subtitles, all of them.
+func pickSubtitles(p *hls.Playlist, v hls.Variant) (out []subtitles.Track) {
+	for _, r := range p.Master.Subtitles {
+		u := p.URL(r.URI)
+		if v.SubtitleGroup == "" || r.Group != v.SubtitleGroup || r.URI == "" || u == "" || len(out) == maxSubtitles {
+			continue
+		}
+		out = append(out, subtitles.Track{URL: u, Info: subtitles.Info{
+			Name: r.Name, Language: r.Language, Forced: r.Forced, Characteristics: r.Characteristics,
+		}})
+	}
+	return out
 }

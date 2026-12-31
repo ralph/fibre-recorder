@@ -45,6 +45,9 @@ type Manifest struct {
 	Gap      *float64  `json:"gap"`
 	Tracks   []Track   `json:"tracks"`
 	Segments []Segment `json:"segments"`
+	// Subtitles are those that came with it. They are no part of its
+	// format.
+	Subtitles []SubtitleTrack `json:"subtitles,omitempty"`
 }
 
 // Track is a recorded track.
@@ -220,7 +223,8 @@ func present(dir string, segments []Segment) ([]Segment, error) {
 	return segments, nil
 }
 
-// tidy deletes what isn't part of a finished run.
+// tidy deletes what isn't part of a finished run. Subtitles are let be: a
+// crash may have come between their file and the manifest.
 func tidy(dir string, segments []Segment) error {
 	keep := map[string]bool{manifestFile: true, ffmpeg.InitFile: true}
 	for _, s := range segments {
@@ -231,7 +235,7 @@ func tidy(dir string, segments []Segment) error {
 		return err
 	}
 	for _, e := range entries {
-		if !keep[e.Name()] {
+		if !keep[e.Name()] && !isSubtitleFile.MatchString(e.Name()) {
 			err = errors.Join(err, os.Remove(filepath.Join(dir, e.Name())))
 		}
 	}
