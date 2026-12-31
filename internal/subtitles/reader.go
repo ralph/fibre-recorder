@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -69,8 +70,7 @@ type Reader struct {
 // Read reads t until ctx ends, or the track does.
 func (r *Reader) Read(ctx context.Context, t Track) {
 	var (
-		next     int64 // the media sequence number to go on with
-		started  bool
+		next     int64 = math.MaxInt64 // the media sequence number to go on with; at first, none
 		failures int
 		tried    int // the next segment
 	)
@@ -86,25 +86,27 @@ func (r *Reader) Read(ctx context.Context, t Track) {
 		return stop
 	}
 	for {
-		wait := maxWait
-		media, base, err := r.playlist(ctx, t.URL)
+		var wait time.Duration
+		p, err := r.playlist(ctx, t.URL)
 		if err != nil {
 			if fail(err) {
 				return
 			}
 			wait = min(minWait<<min(failures, 10), maxWait)
 		} else {
+			media := p.Media
 			wait = min(max(media.Target, minWait), maxWait)
 			end := media.Sequence + int64(len(media.Segments))
-			if !started || next > end { // or the numbers started over
-				next, started, tried = end-int64(recent(media, r.Behind+early)), true, 0
+			if next > end { // the start, or the numbers started over
+				next, tried = end-int64(recent(media, r.Behind+early)), 0
 			}
 			next = max(next, media.Sequence)
 			if next == end {
 				wait = max(wait/2, minWait)
 			}
 			for next < end {
-				f, err := r.segment(ctx, base.URL(media.Segments[next-media.Sequence].URI), media.Segments[next-media.Sequence])
+				s := media.Segments[next-media.Sequence]
+				f, err := r.segment(ctx, p.URL(s.URI), s)
 				if err != nil {
 					if fail(err) {
 						return
@@ -145,21 +147,21 @@ func recent(m *hls.Media, d time.Duration) (n int) {
 	return n
 }
 
-func (r *Reader) playlist(ctx context.Context, address string) (*hls.Media, *hls.Playlist, error) {
+func (r *Reader) playlist(ctx context.Context, address string) (*hls.Playlist, error) {
 	body, base, err := r.get(ctx, address, egress.MaxHLSPlaylist, hls.Range{})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	p, err := hls.Parse(bytes.NewReader(body), base)
 	switch {
 	case errors.Is(err, hls.ErrUnsupported), errors.Is(err, hls.ErrTooBig):
-		return nil, nil, fmt.Errorf("%w: %w", ErrUnsupported, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnsupported, err)
 	case err != nil:
-		return nil, nil, err
+		return nil, err
 	case p.Media == nil:
-		return nil, nil, fmt.Errorf("%w: a master playlist where a media playlist belongs", ErrUnsupported)
+		return nil, fmt.Errorf("%w: a master playlist where a media playlist belongs", ErrUnsupported)
 	}
-	return p.Media, p, nil
+	return p, nil
 }
 
 func (r *Reader) segment(ctx context.Context, address string, s hls.Segment) (*File, error) {

@@ -198,7 +198,7 @@ func (c *fakeCutter) Pieces() ([]ffmpeg.Piece, error) {
 }
 
 func (c *fakeCutter) Grew() bool            { return false }
-func (c *fakeCutter) Clock() []ffmpeg.Tick  { return nil }
+func (c *fakeCutter) Clock() ffmpeg.Clock   { return nil }
 func (c *fakeCutter) Finish()               { c.once.Do(func() { close(c.done) }) }
 func (c *fakeCutter) Done() <-chan struct{} { return c.done }
 func (c *fakeCutter) Err() error            { return c.err }

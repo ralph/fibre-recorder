@@ -45,8 +45,8 @@ type Manifest struct {
 	Gap      *float64  `json:"gap"`
 	Tracks   []Track   `json:"tracks"`
 	Segments []Segment `json:"segments"`
-	// Subtitles are those that came with it. They are no part of its
-	// format.
+	// Subtitles are the tracks that came with it, once one of them had
+	// something to show. They are no part of its format.
 	Subtitles []SubtitleTrack `json:"subtitles,omitempty"`
 }
 
@@ -192,7 +192,7 @@ func Reconcile(dir string) ([]Run, error) {
 				return nil, err
 			}
 		}
-		if err := tidy(run.Dir, segments); err != nil {
+		if err := tidy(run.Dir, run.Manifest); err != nil {
 			return nil, err
 		}
 		runs = append(runs, run)
@@ -223,19 +223,21 @@ func present(dir string, segments []Segment) ([]Segment, error) {
 	return segments, nil
 }
 
-// tidy deletes what isn't part of a finished run. Subtitles are let be: a
-// crash may have come between their file and the manifest.
-func tidy(dir string, segments []Segment) error {
+// tidy deletes what isn't part of a finished run.
+func tidy(dir string, m Manifest) error {
 	keep := map[string]bool{manifestFile: true, ffmpeg.InitFile: true}
-	for _, s := range segments {
+	for _, s := range m.Segments {
 		keep[s.Name] = true
+	}
+	for _, s := range m.Subtitles {
+		keep[s.File] = true
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if !keep[e.Name()] && !isSubtitleFile.MatchString(e.Name()) {
+		if !keep[e.Name()] {
 			err = errors.Join(err, os.Remove(filepath.Join(dir, e.Name())))
 		}
 	}

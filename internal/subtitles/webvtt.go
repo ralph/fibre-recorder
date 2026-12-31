@@ -14,10 +14,6 @@ import (
 	"time"
 )
 
-// Wrap is when the 33-bit clock of MPEG starts over: the clocks of a stream
-// and of its subtitles are the same but for multiples of it.
-const Wrap = time.Duration((1 << 33) * int64(time.Second) / 90_000)
-
 // ErrNotWebVTT is a file that isn't WebVTT, e.g. an error page or TTML.
 var ErrNotWebVTT = errors.New("not WebVTT")
 
@@ -50,9 +46,8 @@ func Parse(body []byte) (*File, error) {
 		return nil, ErrNotWebVTT
 	}
 	f, shift := &File{}, time.Duration(0)
-	header := true // until the first blank line
 	for block := range blocks(rest) {
-		if header && block.first {
+		if block.first {
 			for _, l := range block.lines {
 				if v, ok := strings.CutPrefix(l, "X-TIMESTAMP-MAP="); ok {
 					var err error
@@ -68,7 +63,6 @@ func Parse(body []byte) (*File, error) {
 			}
 			block.lines = block.lines[i:]
 		}
-		header = false
 		if kind := strings.TrimSpace(block.lines[0]); kind == "STYLE" || kind == "REGION" {
 			if s := strings.Join(block.lines, "\n") + "\n\n"; len(f.Style)+len(s) <= maxStyle {
 				f.Style += s
@@ -88,6 +82,8 @@ func Parse(body []byte) (*File, error) {
 			continue
 		}
 		c.Start, c.End = c.Start+shift, c.End+shift
+		// They would keep the whole file in memory.
+		c.Text, c.Settings = strings.Clone(c.Text), strings.Clone(c.Settings)
 		f.Cues = append(f.Cues, c)
 	}
 	return f, nil
@@ -96,7 +92,7 @@ func Parse(body []byte) (*File, error) {
 // block is a run of lines that aren't blank.
 type block struct {
 	lines []string
-	first bool // it follows the first line directly
+	first bool // it follows the first line directly: the header
 }
 
 func blocks(s string) func(func(block) bool) {

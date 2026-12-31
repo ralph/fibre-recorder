@@ -396,10 +396,9 @@ func (l *loop) place(h held) error {
 		}
 	}
 	if l.cur == nil {
-		start := cut.begins(p)
-		l.begin(cut.first, start-cut.begins(ffmpeg.Piece{}))
+		l.begin(cut.first, p.Start-cut.proc.Clock().Origin())
 		if cut.captions != nil {
-			cut.captions.spans = append(cut.captions.spans, span{l.cur, start})
+			cut.captions.spans = append(cut.captions.spans, span{l.cur, p.Start})
 		}
 		l.cur.left, cut.format = cut.left, map[int]string{}
 	}
@@ -414,15 +413,6 @@ func (l *loop) place(h held) error {
 		cut.videoReady = cut.videoReady || s.Type == "video" && s.HasFormat()
 	}
 	return l.cur.add(h.data)
-}
-
-// begins is when a piece's media begins. ffmpeg starts the first one at
-// zero, but the media of an HLS stream up to ten seconds later.
-func (c *cutting) begins(p ffmpeg.Piece) time.Duration {
-	if ticks := c.proc.Clock(); len(ticks) > 0 {
-		return max(p.Start, ticks[0].Out)
-	}
-	return p.Start
 }
 
 // keepDoubt hands on the pieces held back that are no longer in doubt, in

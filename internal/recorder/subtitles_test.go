@@ -17,33 +17,6 @@ import (
 	"github.com/ralph/fibre-recorder/internal/testutil/streams"
 )
 
-func TestPiecesTime(t *testing.T) {
-	const s = time.Second
-	clock := []ffmpeg.Tick{{Out: 10 * s, Source: 1000 * s}, {Out: 60 * s, Source: 1010 * s}, {Out: 90 * s, Source: 5 * s}}
-	for _, c := range []struct {
-		name               string
-		source, now, after time.Duration
-		want               time.Duration // -1: none
-	}{
-		{"before the start", 995 * s, 30 * s, -10 * s, 5 * s},
-		{"in the first stretch", 1005 * s, 30 * s, 0, 15 * s},
-		{"of two, the one closest to now", 1020 * s, 75 * s, 0, 70 * s},
-		{"the other one", 1020 * s, 25 * s, 0, 30 * s},
-		{"not that far back", 1020 * s, 25 * s, 40 * s, 70 * s},
-		{"after the last jump", 7 * s, 95 * s, 0, 92 * s},
-		{"many clock periods away", 7*s + 10*subtitles.Wrap, 95 * s, 0, 92 * s},
-		{"in no stretch", 3 * s, 95 * s, 0, -1},
-	} {
-		got, ok := piecesTime(clock, c.source, c.now, c.after)
-		if !ok {
-			got = -1
-		}
-		if (got - c.want).Abs() > time.Millisecond {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
 // subtitled serves a and then b as HLS, with a cue in the middle second of
 // each segment, whose text is the segment's number. Their clock is ten
 // periods ahead of the video's, and starts over on the way.
@@ -55,12 +28,7 @@ func subtitled(t *testing.T, s *streams.Server, a, b streams.Media) {
 			continue
 		}
 		segments := m.HLS(t)
-		first, _, _ := strings.Cut(streams.FFprobe(t, slices.Concat(segments[0].Init, segments[0].Data), "-select_streams", "v", "-show_entries", "packet=pts_time", "-of", "csv=p=0"), "\n")
-		at, err := strconv.ParseFloat(strings.Trim(first, ", \r"), 64)
-		if err != nil {
-			t.Fatal(err)
-		}
-		start := int64(math.Round(at * 90_000))
+		start := int64(math.Round(streams.First(t, slices.Concat(segments[0].Init, segments[0].Data), "v").Seconds() * 90_000))
 		for i, seg := range segments {
 			seg.Discontinuity = part > 0 && i == 0
 			video = append(video, seg)
@@ -127,7 +95,7 @@ func firstSegment(t *testing.T, s *streams.Server) int {
 // are: with a clock that starts over, and one that jumps with the format.
 func TestLiveSubtitles(t *testing.T) {
 	t.Parallel()
-	near := subtitles.Wrap - 14*time.Second // it starts over in the sixth segment
+	near := ffmpeg.Wrap - 14*time.Second // it starts over in the sixth segment
 	for name, c := range map[string]struct {
 		a, b streams.Media
 	}{

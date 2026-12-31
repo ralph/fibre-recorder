@@ -39,15 +39,9 @@ type Cutter interface {
 	// ffmpeg started: it leaves that out, so cutting has to start again to
 	// have it.
 	Grew() bool
-	// Clock relates the pieces' times to the stream's own clock, for a URL:
-	// each Tick holds until the next one.
-	Clock() []Tick
+	// Clock is the stream's, for a URL; else it's empty.
+	Clock() Clock
 }
-
-// Tick is a moment: Out on the time of the pieces, Source on the stream's
-// own clock. The first one is where the media begins, which ffmpeg may put
-// after zero.
-type Tick struct{ Out, Source time.Duration }
 
 type cutter struct {
 	*process
@@ -155,8 +149,8 @@ func (t *Tools) Cut(dir string, s CutStreams) (Cutter, error) {
 	return c, nil
 }
 
-func (c *cutter) Grew() bool    { return c.grew.seen.Load() }
-func (c *cutter) Clock() []Tick { return c.clock.get() }
+func (c *cutter) Grew() bool   { return c.grew.seen.Load() }
+func (c *cutter) Clock() Clock { return c.clock.get() }
 
 // newStreams watches ffmpeg's log for audio or video it didn't know of: in
 // the streams it found at the start ("Stream #0:2[0x102]: Audio: ac3 …"),
@@ -226,6 +220,8 @@ func (c *cutter) Pieces() ([]Piece, error) {
 	if err != nil {
 		return nil, err
 	}
+	// ffmpeg lists the first piece from zero, even if its media begins later.
+	origin := c.Clock().Origin()
 	// ffmpeg appends: a line without its end is still being written.
 	var pieces []Piece
 	for line := range strings.Lines(string(b[:bytes.LastIndexByte(b, '\n')+1])) {
@@ -233,6 +229,7 @@ func (c *cutter) Pieces() ([]Piece, error) {
 		if err != nil {
 			return pieces, err
 		}
+		p.Start = max(p.Start, origin)
 		pieces = append(pieces, p)
 		c.read += int64(len(line))
 	}
