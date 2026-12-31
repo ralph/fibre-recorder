@@ -37,6 +37,7 @@ Fibre Recorder is the companion to [Fibre Tuner](https://fibretuner.saltybytes.d
 - 📺 **Follows the guide.** When a programme moves or runs late, the recording does too.
 - ⏯️ **Carry on anywhere.** Start a recording on one device and go on at the same place on another (Fibre Tuner 1.0.4 or later).
 - 🎬 **Ordinary files.** Recordings are MP4 files in a folder you choose. They play elsewhere as well.
+- 💬 **With subtitles.** If an HLS channel sends subtitles as WebVTT, finished recordings offer them too (0.3.0 or later).
 - 🏠 **Stays at home.** No account and no cloud: recordings and settings stay on your own device.
 - 👨‍👩‍👧 **For the whole household.** Everyone connects their own app. Share all recordings, or keep them [separate](docs/guide/configuration.md#recording).
 - 🌙 **Looks after itself.** With Docker, updates can install themselves at night, and never in the middle of a recording.

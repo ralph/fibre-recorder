@@ -14,7 +14,7 @@ ffmpeg 9.1 and AVPlayer on a Mac, with synthetic streams unless it says otherwis
 |---|---|
 | Can the ffmpeg process that records also read the subtitles? | **No.** When one subtitle segment didn't answer, the video stopped too: no new piece for the 40 s until the test ended. A 404 or a silent stretch did no harm. |
 | Does ffmpeg use `X-TIMESTAMP-MAP`? | No. It also drops `STYLE` and `REGION` blocks. Cue settings and `<c.yellow>` stay. |
-| Do cue times fit the media if the map is applied? | Yes, on one real channel: cue time - `LOCAL` + `MPEGTS` / 90000 gives the audio's timestamps, to within the accuracy of the playlist's dates. Not compared by eye and ear yet. |
+| Do cue times fit the media if the map is applied? | Yes, on one real channel: cue time - `LOCAL` + `MPEGTS` / 90000 gives the audio's timestamps, to within the accuracy of the playlist's dates. The owner compared a finished recording of a real channel by eye and ear with 0.3.0-rc.1: they fit. |
 | Can a map change during a recording? | Probably: that channel's map is the start of its current 33-bit clock period (26.5 h). Calculated, not seen. |
 | Does AVPlayer show WebVTT with our byte-range index? | Yes, with one `.vtt` per part, also in the second part after `EXT-X-DISCONTINUITY` and after seeking. With `X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0` or without a map. The same with two parts of an hour each, in the iPhone and Apple TV simulators: cues at most 0.02 s early. |
 | Are they off with `DEFAULT=NO,AUTOSELECT=YES`? | Yes, on that Mac. A device with "Closed Captions + SDH" turned on may choose them itself, as it should. |
@@ -54,7 +54,7 @@ The same cues, as a subtitle playlist that grows with the picture's. Until then,
 
 ## Check on devices
 
-A synthetic recording of 2 h in two parts: one `.vtt` per part is enough in both simulators, and short segments made no difference. A folder that finalize wrote from three runs in two parts plays in AVPlayer on a Mac: subtitles off at first, each cue within 0.05 s of its place in the files. Still open: the same on a real iPhone and Apple TV, before the release. If it fails there, only finalize's output changes.
+A synthetic recording of 2 h in two parts: one `.vtt` per part is enough in both simulators, and short segments made no difference. A folder that finalize wrote from three runs in two parts plays in AVPlayer on a Mac: subtitles off at first, each cue within 0.05 s of its place in the files. On a real iPhone, too: 30 cues, also after seeking and in the second part, at most 0.02 s early, and off at first. On 31 December 2026 the owner played a recording of a real channel, made with 0.3.0-rc.1, on an iPhone and a real Apple TV: the subtitles are offered and fit the sound. With the sound off, iOS shows them by itself ("On (Muted)").
 
 ## Done when
 
