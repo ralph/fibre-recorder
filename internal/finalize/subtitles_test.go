@@ -2,6 +2,7 @@ package finalize
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -125,23 +126,42 @@ index.m3u8
 	}
 }
 
-// A recording is finished without its subtitles if they can't be written.
-func TestSubtitlesFail(t *testing.T) {
+// What can't be read doesn't hold up the recording, or the other subtitles.
+func TestSubtitlesUnreadable(t *testing.T) {
 	t.Parallel()
 	bench(t, func(t *testing.T, dir string, f *Finalizer, _ *fakeTools) {
-		german := subtitles.Info{Language: "de"}
-		subtitle(t, dir, 1, map[subtitles.Info][]subtitles.Cue{german: {cue(1, 2, "a")}}, german, subtitles.Info{Language: "en"})
-		// The second track can't be read, after the first one could.
-		if err := os.Mkdir(filepath.Join(dir, "runs", "001", "subtitles-2.vtt"), 0o755); err != nil {
+		german, english := subtitles.Info{Language: "de"}, subtitles.Info{Language: "en"}
+		subtitle(t, dir, 1, map[subtitles.Info][]subtitles.Cue{german: {cue(1, 2, "a")}}, english, german)
+		if err := os.Mkdir(filepath.Join(dir, "runs", "001", "subtitles-1.vtt"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if info, err := f.Run(t.Context(), job(dir)); err != nil || info.Parts[0].Subtitles != nil {
+		if info, err := f.Run(t.Context(), job(dir)); err != nil || len(info.Parts[0].Subtitles) != 1 {
 			t.Errorf("%+v, %v", info, err)
 		}
-		if got := files(t, dir); got != "index.m3u8 recording.json recording.mp4 runs" {
+		if got := files(t, dir); got != "index.m3u8 master.m3u8 recording.de.vtt recording.json recording.mp4 runs subtitles.de.m3u8" {
 			t.Errorf("files: %s", got)
 		}
 	})
+}
+
+// Channels don't send their style with each segment.
+func TestSubtitleStyle(t *testing.T) {
+	dir := t.TempDir()
+	german := subtitles.Info{Language: "de"}
+	var runs []recorder.Run
+	for i, style := range []string{"", "STYLE\n::cue { color: red }\n\n", "STYLE\n::cue { color: blue }\n\n"} {
+		r := recorder.Run{Dir: filepath.Join(dir, fmt.Sprint(i))}
+		r.Subtitles = []recorder.SubtitleTrack{{Info: german, File: "subtitles-1.vtt"}}
+		text := (&subtitles.File{Style: style, Cues: []subtitles.Cue{cue(1, 2, "a")}}).Format()
+		if err := errors.Join(os.Mkdir(r.Dir, 0o755), os.WriteFile(filepath.Join(r.Dir, "subtitles-1.vtt"), text, 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, r)
+	}
+	_, texts := (&Finalizer{}).collect([]joined{{runs: runs, lengths: []time.Duration{time.Minute, time.Minute, time.Minute}}})
+	if got := texts[0][track{german, 0}]; got == nil || !strings.Contains(got.Style, "red") || len(got.Cues) != 3 {
+		t.Errorf("%+v", got)
+	}
 }
 
 func TestFileSuffix(t *testing.T) {

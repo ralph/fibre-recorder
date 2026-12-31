@@ -37,10 +37,7 @@ type track struct {
 // for each part and track, a playlist for each track, and the master
 // playlist. It returns each part's, and the names of all files.
 func (f *Finalizer) subtitles(work string, parts []joined) (subs [][]Subtitles, files []string, err error) {
-	tracks, texts, err := f.collect(parts)
-	if err != nil {
-		return nil, nil, err
-	}
+	tracks, texts := f.collect(parts)
 	subs = make([][]Subtitles, len(parts))
 	if len(tracks) == 0 {
 		return subs, nil, nil
@@ -80,7 +77,7 @@ func (f *Finalizer) subtitles(work string, parts []joined) (subs [][]Subtitles, 
 
 // collect reads the runs' subtitles and puts them on their parts' time. It
 // returns the tracks that have any, and each part's.
-func (f *Finalizer) collect(parts []joined) (tracks []track, texts []map[track]*subtitles.File, err error) {
+func (f *Finalizer) collect(parts []joined) (tracks []track, texts []map[track]*subtitles.File) {
 	for _, p := range parts {
 		of := map[track]*subtitles.File{}
 		texts = append(texts, of)
@@ -94,17 +91,18 @@ func (f *Finalizer) collect(parts []joined) (tracks []track, texts []map[track]*
 				if errors.Is(err, fs.ErrNotExist) {
 					continue // it had nothing to show
 				}
-				if err != nil {
-					return nil, nil, err
+				var file *subtitles.File
+				if err == nil {
+					file, err = subtitles.Parse(b)
 				}
-				file, err := subtitles.Parse(b)
-				if err != nil {
+				if err != nil { // the others may be fine
 					f.Log.Warn("a run's subtitles can't be read", "dir", r.Dir, "error", err)
 					continue
 				}
 				if of[t] == nil {
-					of[t] = &subtitles.File{Style: file.Style}
+					of[t] = &subtitles.File{}
 				}
+				of[t].Style = cmp.Or(of[t].Style, file.Style)
 				for _, c := range file.Cues {
 					c.Start, c.End = start+c.Start, start+min(c.End, p.lengths[i])
 					if c.End > c.Start {
@@ -118,7 +116,7 @@ func (f *Finalizer) collect(parts []joined) (tracks []track, texts []map[track]*
 			start += p.lengths[i]
 		}
 	}
-	return tracks, texts, nil
+	return tracks, texts
 }
 
 // appendMedia adds a track to the master playlist: it's off until somebody
