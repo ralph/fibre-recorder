@@ -15,6 +15,8 @@ func TestRead(t *testing.T) {
 		{`The Long Island (2\/6)`, "", "", "the long island", "2/6", ""},
 		{"Harbour Lane - Folge 15", "", "", "harbour lane", "#15", ""},
 		{"Harbour Lane S2 E05", "", "", "harbour lane", "S2E5", ""},
+		{"S02E05 Harbour Lane", "", "", "harbour lane", "S2E5", ""},
+		{"S02E05", "", "", "s02e05", "", ""},
 		{"Harbour Lane (S02/E05)", "", "", "harbour lane", "S2E5", ""},
 		{"Evening Report vom 3.1.2027", "", "", "evening report", "3.1.", ""},
 		{"LIVE: Cat &amp; Dog!!!", "", "", "cat und dog", "", ""},
@@ -32,6 +34,11 @@ func TestRead(t *testing.T) {
 		{"Harbour Lane (7)", "", "S01E05", "harbour lane", "S1E5", ""},
 		{"Harbour Lane (7)", "S1/E5", "", "harbour lane", "S1E5", ""},
 		{"Harbour Lane", "", "E05", "harbour lane", "#5", ""},
+		{"Harbour Lane (2018)", "2018", "", "harbour lane", "", ""},
+		{"Harbour Lane", "(2018)", "", "harbour lane", "", ""},
+		{"Harbour Lane", "16", "", "harbour lane", "", ""},
+		{"Harbour Lane (7)", "", "Season 2", "harbour lane", "#7", ""},
+		{"Harbour Lane vom 3.1.", "Folge 12", "", "harbour lane", "#12", ""},
 		{"Harbour Lane", "", "Season One, Five", "harbour lane", "?season one five", ""},
 	} {
 		r := Read(Programme{Title: c.title, Subtitle: c.sub, Episode: c.field})
@@ -61,6 +68,8 @@ func TestCompare(t *testing.T) {
 		{ID{Number: "S1E1", Name: "part one"}, ID{Number: "S1E1", Name: "part two"}, Unclear},
 		{ID{Name: "the risk"}, ID{Name: "the risk", Text: "x"}, Same},
 		{ID{Name: "the risk", Text: "x"}, ID{Name: "the chance", Text: "x"}, Unclear},
+		{ID{Number: "?season 2"}, ID{Number: "?season 2"}, Unclear},
+		{ID{Number: "?season 2", Text: "x"}, ID{Number: "?season 2", Text: "x"}, Same},
 		{ID{Text: "x"}, ID{Text: "x"}, Same},
 		{ID{Text: "x"}, ID{Text: "y"}, Unclear},
 	} {

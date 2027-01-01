@@ -35,6 +35,34 @@ func TestFollowsTheEpisode(t *testing.T) {
 			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys."},
 			[]string{"one 20:30 21:00 Sitcom (Wh.)|Bob loses his keys."},
 			"18:28:00-19:10:00", ""},
+		"a corrected text doesn't send it to the repeat": {
+			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys.", "one 21:00 21:30 Sitcom|Bob loses his keys."},
+			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys again.", "one 21:00 21:30 Sitcom|Bob loses his keys."},
+			"18:28:00-19:10:00", ""},
+		"past the repeat": {
+			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys.", "one 21:00 21:30 Sitcom|Bob loses his keys."},
+			[]string{"one 18:30 19:00 Sitcom|Alice moves in.", "one 19:00 19:30 Sitcom|Bob loses his keys.", "one 21:30 22:00 Sitcom|Bob loses his keys."},
+			"18:58:00-19:40:00", ""},
+		"a live programme that is gone isn't its rerun": {
+			[]string{"one 18:30 19:00 LIVE: Match|The final.", "one 20:45 21:15 Match|The final."},
+			[]string{"one 20:45 21:15 Match|The final."},
+			"18:28:00-19:10:00", "LIVE: Match"},
+		"gone isn't the repeat either": {
+			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys.", "one 21:00 21:30 Sitcom|Bob loses his keys."},
+			[]string{"one 21:00 21:30 Sitcom|Bob loses his keys."},
+			"18:28:00-19:10:00", ""},
+		"twice in the guide, only with texts": {
+			[]string{"one 18:00 18:30 Sitcom|Alice moves in.", "one 18:30 19:00 Sitcom|Bob loses his keys.", "one 18:30 19:00 NEU: Sitcom|Bob loses his keys."},
+			[]string{"one 18:30 19:00 Sitcom|Alice moves in.", "one 19:00 19:30 Sitcom|Bob loses his keys.", "one 19:00 19:30 NEU: Sitcom|Bob loses his keys."},
+			"18:58:00-19:40:00", ""},
+		"twice in the guide with two titles": {
+			[]string{"one 18:30 19:00 Sitcom#S01E05", "one 18:30 19:00 NEU: Sitcom#S01E05"},
+			[]string{"one 19:00 19:30 Sitcom#S01E05", "one 19:00 19:30 NEU: Sitcom#S01E05"},
+			"18:58:00-19:40:00", ""},
+		"a year isn't an episode": {
+			[]string{"one 18:00 18:30 Sitcom (2018)|Alice moves in.", "one 18:30 19:00 Sitcom (2018)|Bob loses his keys."},
+			[]string{"one 18:30 19:00 Sitcom (2018)|Alice moves in.", "one 19:00 19:30 Sitcom (2018)|Bob loses his keys."},
+			"18:58:00-19:40:00", "Sitcom (2018)"},
 		"nor an episode with another number": {
 			[]string{"one 18:30 19:00 Sitcom"},
 			[]string{"one 18:30 19:00 Sitcom (5)", "one 19:30 20:00 Sitcom"},
@@ -77,7 +105,7 @@ func TestFollowsAnOldBooking(t *testing.T) {
 		b.guide("one 18:30 19:00 Sitcom|Bob loses his keys.", "two 18:30 19:00 Soap#S01E05")
 		sitcom, soap := b.book("One 18:30 Sitcom"), b.book("Two 18:30 Soap")
 		b.stop()
-		if _, err := b.st.DB().ExecContext(b.Context(), `UPDATE recordings SET programme = json_remove(programme, '$.telling')`); err != nil {
+		if _, err := b.st.DB().ExecContext(b.Context(), `UPDATE recordings SET programme = json_remove(programme, '$.told')`); err != nil {
 			b.Fatal(err)
 		}
 		b.start()
@@ -90,14 +118,14 @@ func TestFollowsAnOldBooking(t *testing.T) {
 }
 
 // What was recognised is for the recorder alone.
-func TestTellingStaysInside(t *testing.T) {
+func TestToldStaysInside(t *testing.T) {
 	onBench(t, func(b *bench) {
 		b.guide("one 18:30 19:00 Sitcom|Bob loses his keys.")
 		r, _ := b.get(b.book("One 18:30 Sitcom"))
-		if !r.Telling.Text {
+		if !r.Told.Text {
 			t.Error("the text should tell")
 		}
-		if s := document(r.Programme).(string); strings.Contains(s, "telling") {
+		if s := document(r.Programme).(string); strings.Contains(s, "told") {
 			t.Error(s)
 		}
 	})

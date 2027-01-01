@@ -11,7 +11,6 @@ import (
 	"unicode"
 
 	"github.com/ralph/fibre-recorder/internal/auth"
-	"github.com/ralph/fibre-recorder/internal/episode"
 	"github.com/ralph/fibre-recorder/internal/finalize"
 	"github.com/ralph/fibre-recorder/internal/recorder"
 	"github.com/ralph/fibre-recorder/internal/store"
@@ -59,7 +58,7 @@ type Programme struct {
 // storedProgramme is the programme column.
 type storedProgramme struct {
 	*Programme
-	Telling episode.Telling `json:"telling,omitzero"`
+	Told told `json:"told,omitzero"`
 }
 
 // Recording is a recording, from when it's booked until it's deleted.
@@ -70,7 +69,7 @@ type Recording struct {
 	ChannelID   string // empty once the playlist is deleted
 	ChannelName string
 	Programme   *Programme
-	Telling     episode.Telling // which of its texts name the episode
+	Told        told // what tells the programme apart
 	FollowGuide bool
 	GuideStart  time.Time // where the guide last had the programme
 	// Start and End are what is to be recorded, without padding.
@@ -224,7 +223,7 @@ func scan(row store.Scanner) (*Recording, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.Programme, r.Telling = programme.Programme, programme.Telling
+	r.Programme, r.Told = programme.Programme, programme.Told
 	r.ChannelID = channel.String
 	r.PaddingBefore, r.PaddingAfter = time.Duration(before)*time.Second, time.Duration(after)*time.Second
 	r.Duration = time.Duration(millis) * time.Millisecond
@@ -268,7 +267,7 @@ func findOpen(ctx context.Context, q querier, now time.Time) ([]*Recording, erro
 func insert(ctx context.Context, tx *sql.Tx, r *Recording) error {
 	var programme any
 	if r.Programme != nil {
-		programme = document(storedProgramme{r.Programme, r.Telling})
+		programme = document(storedProgramme{r.Programme, r.Told})
 	}
 	r.stored = r.values()
 	_, err := tx.ExecContext(ctx, `INSERT INTO recordings (id, origin, channel_name, programme, created_at, updated_at, `+columns+`)

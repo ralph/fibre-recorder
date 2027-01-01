@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"time"
 
 	"github.com/ralph/fibre-recorder/internal/episode"
@@ -84,18 +85,34 @@ func read(p *library.Programme) episode.Reading {
 	return episode.Read(episode.Programme{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode})
 }
 
-// judge says which texts tell p apart from the programmes around it, which
-// are where follow looks for it later.
-func (s *Scheduler) judge(ctx context.Context, p *library.Programme) (episode.Telling, error) {
+// told is what tells a booked programme apart from those around it.
+type told struct {
+	episode.Telling
+	// Again is where the guide had the same episode once more when it was
+	// booked. Finding it there doesn't mean that the programme has moved.
+	Again []time.Time `json:"again,omitempty"`
+}
+
+// judge compares p with the programmes around it, which are where follow
+// looks for it later.
+func (s *Scheduler) judge(ctx context.Context, p *library.Programme) (t told, err error) {
 	found, err := s.around(ctx, p.ChannelID, p.Title, p.Start)
 	if err != nil {
-		return episode.Telling{}, err
+		return told{}, err
 	}
 	var showings []episode.Showing
 	for i := range found {
 		showings = append(showings, episode.Showing{ID: read(&found[i]).ID, Start: found[i].Start, End: found[i].End})
 	}
-	return episode.Judge(read(p).ID, showings), nil
+	mine := read(p)
+	t.Telling = episode.Judge(mine.ID, showings)
+	mine.ID = mine.ID.Only(t.Telling)
+	for i := range found {
+		if !found[i].Start.Equal(p.Start) && episode.Compare(mine.ID, showings[i].ID) == episode.Same {
+			t.Again = append(t.Again, found[i].Start)
+		}
+	}
+	return t, nil
 }
 
 // How well a programme fits a recording.
@@ -110,7 +127,7 @@ func fit(p *library.Programme, r *Recording, mine episode.Reading) int {
 	verdict := episode.Compare(mine.ID, is.ID)
 	titled := p.Title == r.Programme.Title
 	switch {
-	case verdict == episode.Other:
+	case verdict == episode.Other, verdict == episode.Same && slices.ContainsFunc(r.Told.Again, p.Start.Equal):
 		return 0
 	case verdict == episode.Same && (titled || is.Repeat == mine.Repeat): // the guide may write the title in another way now
 		return sameEpisode
@@ -130,8 +147,8 @@ func nearest(found []library.Programme, r *Recording, running bool) (best *libra
 	// Where the programme ends if nobody makes it longer.
 	last := earlier(r.End, r.GuideStart.Add(r.Programme.End.Sub(r.Programme.Start)))
 	mine := episode.Read(episode.Programme{Title: r.Programme.Title, Subtitle: r.Programme.Subtitle, Description: r.Programme.Description, Episode: r.Programme.Episode})
-	// A booking from before there was Telling has only its number.
-	mine.ID = mine.ID.Only(r.Telling)
+	// A booking from before there was Told has only its number.
+	mine.ID = mine.ID.Only(r.Told.Telling)
 	for i := range found {
 		p := &found[i]
 		// What starts after the end of a programme that is on isn't the
@@ -147,6 +164,10 @@ func nearest(found []library.Programme, r *Recording, running bool) (best *libra
 		switch {
 		case f > fits || d < distance:
 			best, distance, fits, ambiguous = p, d, f, false
+		case p.Start.Equal(best.Start): // in the guide twice, with two titles
+			if p.Title == r.Programme.Title {
+				best = p
+			}
 		case d == distance:
 			ambiguous = true
 		}

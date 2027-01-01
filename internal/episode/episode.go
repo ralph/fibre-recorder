@@ -57,9 +57,10 @@ var (
 
 	lone      = regexp.MustCompile(`(?i)^(?:E|\((?:E\s*)?)?(\d{1,5})\)?$`)
 	wordFirst = regexp.MustCompile(`(?i)^(?:folge|episode|teil|part)\s*(\d{1,5})(?:\s*[-:–.]\s*(.*))?$`)
-	// meta is a subtitle's year, age rating or country; junk is a picture's
-	// file name.
+	// meta is a subtitle's year, age rating or country; year is when something
+	// was made, not an episode; junk is a picture's file name.
 	meta = regexp.MustCompile(`^(?:\d{4}|\d{1,2}\+?|[A-Z]{1,3}(?:, ?[A-Z]{1,3})*)$`)
+	year = regexp.MustCompile(`^\(?(?:19|20)\d\d\)?$`)
 	junk = regexp.MustCompile(`(?i)\blogo\b|\.(?:jpe?g|png|webp)\b|_`)
 )
 
@@ -74,18 +75,28 @@ func Read(p Programme) Reading {
 	return r
 }
 
-// pick prefers a number with a season, then the first.
+// pick takes the number that says the most, and of equal ones the first.
 func pick(numbers ...string) string {
-	first := ""
+	best := ""
 	for _, n := range numbers {
-		if strings.HasPrefix(n, "S") {
-			return n
-		}
-		if first == "" {
-			first = n
+		if n != "" && (best == "" || rank(n) > rank(best)) {
+			best = n
 		}
 	}
-	return first
+	return best
+}
+
+// rank is how much a number says about the episode.
+func rank(number string) int {
+	switch kind(number) {
+	case 'S':
+		return 3
+	case '#', '/':
+		return 2
+	case '.':
+		return 1
+	}
+	return 0
 }
 
 // Compare says whether two programmes of one show are the same episode.
@@ -102,7 +113,8 @@ func Compare(a, b ID) Verdict {
 		}
 		return Unclear // also with equal numbers: parts of one episode
 	}
-	if a.Number != "" && a.Number == b.Number || a.Text != "" && a.Text == b.Text {
+	// A guide's own text may be one for the whole season.
+	if a.Number != "" && a.Number == b.Number && kind(a.Number) != '?' || a.Text != "" && a.Text == b.Text {
 		return Same
 	}
 	return Unclear
@@ -124,7 +136,7 @@ func readField(s string) string {
 	if s = strings.TrimSpace(s); s == "" {
 		return ""
 	}
-	if n, _, _ := cutSeason(s); n != "" {
+	if n, _ := cutSeason(s); n != "" {
 		return n
 	}
 	if m := lone.FindStringSubmatch(s); m != nil {
@@ -134,17 +146,17 @@ func readField(s string) string {
 }
 
 // cutSeason finds "S1E5" or "E5S1" and returns what is around it.
-func cutSeason(s string) (number, rest string, at int) {
+func cutSeason(s string) (number, rest string) {
 	season, ep := 1, 2
 	m := seasonEp.FindStringSubmatchIndex(s)
 	if m == nil {
 		if m = epSeason.FindStringSubmatchIndex(s); m == nil {
-			return "", s, -1
+			return "", s
 		}
 		season, ep = 2, 1
 	}
 	group := func(i int) string { return trim(s[m[2*i]:m[2*i+1]]) }
-	return "S" + group(season) + "E" + group(ep), strings.Trim(s[:m[0]]+" "+s[m[1]:], " -–:"), m[0]
+	return "S" + group(season) + "E" + group(ep), strings.Trim(s[:m[0]]+" "+s[m[1]:], " -–:")
 }
 
 // readTitle takes marks and numbers off a title, whatever their order.
@@ -172,14 +184,14 @@ func readTitle(t string) (show, number string, repeat bool) {
 		if s := strings.TrimSpace(liveMark.ReplaceAllString(t, "")); s != "" {
 			t = s
 		}
-		if n, rest, at := cutSeason(t); at > 0 {
+		if n, rest := cutSeason(t); n != "" && rest != "" {
 			set(n)
 			t = rest
 		}
 		if m := cut(partOf); m != nil {
 			set(trim(m[1]) + "/" + trim(m[2]))
 		}
-		if m := cut(bracketed); m != nil {
+		if m := cut(bracketed); m != nil && !year.MatchString(m[1]) {
 			set("#" + trim(m[1]))
 		}
 		if m := cut(worded); m != nil {
@@ -203,9 +215,9 @@ func readSubtitle(s, show string) (number, name string) {
 		if p = strings.TrimSpace(p); p == "" {
 			continue
 		}
-		if n, rest, _ := cutSeason(p); n != "" && number == "" {
+		if n, rest := cutSeason(p); n != "" && number == "" {
 			number, p = n, rest
-		} else if len(parts) > 1 && meta.MatchString(p) {
+		} else if meta.MatchString(p) || year.MatchString(p) {
 			continue
 		} else if m := lone.FindStringSubmatch(p); m != nil && number == "" {
 			number, p = "#"+trim(m[1]), ""
@@ -213,7 +225,7 @@ func readSubtitle(s, show string) (number, name string) {
 			number, p = "#"+trim(m[1]), m[2]
 		}
 		// The third and later parts are genres and the like.
-		if i > 1 || name != "" || meta.MatchString(p) || junk.MatchString(p) {
+		if i > 1 || name != "" || junk.MatchString(p) {
 			continue
 		}
 		if f := fold(p); f != show && len([]rune(f)) > 2 {
@@ -262,15 +274,16 @@ func (id ID) Only(t Telling) ID {
 // blanket says whether the guide uses a text for the show as a whole: two
 // showings that touch have it, or three and more that are over 30 % of all.
 func blanket(text string, of func(ID) string, showings []Showing) bool {
-	n, last := 0, time.Time{}
+	n, start, last := 0, time.Time{}, time.Time{}
 	for _, s := range showings {
-		if of(s.ID) != text {
+		// The guide may have one twice, with two titles.
+		if of(s.ID) != text || n > 0 && s.Start.Equal(start) {
 			continue
 		}
 		if n++; n > 1 && s.Start.Sub(last) <= touching {
 			return true
 		}
-		last = s.End
+		start, last = s.Start, s.End
 	}
 	return n >= 3 && n*10 > 3*len(showings)
 }

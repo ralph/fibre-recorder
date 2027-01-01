@@ -308,7 +308,7 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 	}
 	if follow {
 		r.FollowGuide, r.GuideStart = true, p.Start
-		if r.Telling, err = s.judge(ctx, p); err != nil {
+		if r.Told, err = s.judge(ctx, p); err != nil {
 			// It can still be followed by title and time.
 			s.Log.Error("the guide can't be read around a programme", "recording", r.ID, "err", err)
 		}
