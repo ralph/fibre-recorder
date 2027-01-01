@@ -90,6 +90,10 @@ func TestFollowsTheEpisode(t *testing.T) {
 			[]string{"one 18:30 19:00 Sitcom (3741)"},
 			[]string{"one 18:40 19:10 Sitcom (3741)#E12"},
 			"18:38:00-19:20:00", "Sitcom (3741)"},
+		"two new titles, and one has the number": {
+			[]string{"one 18:30 19:00 Sitcom#S01E05"},
+			[]string{"one 19:00 19:30 LIVE: Sitcom", "one 19:00 19:30 NEW: Sitcom#S01E05"},
+			"18:58:00-19:40:00", ""},
 		"marked and unmarked": {
 			[]string{"one 18:30 19:00 Sitcom#S01E05"},
 			[]string{"one 19:00 19:30 NEU: Sitcom (Wh.)#S01E05", "one 19:00 19:30 NEW: Sitcom#S01E05"},
@@ -244,6 +248,20 @@ func TestJoinsTheOtherTitle(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Of two that have swapped, only one can be recognised: the other one is where
+// that isn't.
+func TestFollowsBothThatSwapped(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 2 })
+		b.guide("one 18:00 18:30 Sitcom|Alice moves in.", "one 18:30 19:00 Sitcom")
+		first, second := b.book("One 18:00 Sitcom"), b.book("One 18:30 Sitcom")
+		b.guide("one 18:00 18:30 Sitcom", "one 18:30 19:00 Sitcom|Alice moves in.")
+		b.goTo("00:02")
+		b.window(first, "18:28:00-19:10:00")
+		b.window(second, "17:58:00-18:40:00")
+	})
 }
 
 // A guide can say later which of two it is.

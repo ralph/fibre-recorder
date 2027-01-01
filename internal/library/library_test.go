@@ -393,7 +393,10 @@ func TestGuideImport(t *testing.T) {
 		t.Errorf("after the second import: %s %+v", titles(ps), ps)
 	}
 
-	// Something else was on then: it takes the place.
+	// Something else was on then: it takes the place, however short it was.
+	if _, err := f.lib.db.Exec(`INSERT INTO programmes (channel_id, start, end, title) SELECT channel_id, start, strftime('%Y-%m-%dT%H:%M:%fZ', start, '+3 minutes'), 'Short' FROM programmes WHERE title = 'Earlier'`); err != nil {
+		t.Fatal(err)
+	}
 	f.net.set(guideURL, strings.Replace(guideBody(), `<title>Earlier</title>`, `<title>x</title>`, 1))
 	f.lib.RefreshGuide(ctx, p.ID)
 	ps, _ = f.lib.Guide(ctx, auth.Admin, []string{ch["One"].ID}, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)

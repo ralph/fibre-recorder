@@ -592,8 +592,9 @@ func (l *Library) swapGuide(ctx context.Context, playlistID string, gen int, now
 	// A few minutes are only two guides that round differently.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM programmes WHERE channel_id IN (SELECT id FROM channels WHERE playlist_id = ?)
 		AND EXISTS (SELECT 1 FROM guide_staging g WHERE g.channel_id = programmes.channel_id
-			AND g.start < strftime('%Y-%m-%dT%H:%M:%fZ', programmes.end, '-5 minutes')
-			AND g.end > strftime('%Y-%m-%dT%H:%M:%fZ', programmes.start, '+5 minutes'))`, playlistID); err != nil {
+			AND (g.start <= programmes.start AND g.end >= programmes.end
+				OR g.start < strftime('%Y-%m-%dT%H:%M:%fZ', programmes.end, '-5 minutes')
+				AND g.end > strftime('%Y-%m-%dT%H:%M:%fZ', programmes.start, '+5 minutes')))`, playlistID); err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO programmes SELECT * FROM guide_staging WHERE true

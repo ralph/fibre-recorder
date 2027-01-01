@@ -64,14 +64,20 @@ func (l listing) judged() listing {
 }
 
 // once leaves one of the entries that are the same programme, which a guide
-// can have with several titles: the one with this title, if there is one.
-// places are where the entries were.
-func (l listing) once(title string) (out listing, places []int) {
+// can have with several titles: the one that is the most like p. places are
+// where the entries were.
+func (l listing) once(p entry) (out listing, places []int) {
+	like := func(e entry) int {
+		if e.Title == p.Title {
+			return p.how(&e) + 1
+		}
+		return p.how(&e)
+	}
 next:
 	for i, e := range l {
 		for j := len(out) - 1; j >= 0 && out[j].Start.Equal(e.Start); j-- {
 			if out[j].Show == e.Show && out[j].Repeat == e.Repeat && episode.Compare(out[j].ID, e.ID) != episode.Other {
-				if e.Title == title {
+				if like(e) > like(out[j]) {
 					out[j], places[j] = e, i
 				}
 				continue next
@@ -84,17 +90,17 @@ next:
 
 // remember is what to keep of the programmes around p for following it.
 func remember(around []library.Programme, p *library.Programme) told {
-	l, places := read(around).judged().once(short(p.Title))
-	for i, place := range places {
-		if around[place].Start.Equal(p.Start) && around[place].Title == p.Title {
-			b, err := json.Marshal(l)
-			if err != nil {
-				return told{} // a time out of range
-			}
-			return told{episode.Version, i, b}
-		}
+	at := slices.IndexFunc(around, func(o library.Programme) bool { return o.Start.Equal(p.Start) && o.Title == p.Title })
+	if at < 0 {
+		return told{}
 	}
-	return told{}
+	l := read(around).judged()
+	l, places := l.once(l[at])
+	b, err := json.Marshal(l)
+	if err != nil {
+		return told{} // a time out of range
+	}
+	return told{episode.Version, slices.Index(places, at), b}
 }
 
 // booked is the listing that the recording was booked from, and where its
@@ -161,25 +167,75 @@ func (e *entry) fit(n *entry) int {
 // find returns where programme at is in a later listing, or -1. It's ambiguous
 // if two places are equally good.
 func (l listing) find(at int, now listing, may func(entry) bool) (best int, ambiguous bool) {
-	now, places := now.once(l[at].Title)
-	if only := l.only(at, now, may, sameEpisode); only >= 0 {
-		return places[only], false
+	now, places := now.once(l[at])
+	// What can be recognised is found in any order.
+	pairs := l.pairs(now)
+	if j := pairs[at]; j >= 0 && may(now[j]) {
+		return places[j], false
 	}
 	best, most, ambiguous := l.align(at, now, may)
-	if best < 0 {
-		best = l.only(at, now, may, sameTitle)
-	} else if k := slices.IndexFunc(now, func(e entry) bool { return e.Start.Equal(l[at].Start) && e.Title == l[at].Title }); k >= 0 && k != best && may(now[k]) &&
-		l[at].how(&now[best]) <= l[at].how(&now[k])+sameTitle-unlikeTitle && l[at].how(&now[k]) > 0 {
+	if best < 0 || slices.Contains(pairs, best) {
+		// Its place is another one's, or there is none: it's among the rest.
+		rest, left := l.without(func(i int) bool { return i != at && pairs[i] >= 0 }), now.without(func(j int) bool { return slices.Contains(pairs, j) })
+		i, _, unsure := rest.entries.align(slices.Index(rest.places, at), left.entries, may)
+		if i < 0 {
+			i, unsure = rest.entries.only(slices.Index(rest.places, at), left.entries, may), false
+		}
+		if i < 0 {
+			return -1, false
+		}
+		return places[left.places[i]], unsure
+	}
+	k := slices.IndexFunc(now, func(e entry) bool { return e.Start.Equal(l[at].Start) && e.Title == l[at].Title })
+	if k >= 0 && k != best && may(now[k]) && l[at].how(&now[k]) > 0 && l[at].how(&now[best]) <= l[at].how(&now[k])+sameTitle-unlikeTitle {
 		// Something is where it was. If nothing else needs that place, it's
 		// still the programme, and the better one is new.
 		if _, without, _ := l.align(at, slices.Delete(slices.Clone(now), k, k+1), may); without == most {
 			best, ambiguous = k, false
 		}
 	}
-	if best >= 0 {
-		best = places[best]
+	return places[best], ambiguous
+}
+
+// part is some entries of a listing, and where they are in it.
+type part struct {
+	entries listing
+	places  []int
+}
+
+func (l listing) without(drop func(int) bool) (p part) {
+	for i, e := range l {
+		if !drop(i) {
+			p.entries, p.places = append(p.entries, e), append(p.places, i)
+		}
 	}
-	return best, ambiguous
+	return p
+}
+
+// pairs returns for each entry the one of now that is the same episode, if
+// there is exactly one in both. -1: there isn't.
+func (l listing) pairs(now listing) []int {
+	pairs, wanted := make([]int, len(l)), make([]int, len(now))
+	for i := range l {
+		pairs[i] = -1
+		n := 0
+		for j := range now {
+			if l[i].how(&now[j]) == sameEpisode {
+				pairs[i] = j
+				wanted[j]++
+				n++
+			}
+		}
+		if n > 1 {
+			pairs[i] = -1
+		}
+	}
+	for i, j := range pairs {
+		if j >= 0 && wanted[j] > 1 {
+			pairs[i] = -1
+		}
+	}
+	return pairs
 }
 
 // align lays both listings side by side without changing the order, so that as
@@ -206,17 +262,21 @@ func (l listing) align(at int, now listing, may func(entry) bool) (best, most in
 	return best, most, ambiguous
 }
 
-// only returns the one entry that fits programme at this well, if it fits
-// nothing else from before like that. Then it's found in any order. Or -1.
-func (l listing) only(at int, now listing, may func(entry) bool, how int) int {
+// only returns the one entry that can be programme at, if it can't be another
+// one from before. Then they have changed places. Or -1.
+func (l listing) only(at int, now listing, may func(entry) bool) int {
 	found := -1
 	for j := range now {
-		if l[at].how(&now[j]) < how {
+		if l[at].how(&now[j]) < sameTitle {
 			continue
 		}
-		if found >= 0 || !may(now[j]) || slices.IndexFunc(l, func(e entry) bool { return e.how(&now[j]) >= how }) != at ||
-			slices.ContainsFunc(l[at+1:], func(e entry) bool { return e.how(&now[j]) >= how }) {
+		if found >= 0 || !may(now[j]) {
 			return -1
+		}
+		for i := range l {
+			if i != at && l[i].how(&now[j]) >= sameTitle {
+				return -1
+			}
 		}
 		found = j
 	}
