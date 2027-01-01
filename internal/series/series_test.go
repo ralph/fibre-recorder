@@ -174,3 +174,24 @@ func TestStable(t *testing.T) {
 		t.Errorf("%s, then %s", reasons(first), reasons(again))
 	}
 }
+
+// When the clocks go back, 02:15 is there twice.
+func TestClocksGoBack(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Rule{At: clock(2, 15), Days: []time.Weekday{time.Sunday}, Zone: berlin}
+	for utc, want := range map[string]bool{
+		"2027-10-31T00:15:00Z": true, "2027-10-31T01:15:00Z": true, // the 31st is a Sunday
+		"2027-10-31T02:15:00Z": false, "2027-10-30T00:15:00Z": false,
+	} {
+		at, err := time.Parse(time.RFC3339, utc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.InTime(at); got != want {
+			t.Errorf("%s: %v", utc, got)
+		}
+	}
+}

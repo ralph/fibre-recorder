@@ -490,6 +490,14 @@ func (s *Scheduler) bookFor(ctx context.Context, tx *sql.Tx, r *Series, open []*
 		return nil, err
 	}
 	if same != nil {
+		// With the longer padding of the two, if there's room for it.
+		longer := *same
+		longer.PaddingBefore, longer.PaddingAfter = max(same.PaddingBefore, rec.PaddingBefore), max(same.PaddingAfter, rec.PaddingAfter)
+		if s.fits(slices.DeleteFunc(slices.Clone(open), func(o *Recording) bool { return o == same }), &longer, now) {
+			if err := s.join(ctx, tx, open, same, rec, now); err != nil {
+				return nil, err
+			}
+		}
 		rec = same
 	} else {
 		rec.ByHand = false

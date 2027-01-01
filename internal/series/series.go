@@ -169,10 +169,11 @@ func find(past []Past, s Showing) (found Past) {
 		if p.State == Missing || !p.Start.Equal(s.Start) {
 			continue
 		}
-		if p.Title == s.Title {
+		other := episode.Compare(p.ID, s.ID) == episode.Other
+		if p.Title == s.Title && !(other && p.State == Skipped) { // with another number, it's not what was skipped
 			return p
 		}
-		if found.State == "" && (p.State == Planned || p.State == Skipped) && episode.Compare(p.ID, s.ID) != episode.Other {
+		if found.State == "" && (p.State == Planned || p.State == Skipped) && !other {
 			found = p
 		}
 	}
@@ -187,10 +188,14 @@ func (r *Rule) InTime(start time.Time) bool {
 // at says whether t is at most off from a time of day, on one of the days. A
 // show shortly after midnight can belong to the day before.
 func (r *Rule) at(t time.Time, c Clock, off time.Duration, days []time.Weekday) bool {
-	y, m, d := t.In(r.Zone).Date()
+	// What the clock on the wall shows: when the clocks go back, it shows some
+	// times twice.
+	t = t.In(r.Zone)
+	y, m, d := t.Date()
+	wall := time.Date(y, m, d, t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
 	for i := -1; i <= 1; i++ {
-		on := time.Date(y, m, d+i, int(c)/60, int(c)%60, 0, 0, r.Zone)
-		if t.Sub(on).Abs() > off {
+		on := time.Date(y, m, d+i, int(c)/60, int(c)%60, 0, 0, time.UTC)
+		if wall.Sub(on).Abs() > off {
 			continue
 		}
 		if len(days) == 0 {

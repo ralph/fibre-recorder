@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // containers often have none
@@ -88,6 +89,9 @@ func (r *Series) check() error {
 	}
 	if r.Rule.At == nil && len(r.Rule.Days) > 0 {
 		return invalid("days go with a time")
+	}
+	if slices.ContainsFunc(r.Rule.Days, func(d time.Weekday) bool { return d < time.Sunday || d > time.Saturday }) {
+		return invalid("there is no such day")
 	}
 	if at := r.Rule.At; at != nil && (*at < 0 || *at >= minutesOfDay) {
 		return invalid("there is no such time of day")
@@ -440,8 +444,8 @@ func (s *Scheduler) SetShowing(ctx context.Context, by, id string, ref Programme
 		rec := recordingOf(open, o.planned(p.Start, p.Title))
 		entry := storedProgramme{programmeOf(&p), s.told(ctx, &p)}
 		if record {
-			if rec != nil {
-				return nil // it is already
+			if rec != nil { // now it stays, also without the series
+				return want(ctx, tx, rec.ID, by, true)
 			}
 			req := Request{ChannelID: r.ChannelID, Programme: &ref, PaddingBefore: r.PaddingBefore, PaddingAfter: r.PaddingAfter}
 			if rec, _, err = s.enter(ctx, tx, by, req, now); err != nil {
@@ -460,7 +464,10 @@ func (s *Scheduler) SetShowing(ctx context.Context, by, id string, ref Programme
 		if !rec.planned() {
 			return fmt.Errorf("%w: the recording has begun; stop it instead", ErrState)
 		}
-		if s.view(rec, by); rec.shared {
+		if !s.view(rec, by) {
+			return nil // they have given it up already; it's others'
+		}
+		if rec.shared {
 			return leave(ctx, tx, rec.ID, by)
 		}
 		return rec.take(ctx, tx, now, move{step: stepDelete}) // which notes that it's skipped

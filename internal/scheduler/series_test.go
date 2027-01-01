@@ -409,6 +409,8 @@ func TestSeriesRequests(t *testing.T) {
 			"wrong zone": func(r *SeriesRequest) { r.Zone = "Nowhere/Town" },
 			"days only":  func(r *SeriesRequest) { r.Days = []time.Weekday{time.Monday} },
 			"no time":    around(24 * 60),
+			"no day":     func(r *SeriesRequest) { around(20 * 60)(r); r.Days = []time.Weekday{7} },
+			"less a day": func(r *SeriesRequest) { around(20 * 60)(r); r.Days = []time.Weekday{-1} },
 			"no family":  func(r *SeriesRequest) { r.Family, r.Programme = true, ProgrammeRef{b.at("22:00"), "Sitcom"} },
 			"padding":    func(r *SeriesRequest) { d := 3 * time.Hour; r.PaddingAfter = &d },
 		} {
@@ -757,6 +759,21 @@ func TestSharedRuleThenSeparate(t *testing.T) {
 		if got := b.coming(ben, r); got != "18:30 record|19:30 record|21:00 repeat" {
 			t.Error(got)
 		}
+		set := func(record bool) {
+			t.Helper()
+			if err := b.s.SetShowing(b.Context(), ada, r.ID, ProgrammeRef{b.at("18:30"), "Sitcom"}, record); err != nil {
+				t.Error(err)
+			}
+		}
+		set(false) // once more: it's only Ben's
+		if got := names(b.only("18:30")); got != "ben" {
+			t.Errorf("it's for %q", got)
+		}
+		set(true)
+		if got := names(b.only("18:30")); got != "ada ben" {
+			t.Errorf("it's for %q", got)
+		}
+		set(false)
 		title := "Mine"
 		if _, err := b.s.UpdateSeries(b.Context(), ben, r.ID, SeriesChange{Title: &title}); !errors.Is(err, ErrState) {
 			t.Error(err)
@@ -769,5 +786,49 @@ func TestSharedRuleThenSeparate(t *testing.T) {
 			t.Fatal(err)
 		}
 		b.isBooked("")
+	})
+}
+
+// What was skipped is the episode, not its place in the guide.
+func TestSkippedIsReplaced(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide(sitcom...)
+		r := b.wants(auth.Admin, "One 18:30 Sitcom")
+		if err := b.s.SetShowing(b.Context(), auth.Admin, r.ID, ProgrammeRef{b.at("19:30"), "Sitcom"}, false); err != nil {
+			t.Fatal(err)
+		}
+		b.isBooked("One 18:30 Sitcom")
+		b.next("one 18:30 19:00 Sitcom#S01E01", "one 19:00 19:30 News", "one 19:30 20:00 Sitcom#S01E05", "one 21:00 21:30 Sitcom#S01E01")
+		b.isBooked("One 18:30 Sitcom|One 19:30 Sitcom")
+	})
+}
+
+// A showing that somebody asks for stays, also if the series had it already.
+func TestSetShowingKeeps(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide(sitcom...)
+		r := b.wants(auth.Admin, "One 18:30 Sitcom")
+		if err := b.s.SetShowing(b.Context(), auth.Admin, r.ID, ProgrammeRef{b.at("19:30"), "Sitcom"}, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.s.DeleteSeries(b.Context(), auth.Admin, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.isBooked("One 19:30 Sitcom")
+	})
+}
+
+// A series gets its padding also where somebody has booked before, as far as
+// there's room.
+func TestSeriesPadding(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide(sitcom...)
+		channel, p := b.programme("One 18:30 Sitcom")
+		none, ten := time.Duration(0), 10*time.Minute
+		b.create(Request{ChannelID: channel, Programme: &p, PaddingBefore: &none, PaddingAfter: &none})
+		b.wants(auth.Admin, "One 18:30 Sitcom", func(r *SeriesRequest) { r.PaddingBefore, r.PaddingAfter = &none, &ten })
+		if got := b.only("18:30"); got.PaddingBefore != 0 || got.PaddingAfter != ten {
+			t.Errorf("padding %s, %s", got.PaddingBefore, got.PaddingAfter)
+		}
 	})
 }
