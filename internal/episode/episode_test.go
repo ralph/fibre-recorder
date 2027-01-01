@@ -62,7 +62,7 @@ func TestRead(t *testing.T) {
 			t.Errorf("%q, %q, %q: %+v", c.title, c.sub, c.field, r)
 		}
 	}
-	if r := Read(Programme{Title: "Harbour Lane (7)", Subtitle: "S01/E05", Episode: "E05"}); r.ID.Number != "S1E5" || r.ID.Also != "#5" {
+	if r := Read(Programme{Title: "Harbour Lane (7)", Subtitle: "S01/E05", Episode: "E05"}); r.ID.Number != "S1E5" || r.ID.Also != "#5|#7" {
 		t.Errorf("%+v", r)
 	}
 	a, b := Read(Programme{Title: "A", Description: "Bob  loses his keys."}), Read(Programme{Title: "A", Description: "Bob loses his keys"})
@@ -93,6 +93,8 @@ func TestCompare(t *testing.T) {
 		{ID{Number: "?season 2", Text: "x"}, ID{Number: "?season 2", Text: "x"}, Same},
 		{ID{Text: "x"}, ID{Text: "x"}, Same},
 		{ID{Text: "x"}, ID{Text: "y"}, Unlike},
+		{ID{Number: "#12", Also: "#3741"}, ID{Number: "#3741"}, Same},
+		{ID{Number: "#12", Also: "#3741"}, ID{Number: "#3742"}, Other},
 		{ID{Number: "S1E5", Also: "#5"}, ID{Number: "#5"}, Same},
 		{ID{Number: "S1E5", Also: "#5"}, ID{Number: "#4"}, Other},
 		{ID{Number: "S1E5", Also: "#5"}, ID{Number: "S1E5", Also: "#105"}, Same},
@@ -148,6 +150,20 @@ func TestJudgeDoubled(t *testing.T) {
 	}
 	if Judge(ID{Text: "a"}, showings).Text != "" || Judge(ID{Text: "b"}, showings).Text == "" {
 		t.Error("counted twice")
+	}
+}
+
+// Two showings with the same text and another episode between them are an
+// episode and its repeat, however short they are.
+func TestJudgeShort(t *testing.T) {
+	t0 := time.Date(2027, 1, 1, 18, 0, 0, 0, time.UTC)
+	var showings []Showing
+	for i, r := range "aba" {
+		start := t0.Add(time.Duration(i) * 10 * time.Minute)
+		showings = append(showings, Showing{ID{Text: string(r)}, start, start.Add(10 * time.Minute)})
+	}
+	if Judge(ID{Text: "a"}, showings).Text == "" {
+		t.Error("the text names the episode")
 	}
 }
 

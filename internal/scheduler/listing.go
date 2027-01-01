@@ -70,7 +70,7 @@ func (l listing) once(title string) (out listing, places []int) {
 next:
 	for i, e := range l {
 		for j := len(out) - 1; j >= 0 && out[j].Start.Equal(e.Start); j-- {
-			if out[j].Show == e.Show && episode.Compare(out[j].ID, e.ID) != episode.Other {
+			if out[j].Show == e.Show && out[j].Repeat == e.Repeat && episode.Compare(out[j].ID, e.ID) != episode.Other {
 				if e.Title == title {
 					out[j], places[j] = e, i
 				}
@@ -117,49 +117,59 @@ func (p *Programme) entry() entry {
 	return read([]library.Programme{{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode, Start: p.Start, End: p.End}})[0]
 }
 
-// How well two programmes fit. The order has to count more than how far
-// something has moved, and that more than a text or a length that may just have
-// been corrected.
+// How well two programmes fit, less a point for every second that one has
+// moved. The order has to count more than how far that is, and that more than a
+// text or a length that may just have been corrected.
 const (
-	sameEpisode  = 8000
-	sameTitle    = 4000 // nothing says that it's another episode
-	unlikeTitle  = 3900 // but the texts differ
-	sameDuration = 200
+	sameEpisode  = 480_000
+	sameTitle    = 240_000 // nothing says that it's another episode
+	unlikeTitle  = 234_000 // but the texts differ
+	sameDuration = 12_000
 )
 
-// fit is how well e, of an older listing, fits n. 0: it's another programme.
-func (e *entry) fit(n *entry) int {
+// how says what makes e, of an older listing, and n the same programme. 0:
+// they aren't.
+func (e *entry) how(n *entry) int {
 	if e.Show != n.Show {
 		return 0
 	}
-	var score int
 	titled := e.Title == n.Title
 	switch verdict := episode.Compare(e.ID, n.ID); {
 	case verdict == episode.Same && (titled || e.Repeat == n.Repeat): // the guide may write the title in another way now
-		score = sameEpisode
+		return sameEpisode
 	case verdict == episode.Other || !titled:
 		return 0
 	case verdict == episode.Unlike:
-		score = unlikeTitle
-	default:
-		score = sameTitle
+		return unlikeTitle
+	}
+	return sameTitle
+}
+
+// fit is how well e, of an older listing, fits n. 0: it's another programme.
+func (e *entry) fit(n *entry) int {
+	score := e.how(n)
+	if score == 0 {
+		return 0
 	}
 	if (e.End.Sub(e.Start) - n.End.Sub(n.Start)).Abs() <= time.Minute {
 		score += sameDuration
 	}
 	// Of equal ones, the one that has moved the least.
-	return score - int(n.Start.Sub(e.Start).Abs()/time.Minute)
+	return score - int(n.Start.Sub(e.Start).Abs()/time.Second)
 }
 
 // find returns where programme at is in a later listing, or -1. It's ambiguous
 // if two places are equally good.
 func (l listing) find(at int, now listing, may func(entry) bool) (best int, ambiguous bool) {
 	now, places := now.once(l[at].Title)
+	if only := l.only(at, now, may, sameEpisode); only >= 0 {
+		return places[only], false
+	}
 	best, most, ambiguous := l.align(at, now, may)
 	if best < 0 {
-		best = l.alone(at, now, may)
-	} else if k := slices.IndexFunc(now, func(e entry) bool { return e.Start.Equal(l[at].Start) && e.Title == l[at].Title }); k >= 0 && k != best &&
-		(l.same(at, now[k]) || !l.same(at, now[best]) && l[at].fit(&now[k]) > 0) {
+		best = l.only(at, now, may, sameTitle)
+	} else if k := slices.IndexFunc(now, func(e entry) bool { return e.Start.Equal(l[at].Start) && e.Title == l[at].Title }); k >= 0 && k != best && may(now[k]) &&
+		l[at].how(&now[best]) <= l[at].how(&now[k])+sameTitle-unlikeTitle && l[at].how(&now[k]) > 0 {
 		// Something is where it was. If nothing else needs that place, it's
 		// still the programme, and the better one is new.
 		if _, without, _ := l.align(at, slices.Delete(slices.Clone(now), k, k+1), may); without == most {
@@ -170,10 +180,6 @@ func (l listing) find(at int, now listing, may func(entry) bool) (best int, ambi
 		best = places[best]
 	}
 	return best, ambiguous
-}
-
-func (l listing) same(at int, e entry) bool {
-	return l[at].Show == e.Show && episode.Compare(l[at].ID, e.ID) == episode.Same
 }
 
 // align lays both listings side by side without changing the order, so that as
@@ -200,23 +206,19 @@ func (l listing) align(at int, now listing, may func(entry) bool) (best, most in
 	return best, most, ambiguous
 }
 
-// alone returns where programme at is if it has changed places with others: the
-// only entry that fits it, and that fits nothing else from before. Or -1.
-func (l listing) alone(at int, now listing, may func(entry) bool) int {
+// only returns the one entry that fits programme at this well, if it fits
+// nothing else from before like that. Then it's found in any order. Or -1.
+func (l listing) only(at int, now listing, may func(entry) bool, how int) int {
 	found := -1
 	for j := range now {
-		if l[at].fit(&now[j]) == 0 || !may(now[j]) {
+		if l[at].how(&now[j]) < how {
 			continue
 		}
-		if found >= 0 || episode.Compare(l[at].ID, now[j].ID) == episode.Unlike {
+		if found >= 0 || !may(now[j]) || slices.IndexFunc(l, func(e entry) bool { return e.how(&now[j]) >= how }) != at ||
+			slices.ContainsFunc(l[at+1:], func(e entry) bool { return e.how(&now[j]) >= how }) {
 			return -1
 		}
 		found = j
-		for i := range l {
-			if i != at && l[i].fit(&now[j]) > 0 {
-				return -1
-			}
-		}
 	}
 	return found
 }

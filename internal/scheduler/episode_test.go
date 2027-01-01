@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ralph/fibre-recorder/internal/auth"
 	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/library"
 )
 
 // A block of episodes that moves by one place.
@@ -76,6 +78,22 @@ func TestFollowsTheEpisode(t *testing.T) {
 			[]string{"one 18:30 19:00 Sitcom", "one 19:00 21:00 Film"},
 			[]string{"one 18:30 20:30 Film", "one 20:30 21:00 Sitcom"},
 			"20:28:00-21:10:00", ""},
+		"two episodes have swapped": {
+			[]string{"one 18:00 18:30 Sitcom|Alice moves in.", "one 18:30 19:00 Sitcom|Bob loses his keys."},
+			[]string{"one 18:00 18:30 Sitcom|Bob loses his keys.", "one 18:30 19:00 Sitcom|Alice moves in."},
+			"17:58:00-18:40:00", ""},
+		"now the last of the block": {
+			[]string{"one 18:30 19:00 Sitcom|Alice moves in.", "one 19:00 19:30 Sitcom|Bob loses his keys.", "one 19:30 20:00 Sitcom|Carol learns to drive."},
+			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys.", "one 19:00 19:30 Sitcom|Carol learns to drive.", "one 19:30 20:00 Sitcom|Alice moves in."},
+			"19:28:00-20:10:00", ""},
+		"a field comes in": {
+			[]string{"one 18:30 19:00 Sitcom (3741)"},
+			[]string{"one 18:40 19:10 Sitcom (3741)#E12"},
+			"18:38:00-19:20:00", "Sitcom (3741)"},
+		"marked and unmarked": {
+			[]string{"one 18:30 19:00 Sitcom#S01E05"},
+			[]string{"one 19:00 19:30 NEU: Sitcom (Wh.)#S01E05", "one 19:00 19:30 NEW: Sitcom#S01E05"},
+			"18:58:00-19:40:00", ""},
 		"longer, and a new one later": {
 			[]string{"one 18:30 19:00 Sitcom", "one 19:00 21:00 Film"},
 			[]string{"one 18:30 19:10 Sitcom", "one 19:10 21:10 Film", "one 21:10 21:40 Sitcom"},
@@ -225,6 +243,49 @@ func TestJoinsTheOtherTitle(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A guide can say later which of two it is.
+func TestJoinsByWhatTheGuideSaysNow(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 2 })
+		b.guide("one 18:30 19:00 Sitcom")
+		r := b.book("One 18:30 Sitcom")
+		b.guide("one 18:30 19:00 Sitcom#S01E01", "one 18:30 19:00 NEU: Sitcom#S01E02")
+		if o, created := b.books(auth.Admin, Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("18:30"), "NEU: Sitcom"}}); !created || o.ID == r.ID {
+			t.Error("joined another episode")
+		}
+	})
+}
+
+// A block that is late twice: what was there in between is gone from the guide.
+func TestFollowsTwice(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide("one 00:00 00:30 News", "one 00:30 01:00 Sitcom", "one 01:00 01:30 Sitcom", "one 01:30 02:00 Sitcom", "one 02:00 04:00 Film")
+		r := b.book("One 01:30 Sitcom")
+		b.goTo("00:20")
+		b.guide("one 00:00 00:40 News", "one 00:40 01:10 Sitcom", "one 01:10 01:40 Sitcom", "one 01:40 02:10 Sitcom", "one 02:10 04:10 Film")
+		b.goTo("01:12")
+		b.window(r, "01:38:00-02:20:00")
+		b.guide("one 00:00 00:50 News", "one 00:50 01:20 Sitcom", "one 01:20 01:50 Sitcom", "one 01:50 02:20 Sitcom", "one 02:20 04:20 Film")
+		b.goTo("01:14")
+		b.window(r, "01:48:00-02:30:00")
+	})
+}
+
+// A repeat where the programme once was isn't it, if it has begun elsewhere.
+func TestRunningIgnoresItsOldPlace(t *testing.T) {
+	r := &Recording{Programme: &Programme{}}
+	p := func(start, end int) library.Programme {
+		return library.Programme{Title: "Sitcom", Start: day.Add(time.Duration(start) * time.Minute), End: day.Add(time.Duration(end) * time.Minute)}
+	}
+	ps := []library.Programme{p(60, 90)}
+	r.Told = remember(ps, &ps[0])
+	before, at := r.booked()
+	last := day.Add(time.Hour)
+	if i, ambiguous := before.find(at, read([]library.Programme{p(30, 60), p(60, 90)}), func(e entry) bool { return e.Start.Before(last) }); i != 0 || ambiguous {
+		t.Errorf("%d, %v", i, ambiguous)
 	}
 }
 

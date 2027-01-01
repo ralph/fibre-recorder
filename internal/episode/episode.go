@@ -31,8 +31,8 @@ type ID struct {
 	// Number is "S1E5", "#5" (no season), "3.1." (a date), or "?" and the
 	// guide's own text.
 	Number string `json:"number,omitempty"`
-	// Also is a number of another kind, if the guide has two: it may leave
-	// out either of them later.
+	// Also are other numbers, with "|" between them, if the guide has several:
+	// it may leave out any of them later.
 	Also string `json:"also,omitempty"`
 	Part string `json:"part,omitempty"` // "1" of several that can share a number
 	Name string `json:"name,omitempty"` // the episode's title, folded
@@ -92,17 +92,15 @@ func Read(p Programme) Reading {
 	return r
 }
 
-// pick takes the number that says the most, and the next one of another kind.
-// Of equal ones it's the first.
+// pick takes the number that says the most, of equal ones the first, and the
+// others.
 func pick(numbers ...string) (best, also string) {
-	slices.SortStableFunc(numbers, func(a, b string) int { return rank(b) - rank(a) })
-	best = numbers[0]
-	for _, n := range numbers {
-		if n != "" && rank(n) != rank(best) {
-			return best, n
-		}
+	numbers = slices.DeleteFunc(numbers, func(n string) bool { return n == "" })
+	if len(numbers) == 0 {
+		return "", ""
 	}
-	return best, ""
+	slices.SortStableFunc(numbers, func(a, b string) int { return rank(b) - rank(a) })
+	return numbers[0], strings.Join(slices.Compact(numbers)[1:], "|")
 }
 
 // rank is how much a number says about the episode. 0: there is none.
@@ -120,17 +118,24 @@ func rank(number string) int {
 	return 2 // a date
 }
 
-// numbers returns the first two numbers of the same kind in both: "E5" of a
-// season and "#105" of the whole show can be the same episode.
-func numbers(a, b ID) (string, string) {
-	for _, x := range []string{a.Number, a.Also} {
-		for _, y := range []string{b.Number, b.Also} {
-			if x != "" && rank(x) == rank(y) {
-				return x, y
+// number compares the numbers of the kind that says the most and that both
+// have: "E5" of a season and "#105" of the whole show can be the same episode.
+// It returns one that both have. ok is false if they have none in common.
+func number(a, b ID) (common string, ok bool) {
+	xs, ys := strings.Split(a.Number+"|"+a.Also, "|"), strings.Split(b.Number+"|"+b.Also, "|")
+	best := 0
+	for _, x := range xs {
+		for _, y := range ys {
+			switch r := rank(x); {
+			case r == 0 || r != rank(y) || r < best:
+			case x == y:
+				common, best = x, r
+			case r > best:
+				common, best = "", r
 			}
 		}
 	}
-	return "", ""
+	return common, best == 0 || common != ""
 }
 
 // Compare says whether two programmes of one show are the same episode.
@@ -138,8 +143,8 @@ func numbers(a, b ID) (string, string) {
 // corrected. One of them must have only the texts that name an episode
 // (Judge), or all programmes with one text for the show are the same.
 func Compare(a, b ID) Verdict {
-	x, y := numbers(a, b)
-	if x != y || a.Part != "" && b.Part != "" && a.Part != b.Part {
+	n, ok := number(a, b)
+	if !ok || a.Part != "" && b.Part != "" && a.Part != b.Part {
 		return Other
 	}
 	if a.Name != "" && b.Name != "" {
@@ -149,7 +154,7 @@ func Compare(a, b ID) Verdict {
 		return Unlike // also with equal numbers: parts of one episode
 	}
 	// A guide's own text may be one for the whole season.
-	if x != "" && x[0] != '?' || a.Part != "" && a.Part == b.Part || a.Text != "" && a.Text == b.Text {
+	if n != "" && n[0] != '?' || a.Part != "" && a.Part == b.Part || a.Text != "" && a.Text == b.Text {
 		return Same
 	}
 	if a.Text != "" && b.Text != "" {
@@ -295,23 +300,23 @@ func Judge(id ID, showings []Showing) ID {
 }
 
 // blanket says whether the guide uses a text for the show as a whole: two
-// showings that touch have it, or three and more that are over 30 % of all.
+// showings in a row that touch have it, or three and more that are over 30 % of all.
 func blanket(text string, of func(ID) string, showings []Showing) bool {
-	n, all := 0, 0
-	var start, with, last time.Time
+	n, all, with := 0, 0, 0
+	var start, last time.Time
 	for i, s := range showings {
 		// The guide may have one twice, with two titles.
 		if i == 0 || !s.Start.Equal(start) {
 			all++
 		}
 		start = s.Start
-		if of(s.ID) != text || n > 0 && s.Start.Equal(with) {
+		if of(s.ID) != text || n > 0 && with == all {
 			continue
 		}
-		if n++; n > 1 && s.Start.Sub(last) <= touching {
+		if n++; n > 1 && with == all-1 && s.Start.Sub(last) <= touching {
 			return true
 		}
-		with, last = s.Start, s.End
+		with, last = all, s.End
 	}
 	return n >= 3 && n*10 > 3*all
 }

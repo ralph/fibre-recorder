@@ -383,14 +383,22 @@ func TestGuideImport(t *testing.T) {
 	// A new guide drops "Earlier" (past: kept) and "Late" (future: removed)
 	// and moves "Film".
 	f.clk.Advance(30 * time.Minute)
-	body := strings.Replace(guideBody(), `<title>Earlier</title>`, `<title>x</title>`, 1)
+	body := strings.Replace(guideBody(), `channel="one.example"><title>Earlier`, `channel="nobody.example"><title>Earlier`, 1)
 	body = strings.Replace(body, `<title>Late</title>`, `<title>Other</title>`, 1)
 	body = strings.Replace(body, `start="`+at(time.Hour)+`" channel="one.example"><title>Film`, `start="`+at(90*time.Minute)+`" channel="one.example"><title>Film`, 1)
 	f.net.set(guideURL, body)
 	f.lib.RefreshGuide(ctx, p.ID)
 	ps, _ = f.lib.Guide(ctx, auth.Admin, []string{ch["One"].ID}, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)
-	if titles(ps) != "Earlier|x|News|Film|Other" || !ps[3].Start.Equal(t0.Add(90*time.Minute)) {
+	if titles(ps) != "Earlier|News|Film|Other" || !ps[2].Start.Equal(t0.Add(90*time.Minute)) {
 		t.Errorf("after the second import: %s %+v", titles(ps), ps)
+	}
+
+	// Something else was on then: it takes the place.
+	f.net.set(guideURL, strings.Replace(guideBody(), `<title>Earlier</title>`, `<title>x</title>`, 1))
+	f.lib.RefreshGuide(ctx, p.ID)
+	ps, _ = f.lib.Guide(ctx, auth.Admin, []string{ch["One"].ID}, t0.Add(-48*time.Hour), t0.Add(48*time.Hour), GuideCursor{}, 100)
+	if titles(ps) != "x|News|Film|Late" {
+		t.Errorf("after the third import: %s", titles(ps))
 	}
 }
 

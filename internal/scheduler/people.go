@@ -11,6 +11,7 @@ import (
 
 	"github.com/ralph/fibre-recorder/internal/auth"
 	"github.com/ralph/fibre-recorder/internal/episode"
+	"github.com/ralph/fibre-recorder/internal/library"
 	"github.com/ralph/fibre-recorder/internal/store"
 )
 
@@ -132,15 +133,15 @@ func (s *Scheduler) same(ctx context.Context, open []*Recording, r *Recording) (
 		if err != nil && best == nil {
 			return nil, err
 		}
-		verdict := episode.Compare(before[i].ID, mine.ID)
+		is := before[i]
 		if best != nil && !ambiguous {
-			at, end = best.Start, best.End
-		} else if verdict == episode.Unlike {
+			at, end, is = best.Start, best.End, read([]library.Programme{*best})[0]
+		} else if episode.Compare(is.ID, mine.ID) == episode.Unlike {
 			continue // what is there now may be another one
 		}
 		// The guide may have it twice, with two titles. But nobody gets less
 		// than they asked for.
-		if at.Equal(r.GuideStart) && !r.End.After(end) && verdict != episode.Other && (before[i].Title == mine.Title || before[i].Repeat == mine.Repeat) {
+		if at.Equal(r.GuideStart) && !r.End.After(end) && episode.Compare(is.ID, mine.ID) != episode.Other && (is.Title == mine.Title || is.Repeat == mine.Repeat) {
 			return o, nil
 		}
 	}
