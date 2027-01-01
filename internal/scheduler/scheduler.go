@@ -399,7 +399,7 @@ func (s *Scheduler) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
 		return err
 	}
 	defer tx.Rollback()
-	t := &touched{people: map[string][]string{}}
+	t := &touched{people: map[subject][]string{}}
 	pending.Store(tx, t)
 	defer pending.Delete(tx)
 	if err := f(tx); err != nil {
@@ -410,10 +410,10 @@ func (s *Scheduler) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
 	}
 	// Two commits may reach the feed the other way round. That's no harm:
 	// an event carries the recording as it is when it's sent, not the change.
-	for _, id := range t.ids {
-		s.feed.note(id, t.people[id])
+	for _, what := range t.all {
+		s.feed.note(what, t.people[what])
 	}
-	if len(t.ids) > 0 {
+	if len(t.all) > 0 {
 		s.series.Store(true)
 	}
 	return nil

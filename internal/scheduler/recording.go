@@ -103,6 +103,8 @@ type Recording struct {
 	// the client may know of. Mine is whether the client is among them.
 	People []auth.Person
 	Mine   bool
+	// Series are those it was recorded for; view leaves only the client's.
+	Series []SeriesOf
 	// shared is whether there are others, and the client can't decide
 	// alone. Both are set by view.
 	shared bool
@@ -115,6 +117,13 @@ type Recording struct {
 	rival string
 
 	stored []any // the columns as they are in the database
+}
+
+// SeriesOf is a series that a recording is for.
+type SeriesOf struct {
+	ID     string   `json:"id"`
+	Title  string   `json:"title"`
+	People []string `json:"people"`
 }
 
 // Event is something that happened to a recording.
@@ -201,6 +210,9 @@ const selectRecording = `SELECT id, origin, channel_name, programme, created_at,
 	(SELECT json_group_array(json_object('id', id, 'name', name)) FROM
 		(SELECT p.id, p.name FROM recording_people w JOIN people p ON p.id = w.person_id WHERE w.recording_id = r.id ORDER BY p.id)),
 	EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND by_hand),
+	(SELECT json_group_array(json_object('id', id, 'title', title, 'people', json(people))) FROM
+		(SELECT s.id, s.title, (SELECT json_group_array(person_id) FROM series_people WHERE series_id = s.id) AS people
+			FROM series s WHERE s.id IN (SELECT series_id FROM series_episodes WHERE recording_id = r.id) ORDER BY s.id)),
 	coalesce(c.playlist_id, ''), ` + sourceColumns + `
 	FROM recordings r LEFT JOIN (SELECT id AS channel, playlist_id FROM channels) c ON c.channel = r.channel_id `
 
@@ -221,7 +233,7 @@ func scan(row store.Scanner) (*Recording, error) {
 		&r.Title, &channel, &r.FollowGuide, moment{&r.GuideStart}, moment{&r.Start}, moment{&r.End}, &before, &after, moment{&r.AskedAt},
 		moment{&r.EffectiveStart}, moment{&r.EffectiveEnd}, &r.State, &r.Waited, moment{&r.StoppedAt}, &r.Outcome, parsed{&r.Reasons},
 		&r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.PendingReason, &r.Dir,
-		moment{&r.StartedAt}, moment{&r.FinishedAt}, new(string), parsed{&r.People}, &r.ByHand, &r.playlist, &r.source, &r.limit)
+		moment{&r.StartedAt}, moment{&r.FinishedAt}, new(string), parsed{&r.People}, &r.ByHand, parsed{&r.Series}, &r.playlist, &r.source, &r.limit)
 	if err != nil {
 		return nil, err
 	}

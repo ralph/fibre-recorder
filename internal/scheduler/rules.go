@@ -55,9 +55,11 @@ type SeriesChange struct {
 	PaddingBefore, PaddingAfter *time.Duration
 }
 
-// ComingShowing is a showing ahead, with its recording if there is one.
+// ComingShowing is a showing ahead, with its recording if there is one that
+// the client may know of.
 type ComingShowing struct {
 	series.Decision
+	Subtitle    string
 	RecordingID string
 }
 
@@ -222,6 +224,9 @@ func (s *Scheduler) joinSeries(ctx context.Context, tx *sql.Tx, r *Series, by st
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO series_people (series_id, person_id) VALUES (?, ?)`, r.ID, by); err != nil {
 		return err
 	}
+	if err := touchSeries(ctx, tx, r.ID); err != nil {
+		return err
+	}
 	booked, err := bookedBy(ctx, tx, r.ID)
 	if err != nil {
 		return err
@@ -302,8 +307,10 @@ func (s *Scheduler) GetSeries(ctx context.Context, by, id string) (r *Series, co
 		return nil, nil, until, err
 	}
 	guide := s.guideOf(ctx, r.ChannelID, now)
+	subtitles := map[slot]string{}
 	for _, p := range guide.programmes {
 		until = later(until, p.End)
+		subtitles[slotOf(p.Start, p.Title)] = p.Subtitle
 	}
 	o, err := s.look(ctx, s.DB, r, guide, open, occasion{}, now)
 	if err != nil {
@@ -311,7 +318,11 @@ func (s *Scheduler) GetSeries(ctx context.Context, by, id string) (r *Series, co
 	}
 	// What has no recording by now has no room.
 	for _, d := range r.Rule.Decide(o.ahead, o.seen, o.past, func(series.Showing) bool { return false }) {
-		coming = append(coming, ComingShowing{Decision: d, RecordingID: d.Ref})
+		c := ComingShowing{Decision: d, Subtitle: subtitles[slotOf(d.Start, d.Title)]}
+		if rec := recordingOf(open, d.Ref); rec != nil && s.view(rec, by) {
+			c.RecordingID = rec.ID
+		}
+		coming = append(coming, c)
 	}
 	return r, coming, until, nil
 }
@@ -358,6 +369,9 @@ func (s *Scheduler) UpdateSeries(ctx context.Context, by, id string, c SeriesCha
 			r.Title, minutes(r.Rule.At), daysOf(r.Rule.Days), r.Rule.Repeats, seconds(r.PaddingBefore), seconds(r.PaddingAfter), store.Time(now), id); err != nil {
 			return err
 		}
+		if err := touchSeries(ctx, tx, id); err != nil {
+			return err
+		}
 		return s.rerun(ctx, tx, r, occasion{changed: c.At != nil || c.AnyTime || c.Days != nil || c.Repeats != nil}, now)
 	})
 	if err != nil {
@@ -379,6 +393,9 @@ func (s *Scheduler) DeleteSeries(ctx context.Context, by, id string) error {
 		}
 		booked, err := bookedBy(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := touchSeries(ctx, tx, id); err != nil {
 			return err
 		}
 		if r.shared {

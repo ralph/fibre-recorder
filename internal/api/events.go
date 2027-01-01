@@ -67,7 +67,7 @@ func (cs *channels) endDevice(device string) {
 	}
 }
 
-// events is GET /api/v1/events: each recording that changes, as this
+// events is GET /api/v1/events: each recording and series that changes, as this
 // caller may see it, as server-sent events (decision 48).
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 { // the server could wait for it while the channel runs
@@ -167,7 +167,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sendChanges sends what changed of the recordings since pos, and moves pos
+// sendChanges sends what changed of the recordings and series since pos, and moves pos
 // on. False if the channel can't go on.
 func (s *server) sendChanges(ctx context.Context, ch *channel, person string, pos *string) bool {
 	shown, upTo, ok, err := s.Recordings.Changes(ctx, person, *pos)
@@ -184,17 +184,22 @@ func (s *server) sendChanges(ctx context.Context, ch *channel, person string, po
 	if ok && len(shown) == 0 && upTo != *pos {
 		ch.printf("id: %s\n\n", upTo) // moves the client on without an event
 	}
-	for i, rec := range shown {
+	for i, c := range shown {
 		if ctx.Err() != nil {
 			return false
 		}
 		if i == len(shown)-1 { // only the batch's last event moves the client on
 			ch.printf("id: %s\n", upTo)
 		}
-		if rec.Recording == nil {
-			ch.event("recording_removed", map[string]string{"id": rec.ID})
-		} else {
-			ch.event("recording", toRecordingJSON(rec.Recording))
+		switch {
+		case c.Recording != nil:
+			ch.event("recording", toRecordingJSON(c.Recording))
+		case c.Series != nil:
+			ch.event("series", toSeriesJSON(c.Series))
+		case c.OfSeries:
+			ch.event("series_removed", map[string]string{"id": c.ID})
+		default:
+			ch.event("recording_removed", map[string]string{"id": c.ID})
 		}
 	}
 	*pos = upTo

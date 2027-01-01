@@ -27,6 +27,9 @@ func (r *Recording) wantedBy(person string) bool {
 // view prepares a recording for somebody, or reports that it's none of their
 // business.
 func (s *Scheduler) view(r *Recording, by string) bool {
+	if s.separate(by) {
+		r.Series = slices.DeleteFunc(r.Series, func(o SeriesOf) bool { return !slices.Contains(o.People, by) })
+	}
 	return s.viewPeople(&r.People, &r.Mine, &r.shared, by)
 }
 

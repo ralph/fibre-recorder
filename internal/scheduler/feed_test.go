@@ -6,17 +6,19 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ralph/fibre-recorder/internal/auth"
 	"github.com/ralph/fibre-recorder/internal/config"
+	"github.com/ralph/fibre-recorder/internal/series"
 )
 
 func TestFeed(t *testing.T) {
 	cfg := config.Defaults("linux", "")
 	s := &Scheduler{Options: Options{Config: func() *config.Config { return &cfg }}, feed: newFeed()}
 	f := s.feed
-	f.note("old", nil)                 // before it opens: no change
+	f.note(subject{id: "old"}, nil)    // before it opens: no change
 	_, now, ok := s.changed("ada", "") // opens it
 	if ok {
 		t.Errorf("no id: ok")
@@ -26,10 +28,10 @@ func TestFeed(t *testing.T) {
 		t.Errorf("%q, want %q", now, mark(1))
 	}
 	woken := s.Changed()
-	f.note("a", []string{"ada"})
-	f.note("c", nil) // nobody's
-	f.note("b", []string{"ben"})
-	f.note("a", []string{"ada", "ben"})
+	f.note(subject{id: "a"}, []string{"ada"})
+	f.note(subject{id: "c"}, nil) // nobody's
+	f.note(subject{id: "b"}, []string{"ben"})
+	f.note(subject{id: "a"}, []string{"ada", "ben"})
 	select {
 	case <-woken:
 	default:
@@ -37,7 +39,8 @@ func TestFeed(t *testing.T) {
 	}
 	check := func(by string, after int, want ...string) {
 		t.Helper()
-		ids, upTo, ok := s.changed(by, mark(after))
+		what, upTo, ok := s.changed(by, mark(after))
+		ids := idsOf(what)
 		if !ok || upTo != mark(5) || !slices.Equal(ids, want) {
 			t.Errorf("%s after %d: %v, %s, %v; want %v", by, after, ids, upTo, ok, want)
 		}
@@ -57,12 +60,12 @@ func TestFeed(t *testing.T) {
 	if _, _, ok := s.changed("ada", old); ok {
 		t.Error("an id from before separate: ok")
 	}
-	f.note("a", []string{"ada"})
-	f.note("b", []string{"ben"})
+	f.note(subject{id: "a"}, []string{"ada"})
+	f.note(subject{id: "b"}, []string{"ben"})
 	check2 := func(by string, want ...string) {
 		t.Helper()
-		if ids, _, ok := s.changed(by, mark(5)); !ok || !slices.Equal(ids, want) {
-			t.Errorf("%s: %v, %v; want %v", by, ids, ok, want)
+		if what, _, ok := s.changed(by, mark(5)); !ok || !slices.Equal(idsOf(what), want) {
+			t.Errorf("%s: %v, %v; want %v", by, what, ok, want)
 		}
 	}
 	check2("ada", "a") // b was never hers
@@ -88,7 +91,7 @@ func TestFeed(t *testing.T) {
 
 	// Too many: the oldest can't be told any more.
 	for i := range feedSize {
-		f.note(fmt.Sprint(i), nil)
+		f.note(subject{id: fmt.Sprint(i)}, nil)
 	}
 	if _, _, ok := s.changed("admin", mark(6)); ok { // 7 was dropped
 		t.Error("before a dropped change: ok")
@@ -152,6 +155,105 @@ func TestFeedRepeatBooking(t *testing.T) {
 		}
 		if shown, upTo, _, _ := b.s.Changes(b.Context(), auth.Admin, mark); len(shown) != 0 || upTo != mark {
 			b.Errorf("%+v, %s", shown, upTo)
+		}
+	})
+}
+
+func idsOf(all []subject) (ids []string) {
+	for _, what := range all {
+		ids = append(ids, what.id)
+	}
+	return ids
+}
+
+// A series reaches the feed when it's made, changed or ended, and when it
+// books: it shows what is next.
+func TestFeedFromSeries(t *testing.T) {
+	onBench(t, func(b *bench) {
+		ada, ben := b.person("ada"), b.person("ben")
+		b.set(func(c *config.Recording) { c.Separate = true })
+		b.guide(sitcom...)
+		_, mark, _ := b.s.changed(ada, "")
+		next := func(what string) (found *Series) {
+			t.Helper()
+			synctest.Wait()
+			if shown, _, ok, err := b.s.Changes(b.Context(), ben, mark); err != nil || !ok || len(shown) != 0 {
+				t.Errorf("%s: Ben gets %+v, %v, %v", what, shown, ok, err)
+			}
+			shown, upTo, ok, err := b.s.Changes(b.Context(), ada, mark)
+			if err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			mark = upTo
+			n := 0
+			for _, c := range shown {
+				if c.OfSeries {
+					n++
+					found = c.Series
+				}
+			}
+			if n != 1 {
+				t.Errorf("%s: %d series in %+v", what, n, shown)
+			}
+			return found
+		}
+		r := b.wants(ada, "One 18:30 Sitcom")
+		if got := next("made"); got == nil || got.Scheduled != 2 || !got.NextStart.Equal(b.at("18:30")) {
+			t.Errorf("made: %+v", got)
+		}
+		b.next("one 18:45 19:15 Sitcom#S01E01", "one 19:30 20:00 Sitcom#S01E02")
+		if got := next("moved"); got == nil || !got.NextStart.Equal(b.at("18:45")) {
+			t.Errorf("moved: %+v", got)
+		}
+		if _, err := b.s.Delete(b.Context(), ada, b.only("18:45").ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := next("deleted"); got == nil || got.Scheduled != 1 || !got.NextStart.Equal(b.at("19:30")) {
+			t.Errorf("deleted: %+v", got)
+		}
+		title := "Mine"
+		if _, err := b.s.UpdateSeries(b.Context(), ada, r.ID, SeriesChange{Title: &title}); err != nil {
+			t.Fatal(err)
+		}
+		if got := next("changed"); got == nil || got.Title != title {
+			t.Errorf("changed: %+v", got)
+		}
+		if got := b.must(b.only("19:30")); len(got.Series) != 1 || got.Series[0].Title != title {
+			t.Errorf("its recording is of %+v", got.Series)
+		}
+		if err := b.s.DeleteSeries(b.Context(), ada, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := next("ended"); got != nil {
+			t.Errorf("ended: %+v", got)
+		}
+	})
+}
+
+// A rule that doesn't want a showing any more says so.
+func TestFeedFromChangedRule(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide(sitcom...)
+		r := b.wants(auth.Admin, "One 18:30 Sitcom")
+		_, mark, _ := b.s.changed(auth.Admin, "")
+		if _, err := b.s.UpdateSeries(b.Context(), auth.Admin, r.ID, SeriesChange{At: new(series.Clock(19*60 + 30))}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait() // it's deleted in the next pass
+		shown, _, _, err := b.s.Changes(b.Context(), auth.Admin, mark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gone, now := 0, (*Series)(nil)
+		for _, c := range shown {
+			if c.OfSeries {
+				now = c.Series
+			} else if c.Recording == nil {
+				gone++
+			}
+		}
+		if gone != 1 || now == nil || now.Scheduled != 1 || !now.NextStart.Equal(b.at("19:30")) {
+			t.Errorf("%+v, series %+v", shown, now)
 		}
 	})
 }

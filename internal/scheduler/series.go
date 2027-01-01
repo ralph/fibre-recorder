@@ -431,6 +431,9 @@ func (s *Scheduler) runRule(ctx context.Context, tx *sql.Tx, r *Series, guide *c
 		if d.Ref == "" || wanted[d.Ref] {
 			continue
 		}
+		if err := touch(ctx, tx, d.Ref); err != nil { // it may stay, for others
+			return nil, err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM series_episodes WHERE series_id = ? AND recording_id = ? AND state = 'planned'`, r.ID, d.Ref); err != nil {
 			return nil, err
 		}
@@ -526,7 +529,10 @@ func (r *Series) note(ctx context.Context, tx *sql.Tx, recording string, p store
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO series_episodes (series_id, recording_id, programme, guide_start, title, episode, version, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, store.Null(recording), document(p), store.Time(is.Start), is.Title, document(is.ID), episode.Version, string(state))
-	return err
+	if err != nil || recording == "" {
+		return err
+	}
+	return touch(ctx, tx, recording)
 }
 
 // fits says whether there's room for r next to open, without taking
@@ -597,7 +603,10 @@ func (s *Scheduler) giveWay(ctx context.Context, tx *sql.Tx, open []*Recording, 
 // withdraw deletes a booking that only series wanted. Its episodes get the
 // state, or are forgotten without one.
 func (s *Scheduler) withdraw(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time, state series.State) error {
-	var err error
+	err := touch(ctx, tx, r.ID) // as long as its series are known
+	if err != nil {
+		return err
+	}
 	if state == "" {
 		_, err = tx.ExecContext(ctx, `DELETE FROM series_episodes WHERE recording_id = ? AND state = ?`, r.ID, string(series.Planned))
 	} else {
