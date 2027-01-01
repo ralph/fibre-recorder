@@ -832,3 +832,17 @@ func TestSeriesPadding(t *testing.T) {
 		}
 	})
 }
+
+// A rule that had a time still knows an evening show's place without it.
+func TestEveningAfterTime(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide("one 11:00 12:30 Big Film", "one 20:15 21:45 Big Film")
+		r := b.wants(auth.Admin, "One 20:15 Big Film", around(20*60+15))
+		if _, err := b.s.UpdateSeries(b.Context(), auth.Admin, r.ID, SeriesChange{AnyTime: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.coming(auth.Admin, r); got != "11:00 probably_repeat|20:15 record" {
+			t.Error(got)
+		}
+	})
+}

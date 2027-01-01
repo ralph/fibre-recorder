@@ -162,9 +162,8 @@ func (s *Scheduler) CreateSeries(ctx context.Context, by string, req SeriesReque
 		if r.Rule.Show == "" {
 			return invalid("the title says nothing")
 		}
-		if req.At == nil {
-			r.Rule.Evening = series.Evening(programme.Start.In(zone), programme.End.In(zone))
-		}
+		// Also with a time, which may be taken away later.
+		r.Rule.Evening = series.Evening(programme.Start.In(zone), programme.End.In(zone))
 		if err := r.check(); err != nil {
 			return err
 		}
