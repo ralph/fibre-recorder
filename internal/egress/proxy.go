@@ -161,10 +161,14 @@ func (t *target) url() string {
 
 func (b *base) resolve(ref string) (*url.URL, error) {
 	u, err := url.Parse(ref)
-	if err == nil && b.url != nil {
-		u = b.url.ResolveReference(u)
+	if err != nil {
+		return nil, err
 	}
-	return u, err
+	from := b.url
+	if from == nil {
+		from = &url.URL{} // ".." in the path goes all the same
+	}
+	return from.ResolveReference(u), nil
 }
 
 func newGrant(ctx context.Context, header http.Header) *grant {

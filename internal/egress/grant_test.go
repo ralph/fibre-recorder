@@ -172,7 +172,7 @@ func TestGrantIgnoresThePlaylistsQuery(t *testing.T) {
 // from the host's root, keeps its number, and resolves as before.
 func TestGrantFollowsNewPaths(t *testing.T) {
 	g := newGrant(t.Context(), nil)
-	const list = "#EXTM3U\nhttps://c.example/1.ts\n/2.ts\n//d.example/3.ts\n4.ts\n?5.ts\n/6.ts?a=http://x/\n"
+	const list = "#EXTM3U\nhttps://c.example/live/../1.ts\n/2.ts\n//d.example/3.ts\n4.ts\n?5.ts\n/6.ts?a=http://x/\n"
 	var was []string
 	for _, dir := range []string{"s1/", "s2/", ""} {
 		from, _ := url.Parse("https://tv.example/" + dir + "?token=" + dir)
