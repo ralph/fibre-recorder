@@ -112,28 +112,7 @@ func (s *Scheduler) Create(ctx context.Context, by string, req Request, key stri
 				return nil
 			}
 		}
-		if r, err = s.book(ctx, tx, by, req, now); err != nil {
-			return err
-		}
-		open, err := findOpen(ctx, tx, now)
-		if err != nil {
-			return err
-		}
-		o, err := s.same(ctx, open, r)
-		if err != nil {
-			return err
-		}
-		if o != nil {
-			err = s.join(ctx, tx, open, o, r, now)
-			r = o
-		} else {
-			created = true
-			err = s.add(ctx, tx, open, r, req, now)
-		}
-		if err != nil {
-			return err
-		}
-		if err := want(ctx, tx, r.ID, by); err != nil {
+		if r, created, err = s.enter(ctx, tx, by, req, now); err != nil {
 			return err
 		}
 		if key != "" {
@@ -153,6 +132,40 @@ func (s *Scheduler) Create(ctx context.Context, by string, req Request, key stri
 	}
 	s.poke()
 	return s.observe(r), created, nil
+}
+
+// enter books a recording by hand, or joins somebody to the one that is the
+// same.
+func (s *Scheduler) enter(ctx context.Context, tx *sql.Tx, by string, req Request, now time.Time) (r *Recording, created bool, err error) {
+	if r, err = s.book(ctx, tx, by, req, now); err != nil {
+		return nil, false, err
+	}
+	open, err := findOpen(ctx, tx, now)
+	if err != nil {
+		return nil, false, err
+	}
+	o, err := s.same(ctx, open, r)
+	if err != nil {
+		return nil, false, err
+	}
+	if o != nil {
+		o.ByHand = true
+		if err := s.join(ctx, tx, open, o, r, now); err != nil {
+			return nil, false, err
+		}
+		if err := save(ctx, tx, o, now); err != nil {
+			return nil, false, err
+		}
+		r = o
+	} else {
+		if err := s.giveWay(ctx, tx, open, r, now); err != nil {
+			return nil, false, err
+		}
+		if err := s.add(ctx, tx, open, r, req, now); err != nil {
+			return nil, false, err
+		}
+	}
+	return r, o == nil, want(ctx, tx, r.ID, by)
 }
 
 // add stores a new recording, if there's room for it.
@@ -297,7 +310,7 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 		r.Origin, r.Start, r.End = Manual, req.Start, req.End
 	}
 	if p != nil {
-		r.Programme = &Programme{finalize.Programme{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode, Start: p.Start, End: p.End}, p.Category, p.Image}
+		r.Programme = programmeOf(p)
 		r.Title = p.Title
 	}
 	if req.FollowGuide != nil {
@@ -308,11 +321,7 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 	}
 	if follow {
 		r.FollowGuide, r.GuideStart = true, p.Start
-		around, err := s.around(ctx, p.ChannelID, p.Start)
-		if err != nil {
-			s.Log.Error("the guide can't be read around a programme", "recording", r.ID, "err", err)
-		}
-		r.Told = remember(around, p)
+		r.Told = s.told(ctx, p)
 	}
 	r.Title = cmp.Or(req.Title, tidy(r.Title), tidy(r.ChannelName), "?")
 	if req.PaddingBefore != nil {
@@ -326,6 +335,20 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 	}
 	r.EffectiveStart, r.EffectiveEnd = r.wants()
 	return r, nil
+}
+
+// programmeOf is what a recording keeps of a guide's entry.
+func programmeOf(p *library.Programme) *Programme {
+	return &Programme{finalize.Programme{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode, Start: p.Start, End: p.End}, p.Category, p.Image}
+}
+
+// told is what tells a programme apart from those around it.
+func (s *Scheduler) told(ctx context.Context, p *library.Programme) told {
+	around, err := s.around(ctx, p.ChannelID, p.Start)
+	if err != nil {
+		s.Log.Error("the guide can't be read around a programme", "channel", p.ChannelID, "start", p.Start, "err", err)
+	}
+	return remember(around, p)
 }
 
 // tidy makes a title out of what a guide or a playlist has, which can be
@@ -386,9 +409,18 @@ func (s *Scheduler) place(ctx context.Context, tx *sql.Tx, open []*Recording, be
 	if err != nil {
 		return err
 	}
+	if err := conflict(open, before, all, r); err != nil {
+		return err
+	}
+	return s.saveAll(ctx, tx, open, now)
+}
+
+// conflict is the ConflictError if more recordings have no room than before,
+// r or others, or nil.
+func conflict(open []*Recording, before, blocked map[string][]*Recording, r *Recording) error {
 	inTheWay := map[string]*Recording{}
 	for _, o := range open {
-		others, is := all[o.ID]
+		others, is := blocked[o.ID]
 		if _, was := before[o.ID]; !is || was {
 			continue
 		}
@@ -401,7 +433,7 @@ func (s *Scheduler) place(ctx context.Context, tx *sql.Tx, open []*Recording, be
 	if len(inTheWay) > 0 {
 		return &ConflictError{Recordings: slices.SortedFunc(maps.Values(inTheWay), byStart)}
 	}
-	return s.saveAll(ctx, tx, open, now)
+	return nil
 }
 
 // Change is what a client can change. Nil fields stay.
@@ -476,7 +508,11 @@ func (s *Scheduler) Update(ctx context.Context, by, id string, c Change) (r *Rec
 		}
 		if !r.Start.Equal(was.Start) || !r.End.Equal(was.End) || r.PaddingBefore != was.PaddingBefore || r.PaddingAfter != was.PaddingAfter {
 			delete(before, r.ID)
-			r.AskedAt = now
+			r.AskedAt, r.ByHand = now, true
+			others := slices.DeleteFunc(slices.Clone(open), func(o *Recording) bool { return o == r })
+			if err := s.giveWay(ctx, tx, others, r, now); err != nil {
+				return err
+			}
 			if err := addEvent(ctx, tx, r.ID, now, EventChanged, map[string]any{"start": r.Start, "end": r.End}); err != nil {
 				return err
 			}

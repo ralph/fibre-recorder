@@ -71,7 +71,7 @@ type Recording struct {
 	Programme   *Programme
 	Told        told // what tells the programme apart
 	FollowGuide bool
-	ByHand      bool // somebody asked for it, not only a series
+	ByHand      bool      // somebody asked for it, not only a series
 	GuideStart  time.Time // where the guide last had the programme
 	// Start and End are what is to be recorded, without padding.
 	Start, End                  time.Time

@@ -12,6 +12,7 @@ import (
 	"github.com/ralph/fibre-recorder/internal/auth"
 	"github.com/ralph/fibre-recorder/internal/episode"
 	"github.com/ralph/fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/series"
 	"github.com/ralph/fibre-recorder/internal/store"
 )
 
@@ -103,6 +104,11 @@ func leave(ctx context.Context, tx *sql.Tx, id, by string) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM recording_people WHERE recording_id = ? AND person_id = ?`, id, by); err != nil {
+		return err
+	}
+	// Their series don't want the episode any more.
+	if _, err := tx.ExecContext(ctx, `UPDATE series_episodes SET state = ? WHERE recording_id = ? AND state = ?
+		AND series_id IN (SELECT series_id FROM series_people WHERE person_id = ?)`, string(series.Skipped), id, string(series.Planned), by); err != nil {
 		return err
 	}
 	return forgetPosition(ctx, tx, id, by)

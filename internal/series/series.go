@@ -113,7 +113,7 @@ func (r *Rule) Decide(ahead, seen []Showing, past []Past, room func(Showing) boo
 		case state == Planned || state == Had:
 		case state == Skipped:
 			d.Reason = WasSkipped
-		case r.At != nil && !r.at(s.Start, *r.At, near, r.Days):
+		case !r.InTime(s.Start):
 			d.Reason = OtherTime
 		case !r.Repeats:
 			for _, h := range have {
@@ -145,6 +145,11 @@ func stateOf(past []Past, s Showing) State {
 		}
 	}
 	return ""
+}
+
+// InTime says whether the rule's time and days allow a start.
+func (r *Rule) InTime(start time.Time) bool {
+	return r.At == nil || r.at(start, *r.At, near, r.Days)
 }
 
 // at says whether t is at most off from a time of day, on one of the days. A

@@ -126,7 +126,10 @@ func (r *Recording) take(ctx context.Context, tx *sql.Tx, now time.Time, m move)
 			return err
 		}
 	}
-	return save(ctx, tx, r, now)
+	if err := save(ctx, tx, r, now); err != nil {
+		return err
+	}
+	return settle(ctx, tx, r, m.step)
 }
 
 // lapse ends a recording whose time is over. That's done whenever one is read,

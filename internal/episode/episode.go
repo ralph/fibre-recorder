@@ -349,6 +349,16 @@ func trim(digits string) string {
 	return "0"
 }
 
+// Title is a title without numbers and marks, as people write it. For a family
+// it's the beginning.
+func Title(title string, family bool) string {
+	t, _, _, _ := readTitle(unescape(title))
+	if at := familyMark.FindStringIndex(t); family && at != nil {
+		t = t[:at[0]]
+	}
+	return cmp.Or(t, title)
+}
+
 // familyMark is what is between the name of a family and its member.
 var familyMark = regexp.MustCompile(`\s*:\s+|\s+[-–]\s+`)
 
