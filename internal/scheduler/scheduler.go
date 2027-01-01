@@ -72,7 +72,8 @@ type Scheduler struct {
 	// guide is the library's GuideChanges that every recording has followed.
 	// Only pass uses it.
 	guide    uint64
-	followed bool // false until the first pass, and after an error
+	names    map[string]string // see channelNames
+	followed bool              // false until the first pass, and after an error
 
 	// series is set when the rules have to be looked at: after every change
 	// to a recording or a rule.
@@ -157,15 +158,7 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 	s.followed = true
 	series := s.series.Swap(false) || moved
 	var open []*Recording
-	var guides map[string]*channelGuide
-	if series {
-		var err error
-		if guides, err = s.seriesGuides(ctx, now); err != nil {
-			// The rules read them themselves.
-			s.Log.Error("the guide can't be read for series", "err", err)
-			guides = map[string]*channelGuide{}
-		}
-	}
+	var names map[string]string
 	err := s.tx(ctx, func(tx *sql.Tx) (err error) {
 		if open, err = findOpen(ctx, tx, now); err != nil {
 			return err
@@ -180,9 +173,12 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 			}
 		}
 		if series {
-			if open, err = s.trySeries(ctx, tx, guides, open, now); err != nil {
+			if open, err = s.trySeries(ctx, tx, open, now); err != nil {
 				return err
 			}
+		}
+		if names, err = s.channelNames(ctx, tx); err != nil {
+			return err
 		}
 		if _, err := s.replan(ctx, tx, open, now); err != nil {
 			return err
@@ -197,7 +193,7 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 		s.series.Store(true)
 		return next, err
 	}
-	s.guide = guide
+	s.guide, s.names = guide, names
 	next = s.work(ctx, open, now, next)
 	s.freshenGuides(ctx, open, now)
 	return next, nil

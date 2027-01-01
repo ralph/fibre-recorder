@@ -125,7 +125,7 @@ func (p storedProgramme) entry(channelID string) library.Programme {
 
 // trySeries is runSeries, but what goes wrong there costs no recording: then
 // it's tried again at the next pass.
-func (s *Scheduler) trySeries(ctx context.Context, tx *sql.Tx, guides map[string]*channelGuide, open []*Recording, now time.Time) ([]*Recording, error) {
+func (s *Scheduler) trySeries(ctx context.Context, tx *sql.Tx, open []*Recording, now time.Time) ([]*Recording, error) {
 	// What the recordings have followed is kept either way.
 	if err := s.saveAll(ctx, tx, open, now); err != nil {
 		return nil, err
@@ -133,7 +133,7 @@ func (s *Scheduler) trySeries(ctx context.Context, tx *sql.Tx, guides map[string
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT series`); err != nil {
 		return nil, err
 	}
-	after, err := s.runSeries(ctx, tx, guides, open, now)
+	after, err := s.runSeries(ctx, tx, open, now)
 	if err == nil {
 		_, err := tx.ExecContext(ctx, `RELEASE series`)
 		return after, err
@@ -149,10 +149,32 @@ func (s *Scheduler) trySeries(ctx context.Context, tx *sql.Tx, guides map[string
 	return findOpen(ctx, tx, now)
 }
 
+// channelNames are the names that the rules' channels have now, by rule. Rules
+// whose channel got another one are told to the event channel: the library
+// renames channels, and doesn't know who shows them.
+func (s *Scheduler) channelNames(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT s.id, c.name FROM series s JOIN channels c ON c.id = s.channel_id`)
+	all, err := store.Collect(rows, err, func(row store.Scanner) (n [2]string, err error) { err = row.Scan(&n[0], &n[1]); return n, err })
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	for _, n := range all {
+		id, name := n[0], n[1]
+		names[id] = name
+		if was, ok := s.names[id]; ok && was != name {
+			if err := touchSeries(ctx, tx, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return names, nil
+}
+
 // runSeries books what the rules want, the oldest rule first, and calls off
 // what is gone. open is every recording with something left to do; it returns
 // them with the new ones.
-func (s *Scheduler) runSeries(ctx context.Context, tx *sql.Tx, guides map[string]*channelGuide, open []*Recording, now time.Time) ([]*Recording, error) {
+func (s *Scheduler) runSeries(ctx context.Context, tx *sql.Tx, open []*Recording, now time.Time) ([]*Recording, error) {
 	rules, err := findSeries(ctx, tx, `ORDER BY s.id`)
 	if err != nil {
 		return nil, err
@@ -160,9 +182,12 @@ func (s *Scheduler) runSeries(ctx context.Context, tx *sql.Tx, guides map[string
 	if _, err := tx.ExecContext(ctx, `DELETE FROM series_showings WHERE start < ?`, store.Time(now.Add(-keepShowings))); err != nil {
 		return nil, err
 	}
+	// They are read while nobody can write: with one from before, a booking
+	// that has just moved could look as if its programme was gone.
+	guides := map[string]*channelGuide{} // rules share channels
 	for _, r := range rules {
 		guide, ok := guides[r.ChannelID]
-		if !ok { // the rule is newer than guides
+		if !ok {
 			guide = s.guideOf(ctx, r.ChannelID, now)
 			guides[r.ChannelID] = guide
 		}
@@ -171,22 +196,6 @@ func (s *Scheduler) runSeries(ctx context.Context, tx *sql.Tx, guides map[string
 		}
 	}
 	return open, nil
-}
-
-// seriesGuides reads the guide of each channel that has a rule. That's most of
-// the work, so it's done before anybody has to wait for the database. If the
-// guide changes meanwhile, the next pass sees it.
-func (s *Scheduler) seriesGuides(ctx context.Context, now time.Time) (map[string]*channelGuide, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT channel_id FROM series`)
-	channels, err := store.Strings(rows, err)
-	if err != nil {
-		return nil, err
-	}
-	guides := map[string]*channelGuide{}
-	for _, id := range channels {
-		guides[id] = s.guideOf(ctx, id, now)
-	}
-	return guides, nil
 }
 
 // channelGuide is what a channel has from a day ago on, by start.
@@ -538,11 +547,21 @@ func (s *Scheduler) bookFor(ctx context.Context, tx *sql.Tx, r *Series, open []*
 // of it before.
 func (r *Series) note(ctx context.Context, tx *sql.Tx, recording string, p storedProgramme, state series.State) error {
 	is := r.showing(listed(p.entry(r.ChannelID)))
-	if _, err := tx.ExecContext(ctx, `DELETE FROM series_episodes WHERE series_id = ? AND guide_start = ? AND title = ? AND state IN (?, ?)`,
-		r.ID, store.Time(is.Start), is.Title, string(series.Missing), string(series.Skipped)); err != nil {
+	rows, err := tx.QueryContext(ctx, `DELETE FROM series_episodes WHERE series_id = ? AND guide_start = ? AND title = ? AND state IN (?, ?) RETURNING coalesce(recording_id, '')`,
+		r.ID, store.Time(is.Start), is.Title, string(series.Missing), string(series.Skipped))
+	old, err := store.Strings(rows, err)
+	if err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO series_episodes (series_id, recording_id, programme, guide_start, title, episode, version, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	for _, id := range old {
+		if id == "" {
+			continue
+		}
+		if err := touch(ctx, tx, id); err != nil { // it's not of the series any more
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO series_episodes (series_id, recording_id, programme, guide_start, title, episode, version, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, store.Null(recording), document(p), store.Time(is.Start), is.Title, document(is.ID), episode.Version, string(state))
 	if err != nil || recording == "" {
 		return err

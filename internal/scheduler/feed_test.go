@@ -270,3 +270,56 @@ func TestFeedFromChangedRule(t *testing.T) {
 		}
 	})
 }
+
+// A channel's new name is news for its series.
+func TestFeedFromRenamedChannel(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide(sitcom...)
+		r := b.wants(auth.Admin, "One 18:30 Sitcom")
+		synctest.Wait()
+		_, mark, _ := b.s.changed(auth.Admin, "")
+		if _, err := b.s.Writer.ExecContext(b.Context(), `UPDATE channels SET name = 'Uno' WHERE id = ?`, r.ChannelID); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(lookEvery)
+		synctest.Wait()
+		shown, _, _, err := b.s.Changes(b.Context(), auth.Admin, mark)
+		if err != nil || len(shown) != 1 || shown[0].Series == nil || shown[0].Series.ChannelName != "Uno" {
+			t.Errorf("%+v, %v", shown, err)
+		}
+	})
+}
+
+// A called off recording isn't the series' any more once its showing is
+// booked again, and that's news, too.
+func TestFeedFromBookedAgain(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide(sitcom...)
+		r := b.wants(auth.Admin, "One 18:30 Sitcom")
+		first := b.only("18:30")
+		if _, err := b.s.Cancel(b.Context(), auth.Admin, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got := b.must(first); len(got.Series) != 1 {
+			t.Errorf("called off, it's of %+v", got.Series)
+		}
+		_, mark, _ := b.s.changed(auth.Admin, "")
+		if err := b.s.SetShowing(b.Context(), auth.Admin, r.ID, ProgrammeRef{b.at("18:30"), "Sitcom"}, true); err != nil {
+			t.Fatal(err)
+		}
+		shown, _, _, err := b.s.Changes(b.Context(), auth.Admin, mark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range shown {
+			if c.ID == first.ID {
+				if len(c.Recording.Series) != 0 {
+					t.Errorf("it's still of %+v", c.Recording.Series)
+				}
+				return
+			}
+		}
+		t.Errorf("nothing about the first one: %+v", shown)
+	})
+}
