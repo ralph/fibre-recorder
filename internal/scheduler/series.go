@@ -149,6 +149,28 @@ func (s *Scheduler) trySeries(ctx context.Context, tx *sql.Tx, open []*Recording
 	return findOpen(ctx, tx, now)
 }
 
+// channelNames are the names that the rules' channels have now, by rule. Rules
+// whose channel got another one are told to the event channel: the library
+// renames channels, and doesn't know who shows them.
+func (s *Scheduler) channelNames(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT s.id, c.name FROM series s JOIN channels c ON c.id = s.channel_id`)
+	all, err := store.Collect(rows, err, func(row store.Scanner) (n [2]string, err error) { err = row.Scan(&n[0], &n[1]); return n, err })
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	for _, n := range all {
+		id, name := n[0], n[1]
+		names[id] = name
+		if was, ok := s.names[id]; ok && was != name {
+			if err := touchSeries(ctx, tx, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return names, nil
+}
+
 // runSeries books what the rules want, the oldest rule first, and calls off
 // what is gone. open is every recording with something left to do; it returns
 // them with the new ones.
@@ -160,6 +182,8 @@ func (s *Scheduler) runSeries(ctx context.Context, tx *sql.Tx, open []*Recording
 	if _, err := tx.ExecContext(ctx, `DELETE FROM series_showings WHERE start < ?`, store.Time(now.Add(-keepShowings))); err != nil {
 		return nil, err
 	}
+	// They are read while nobody can write: with one from before, a booking
+	// that has just moved could look as if its programme was gone.
 	guides := map[string]*channelGuide{} // rules share channels
 	for _, r := range rules {
 		guide, ok := guides[r.ChannelID]
@@ -431,6 +455,9 @@ func (s *Scheduler) runRule(ctx context.Context, tx *sql.Tx, r *Series, guide *c
 		if d.Ref == "" || wanted[d.Ref] {
 			continue
 		}
+		if err := touchBooking(ctx, tx, d.Ref); err != nil { // it may stay, for others
+			return nil, err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM series_episodes WHERE series_id = ? AND recording_id = ? AND state = 'planned'`, r.ID, d.Ref); err != nil {
 			return nil, err
 		}
@@ -520,13 +547,26 @@ func (s *Scheduler) bookFor(ctx context.Context, tx *sql.Tx, r *Series, open []*
 // of it before.
 func (r *Series) note(ctx context.Context, tx *sql.Tx, recording string, p storedProgramme, state series.State) error {
 	is := r.showing(listed(p.entry(r.ChannelID)))
-	if _, err := tx.ExecContext(ctx, `DELETE FROM series_episodes WHERE series_id = ? AND guide_start = ? AND title = ? AND state IN (?, ?)`,
-		r.ID, store.Time(is.Start), is.Title, string(series.Missing), string(series.Skipped)); err != nil {
+	rows, err := tx.QueryContext(ctx, `DELETE FROM series_episodes WHERE series_id = ? AND guide_start = ? AND title = ? AND state IN (?, ?) RETURNING coalesce(recording_id, '')`,
+		r.ID, store.Time(is.Start), is.Title, string(series.Missing), string(series.Skipped))
+	old, err := store.Strings(rows, err)
+	if err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO series_episodes (series_id, recording_id, programme, guide_start, title, episode, version, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	for _, id := range old {
+		if id == "" {
+			continue
+		}
+		if err := touch(ctx, tx, id); err != nil { // it's not of the series any more
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO series_episodes (series_id, recording_id, programme, guide_start, title, episode, version, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, store.Null(recording), document(p), store.Time(is.Start), is.Title, document(is.ID), episode.Version, string(state))
-	return err
+	if err != nil || recording == "" {
+		return err
+	}
+	return touchBooking(ctx, tx, recording)
 }
 
 // fits says whether there's room for r next to open, without taking
@@ -559,7 +599,7 @@ func (s *Scheduler) giveWay(ctx context.Context, tx *sql.Tx, open []*Recording, 
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT recording_id FROM series_episodes WHERE state = 'planned' AND recording_id IS NOT NULL
 		GROUP BY recording_id ORDER BY min(series_id) DESC, recording_id DESC`)
-	ids, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
+	ids, err := store.Strings(rows, err)
 	if err != nil {
 		return err
 	}
@@ -597,7 +637,10 @@ func (s *Scheduler) giveWay(ctx context.Context, tx *sql.Tx, open []*Recording, 
 // withdraw deletes a booking that only series wanted. Its episodes get the
 // state, or are forgotten without one.
 func (s *Scheduler) withdraw(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time, state series.State) error {
-	var err error
+	err := touchBooking(ctx, tx, r.ID) // as long as its series are known
+	if err != nil {
+		return err
+	}
 	if state == "" {
 		_, err = tx.ExecContext(ctx, `DELETE FROM series_episodes WHERE recording_id = ? AND state = ?`, r.ID, string(series.Planned))
 	} else {

@@ -72,7 +72,8 @@ type Scheduler struct {
 	// guide is the library's GuideChanges that every recording has followed.
 	// Only pass uses it.
 	guide    uint64
-	followed bool // false until the first pass, and after an error
+	names    map[string]string // see channelNames
+	followed bool              // false until the first pass, and after an error
 
 	// series is set when the rules have to be looked at: after every change
 	// to a recording or a rule.
@@ -157,6 +158,7 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 	s.followed = true
 	series := s.series.Swap(false) || moved
 	var open []*Recording
+	var names map[string]string
 	err := s.tx(ctx, func(tx *sql.Tx) (err error) {
 		if open, err = findOpen(ctx, tx, now); err != nil {
 			return err
@@ -175,6 +177,9 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 				return err
 			}
 		}
+		if names, err = s.channelNames(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := s.replan(ctx, tx, open, now); err != nil {
 			return err
 		}
@@ -188,7 +193,7 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 		s.series.Store(true)
 		return next, err
 	}
-	s.guide = guide
+	s.guide, s.names = guide, names
 	next = s.work(ctx, open, now, next)
 	s.freshenGuides(ctx, open, now)
 	return next, nil
@@ -399,7 +404,7 @@ func (s *Scheduler) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
 		return err
 	}
 	defer tx.Rollback()
-	t := &touched{people: map[string][]string{}}
+	t := &touched{people: map[subject][]string{}}
 	pending.Store(tx, t)
 	defer pending.Delete(tx)
 	if err := f(tx); err != nil {
@@ -410,10 +415,10 @@ func (s *Scheduler) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
 	}
 	// Two commits may reach the feed the other way round. That's no harm:
 	// an event carries the recording as it is when it's sent, not the change.
-	for _, id := range t.ids {
-		s.feed.note(id, t.people[id])
+	for _, what := range t.all {
+		s.feed.note(what, t.people[what])
 	}
-	if len(t.ids) > 0 {
+	if len(t.all) > 0 {
 		s.series.Store(true)
 	}
 	return nil

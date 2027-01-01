@@ -530,7 +530,7 @@ func (l *Library) Delete(ctx context.Context, by, id string) error {
 			WHERE c.playlist_id = ?1 AND (r.status = 'scheduled' OR r.status = 'recording' AND r.effective_end > ?2))
 			WHERE NOT ?3 OR mine AND (?6 OR NOT theirs) ORDER BY id`,
 			id, store.Time(l.clk.Now()), others, by, !separate || by == auth.Admin, separate)
-		used, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
+		used, err := store.Strings(rows, err)
 		if err != nil {
 			return err
 		}

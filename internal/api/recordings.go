@@ -22,6 +22,7 @@ type recordingJSON struct {
 	ChannelID         string               `json:"channel_id,omitempty"`
 	ChannelName       string               `json:"channel_name"`
 	Programme         *scheduler.Programme `json:"programme,omitempty"`
+	Series            []seriesOfJSON       `json:"series"`
 	FollowGuide       bool                 `json:"follow_guide"`
 	StartAt           time.Time            `json:"start_at"`
 	EndAt             time.Time            `json:"end_at"`
@@ -44,6 +45,12 @@ type recordingJSON struct {
 	FinishedAt        time.Time            `json:"finished_at,omitzero"`
 	CreatedAt         time.Time            `json:"created_at"`
 	UpdatedAt         time.Time            `json:"updated_at"`
+}
+
+// seriesOfJSON is a series that a recording is for.
+type seriesOfJSON struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 // videoFileJSON is how far the files are that outlive the recording.
@@ -97,9 +104,13 @@ func toRecordingJSON(r *scheduler.Recording) recordingJSON {
 	if state := r.Files(); state != "" {
 		file = &videoFileJSON{state, r.PendingReason}
 	}
+	of := make([]seriesOfJSON, len(r.Series))
+	for i, s := range r.Series {
+		of[i] = seriesOfJSON{s.ID, s.Title}
+	}
 	return recordingJSON{
 		ID: r.ID, Origin: r.Origin, Mine: r.Mine, People: r.People, Title: r.Title, ChannelID: r.ChannelID, ChannelName: r.ChannelName, Programme: r.Programme,
-		FollowGuide: r.FollowGuide, StartAt: r.Start, EndAt: r.End,
+		Series: of, FollowGuide: r.FollowGuide, StartAt: r.Start, EndAt: r.End,
 		PaddingBefore: int(r.PaddingBefore / time.Second), PaddingAfter: int(r.PaddingAfter / time.Second),
 		EffectiveStart: r.EffectiveStart, EffectiveEnd: r.EffectiveEnd, Status: r.Status(), Phase: r.Phase, Actions: r.Actions(), Reasons: r.Reasons, StoppedAt: r.StoppedAt,
 		PlaybackAvailable: r.PlaybackAvailable(), ApplePlayable: r.ApplePlayable, DurationSeconds: r.Duration.Seconds(), Bytes: r.Bytes,
@@ -147,6 +158,8 @@ func (s *server) recordingError(w http.ResponseWriter, r *http.Request, err erro
 		problemWith(w, http.StatusConflict, codeConflict, err.Error(), map[string]any{"recordings": others, "others": conflict.Others})
 	case errors.Is(err, scheduler.ErrNotFound):
 		problem(w, http.StatusNotFound, codeNotFound, "no such recording")
+	case errors.Is(err, scheduler.ErrNoSeries):
+		problem(w, http.StatusNotFound, codeNotFound, "no such series")
 	case errors.Is(err, scheduler.ErrNoChannel), errors.Is(err, scheduler.ErrNoProgramme):
 		problem(w, http.StatusNotFound, codeNotFound, err.Error())
 	case errors.Is(err, scheduler.ErrInvalid):
@@ -155,7 +168,7 @@ func (s *server) recordingError(w http.ResponseWriter, r *http.Request, err erro
 		problem(w, http.StatusConflict, codeInvalidState, err.Error())
 	case errors.Is(err, scheduler.ErrKeyReused):
 		problem(w, http.StatusConflict, codeKeyReused, err.Error())
-	case errors.Is(err, scheduler.ErrTooMany):
+	case errors.Is(err, scheduler.ErrTooMany), errors.Is(err, scheduler.ErrTooManySeries):
 		problem(w, http.StatusConflict, codeLimitReached, err.Error())
 	default:
 		s.internalError(w, r, err)

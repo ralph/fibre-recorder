@@ -159,6 +159,7 @@ func (s *server) deletePlaylist(w http.ResponseWriter, r *http.Request) {
 		s.libraryError(w, r, err, "playlist")
 		return
 	}
+	s.Recordings.PlaylistGone()
 	s.Log.Info("playlist deleted", "playlist", id, "by", caller(r).String())
 	w.WriteHeader(http.StatusNoContent)
 }

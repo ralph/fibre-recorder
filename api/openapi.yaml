@@ -36,6 +36,8 @@ tags:
       never returns them in full (`https://host/•••`).
   - name: recordings
     description: Booking recordings, and what became of them.
+  - name: series
+    description: Rules that book every episode of a show.
   - name: playback
     description: |
       Playing recordings, finished ones and those that are still running, as
@@ -91,21 +93,26 @@ paths:
     get:
       tags: [recordings]
       operationId: events
-      summary: Recordings as they change, as server-sent events
+      summary: Recordings and series as they change, as server-sent events
       description: |
         Server-sent events (decision 48). Each carries state, not the
         stream's history, and only what this caller may see (with
         `separate`, their own recordings):
 
-        - `reset`, data `{}`: load the recordings list now; what changes
+        - `reset`, data `{}`: load the lists of recordings and series now; what changes
           after it comes here. The first event of a connection without
           `Last-Event-ID`, and of one whose id the server can't resume from
-          (too old, from before a restart, unknown).
+          (too old, from before a restart, unknown). Also after a playlist was
+          deleted.
         - `recording`, data a `Recording` as the list shows it: it was
           booked or changed. Several changes come as one, with the newest
           state.
         - `recording_removed`, data `{"id": "…"}`: it was deleted, or this
           caller may no longer see it.
+        - `series`, data a `Series` as the list shows it: it was made or
+          changed, or what it has ahead did.
+        - `series_removed`, data `{"id": "…"}`: it was ended, or this caller
+          may no longer see it.
         - `pair_request`, data a `PairRequest`: a new device asks to be
           paired (decision 51). A channel that opens gets the open ones
           first. These events carry no id.
@@ -114,7 +121,7 @@ paths:
 
         Ids are opaque; a new one comes after a restart, and when
         `separate` changes. With `Last-Event-ID`, the server sends the
-        current state of each recording that changed since, oldest change
+        current state of each recording and series that changed since, oldest change
         first; only the last event of such a batch carries an id. When
         nothing changed for this caller, a line with only an id moves its
         last id on without an event. A comment
@@ -1103,6 +1110,201 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/TooManyFailures" }
 
+  /api/v1/series:
+    post:
+      tags: [series]
+      operationId: addSeries
+      summary: Record a show from now on
+      description: |
+        Makes a rule from a programme (decision 58): its show is recorded on
+        this channel whenever the guide has it, each episode once. What can't
+        be recognised counts as new. With a time, only showings that start
+        within half an hour of it, on the days given.
+
+        The recorder books the showings like programmes, as soon as they're in
+        the guide and as long as there's room; bookings by hand come first.
+        If there's the same rule already, it's the caller's, too (200).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [channel_id, programme, time_zone]
+              properties:
+                channel_id: { type: string }
+                programme:
+                  type: object
+                  description: The guide's entry on this channel with this start and title. It's one of the show.
+                  additionalProperties: false
+                  required: [start, title]
+                  properties:
+                    start: { type: string, format: date-time }
+                    title: { type: string }
+                family:
+                  type: boolean
+                  default: false
+                  description: "Every show whose title begins like this one's, up to the colon or dash: all of \"Detectives: …\". 400 if the title isn't like that."
+                time: { $ref: "#/components/schemas/SeriesTime" }
+                time_zone: { type: string, description: "IANA name, for the time and the days: `Europe/Berlin`." }
+                repeats: { type: boolean, default: false, description: "Every showing, also of episodes that were recorded." }
+                padding_before_seconds: { type: integer, minimum: 0, maximum: 7200, description: "Default: the server's setting." }
+                padding_after_seconds: { type: integer, minimum: 0, maximum: 7200, description: "Default: the server's setting." }
+      responses:
+        "201":
+          description: The rule, with what it has booked.
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Series" }
+        "200":
+          description: There was the same rule already.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Series" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    get:
+      tags: [series]
+      operationId: listSeries
+      summary: Series rules, oldest first
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page. `ETag` is set; send it back in `If-None-Match`.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Series" }
+                  next_cursor: { type: string, description: Present when there is another page. }
+        "304": { description: Unchanged since the given ETag. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/series/{id}:
+    get:
+      tags: [series]
+      operationId: getSeries
+      summary: One series with its showings ahead
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: The series.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SeriesDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    patch:
+      tags: [series]
+      operationId: updateSeries
+      summary: Change a series
+      description: |
+        With another time or `repeats`, what it has booked and doesn't want
+        any more is called off. Paddings are for what it books from now on.
+        With `separate`, one that others want as well can't be changed (409,
+        `invalid_state`).
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200, description: "As it's shown. The show stays the same." }
+                time:
+                  description: Replaces the time with its days. `null` is any time.
+                  oneOf:
+                    - $ref: "#/components/schemas/SeriesTime"
+                    - type: "null"
+                repeats: { type: boolean }
+                padding_before_seconds: { type: [integer, "null"], minimum: 0, maximum: 7200, description: "`null`: the server's setting." }
+                padding_after_seconds: { type: [integer, "null"], minimum: 0, maximum: 7200, description: "`null`: the server's setting." }
+      responses:
+        "200":
+          description: The changed series.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Series" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+    delete:
+      tags: [series]
+      operationId: deleteSeries
+      summary: End a series
+      description: |
+        Recordings stay. Those that haven't begun and that nobody has booked
+        by hand are called off. With `separate`, one that others want as well
+        is only ended for the caller.
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "204": { description: Ended. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
+  /api/v1/series/{id}/showings:
+    put:
+      tags: [series]
+      operationId: setShowing
+      summary: Record one showing after all, or not
+      description: |
+        With `record`, it's booked as if by hand: it also stays when the
+        series ends, and it's a 409 (`conflict`) if there's no room. Without,
+        its booking is called off, and the episode isn't recorded at a repeat
+        either. One that has begun can only be stopped (409, `invalid_state`).
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [start, title, record]
+              properties:
+                start: { type: string, format: date-time }
+                title: { type: string }
+                record: { type: boolean }
+      responses:
+        "204": { description: Done. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyFailures" }
+
   /media/s/{session}/{file}:
     get:
       tags: [playback]
@@ -1272,7 +1474,7 @@ components:
         capabilities:
           type: object
           description: Only what works in this version; later versions switch more on.
-          required: [sources, protocols, watch_while_recording, record_now, events, positions]
+          required: [sources, protocols, watch_while_recording, record_now, events, positions, series]
           properties:
             sources: { type: array, items: { type: string, enum: [m3u] } }
             protocols: { type: array, items: { type: string, enum: [ts, hls] } }
@@ -1280,6 +1482,7 @@ components:
             record_now: { type: boolean }
             events: { type: boolean, description: "`GET /api/v1/events` is there (decision 48)." }
             positions: { type: boolean, description: "`PUT /api/v1/recordings/{id}/position` is there (decision 55)." }
+            series: { type: boolean, description: "`/api/v1/series` is there (decision 58)." }
         limits:
           type: object
           required: [max_concurrent, max_duration_seconds]
@@ -1374,12 +1577,21 @@ components:
 
     Recording:
       type: object
-      required: [id, origin, mine, people, title, channel_name, follow_guide, start_at, end_at, padding_before_seconds, padding_after_seconds,
+      required: [id, origin, mine, people, title, channel_name, series, follow_guide, start_at, end_at, padding_before_seconds, padding_after_seconds,
         effective_start, effective_end, status, actions, playback_available, apple_playable, duration_seconds, bytes, created_at, updated_at]
       properties:
         id: { type: string }
         origin: { type: string, enum: [programme, manual, now] }
         mine: { type: boolean, description: The caller has booked it. }
+        series:
+          type: array
+          description: The series it was recorded for, with their titles as they are now. With `separate`, only the caller's.
+          items:
+            type: object
+            required: [id, title]
+            properties:
+              id: { type: string }
+              title: { type: string }
         people:
           type: array
           description: |
@@ -1453,6 +1665,74 @@ components:
         finished_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+
+    SeriesTime:
+      type: object
+      description: When a showing has to start, give or take half an hour. Absent, it's any time.
+      additionalProperties: false
+      required: [at]
+      properties:
+        at: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", examples: ["18:30"] }
+        days:
+          type: array
+          description: "Default: every day. Shortly after midnight belongs to a time shortly before it, on the day before."
+          items: { type: string, enum: [sun, mon, tue, wed, thu, fri, sat] }
+
+    Series:
+      type: object
+      required: [id, title, family, channel_id, channel_name, time_zone, repeats, people, mine, scheduled, created_at, updated_at]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        family: { type: boolean }
+        channel_id: { type: string }
+        channel_name: { type: string }
+        time: { $ref: "#/components/schemas/SeriesTime" }
+        time_zone: { type: string }
+        repeats: { type: boolean }
+        padding_before_seconds: { type: integer, description: "Absent: the server's setting." }
+        padding_after_seconds: { type: integer, description: "Absent: the server's setting." }
+        people:
+          type: array
+          description: Whose it is. With `separate`, only the caller.
+          items: { $ref: "#/components/schemas/Person" }
+        mine: { type: boolean }
+        scheduled: { type: integer, description: How many recordings it has ahead. }
+        next_start: { type: string, format: date-time, description: "Of them, without padding. Absent if there's none." }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    SeriesDetail:
+      allOf:
+        - $ref: "#/components/schemas/Series"
+        - type: object
+          required: [showings]
+          properties:
+            guide_until: { type: string, format: date-time, description: "How far the channel's guide goes. Absent without one." }
+            showings:
+              type: array
+              description: What the guide has of the show from now on, by start.
+              items:
+                type: object
+                required: [start, end, title, reason]
+                properties:
+                  start: { type: string, format: date-time }
+                  end: { type: string, format: date-time }
+                  title: { type: string }
+                  subtitle: { type: string }
+                  reason:
+                    type: string
+                    description: |
+                      `record`: it's booked. `repeat`: of the showing at
+                      `repeat_of`. `probably_repeat`: nothing tells the
+                      episode, and it's far from the show's usual time in the
+                      evening. `other_time`: not at the series' time.
+                      `skipped`: somebody doesn't want it. `in_the_way`:
+                      there's no room next to other recordings. More may be
+                      added.
+                    examples: [record, repeat, probably_repeat, other_time, skipped, in_the_way]
+                  repeat_of: { type: string, format: date-time }
+                  recording_id: { type: string }
 
     RecordingDetail:
       allOf:
@@ -1573,7 +1853,7 @@ components:
         No room next to other recordings (`conflict`), not possible in the
         recording's status (`invalid_state`), an `Idempotency-Key` that was
         used for something else (`idempotency_key_reused`), or too many
-        scheduled recordings or playback sessions (`limit_reached`).
+        scheduled recordings, series or playback sessions (`limit_reached`).
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
