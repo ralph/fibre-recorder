@@ -90,7 +90,8 @@ func pick(numbers ...string) string {
 
 // Compare says whether two programmes of one show are the same episode.
 // Other is only for numbers that differ: names and descriptions get
-// corrected.
+// corrected. One of them must have only the texts that name an episode
+// (Judge), or all programmes with one text for the show are the same.
 func Compare(a, b ID) Verdict {
 	if a.Number != "" && b.Number != "" && kind(a.Number) == kind(b.Number) && a.Number != b.Number {
 		return Other
@@ -156,13 +157,12 @@ func readTitle(t string) (show, number string, repeat bool) {
 	}
 	// cut takes off a match at the end, unless nothing would be left.
 	cut := func(re *regexp.Regexp) []string {
-		m := re.FindStringSubmatchIndex(t)
-		if m == nil || m[0] == 0 {
+		m := re.FindStringSubmatch(t)
+		if m == nil || m[0] == t {
 			return nil
 		}
-		groups := re.FindStringSubmatch(t)
-		t = t[:m[0]]
-		return groups
+		t = strings.TrimSuffix(t, m[0])
+		return m
 	}
 	for range 4 {
 		before := t
@@ -223,7 +223,7 @@ func readSubtitle(s, show string) (number, name string) {
 	return number, name
 }
 
-// Showing is a programme of one show, for Blanket.
+// Showing is a programme of one show, for Judge.
 type Showing struct {
 	ID         ID
 	Start, End time.Time
@@ -232,29 +232,47 @@ type Showing struct {
 // touching is how far apart two showings of a block can be.
 const touching = 20 * time.Minute
 
-// Blanket takes the names and descriptions off id that can't name an episode,
-// as the guide uses them for the show as a whole: two showings that touch
-// have them, or three and more that are over 30 % of all. showings are of one
-// show on one channel, by start.
-func Blanket(id ID, showings []Showing) ID {
-	for _, f := range []func(*ID) *string{func(i *ID) *string { return &i.Name }, func(i *ID) *string { return &i.Text }} {
-		v, n, last := f(&id), 0, time.Time{}
-		for i := range showings {
-			s := &showings[i]
-			if *v == "" || *f(&s.ID) != *v {
-				continue
-			}
-			if n++; n > 1 && s.Start.Sub(last) <= touching {
-				*v = ""
-				break
-			}
-			last = s.End
-		}
-		if n >= 3 && n*10 > 3*len(showings) {
-			*v = ""
-		}
+// Telling is which texts of a programme name its episode. The others are the
+// guide's for the show as a whole.
+type Telling struct {
+	Name bool `json:"name,omitempty"`
+	Text bool `json:"text,omitempty"`
+}
+
+// Judge says which texts of id name an episode. showings are of one show on
+// one channel, by start.
+func Judge(id ID, showings []Showing) Telling {
+	return Telling{
+		Name: id.Name != "" && !blanket(id.Name, func(i ID) string { return i.Name }, showings),
+		Text: id.Text != "" && !blanket(id.Text, func(i ID) string { return i.Text }, showings),
+	}
+}
+
+// Only leaves out the texts that don't name an episode.
+func (id ID) Only(t Telling) ID {
+	if !t.Name {
+		id.Name = ""
+	}
+	if !t.Text {
+		id.Text = ""
 	}
 	return id
+}
+
+// blanket says whether the guide uses a text for the show as a whole: two
+// showings that touch have it, or three and more that are over 30 % of all.
+func blanket(text string, of func(ID) string, showings []Showing) bool {
+	n, last := 0, time.Time{}
+	for _, s := range showings {
+		if of(s.ID) != text {
+			continue
+		}
+		if n++; n > 1 && s.Start.Sub(last) <= touching {
+			return true
+		}
+		last = s.End
+	}
+	return n >= 3 && n*10 > 3*len(showings)
 }
 
 func unescape(s string) string {

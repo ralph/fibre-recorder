@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 
@@ -12,40 +13,37 @@ func TestFollowsTheEpisode(t *testing.T) {
 	for name, test := range map[string]struct {
 		before, after []string
 		window        string
+		title         string
 	}{
 		"by text": {
 			[]string{"one 18:00 18:30 Sitcom|Alice moves in.", "one 18:30 19:00 Sitcom|Bob loses his keys.", "one 19:00 19:30 Sitcom|Carol learns to drive."},
 			[]string{"one 18:30 19:00 Sitcom|Alice moves in.", "one 19:00 19:30 Sitcom|Bob loses his keys.", "one 19:30 20:00 Sitcom|Carol learns to drive."},
-			"18:58:00-19:40:00"},
+			"18:58:00-19:40:00", ""},
 		"one text for all stays at its time": {
 			[]string{"one 18:00 18:30 Sitcom|Funny.", "one 18:30 19:00 Sitcom|Funny.", "one 19:00 19:30 Sitcom|Funny."},
 			[]string{"one 18:00 18:30 Sitcom|Alice moves in.", "one 18:30 19:00 Sitcom|Bob loses his keys.", "one 19:00 19:30 Sitcom|Funny."},
-			"18:28:00-19:10:00"},
+			"18:28:00-19:10:00", ""},
 		"a corrected text stays at its time": {
 			[]string{"one 18:00 18:30 Sitcom|Alice moves in.", "one 18:30 19:00 Sitcom|Bob loses his keys."},
 			[]string{"one 18:00 18:30 Sitcom|Alice moves in.", "one 18:30 19:00 Sitcom|Bob loses his keys again."},
-			"18:28:00-19:10:00"},
+			"18:28:00-19:10:00", ""},
 		"the title is written in another way": {
 			[]string{"one 18:30 19:00 Cat &amp; Dog|Bob loses his keys."},
 			[]string{"one 19:00 19:30 LIVE: Cat und Dog|Bob loses his keys."},
-			"18:58:00-19:40:00"},
+			"18:58:00-19:40:00", "Cat & Dog"},
 		"a marked repeat isn't it": {
 			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys."},
 			[]string{"one 20:30 21:00 Sitcom (Wh.)|Bob loses his keys."},
-			"18:28:00-19:10:00"},
+			"18:28:00-19:10:00", ""},
 		"nor an episode with another number": {
 			[]string{"one 18:30 19:00 Sitcom"},
 			[]string{"one 18:30 19:00 Sitcom (5)", "one 19:30 20:00 Sitcom"},
-			"19:28:00-20:10:00"},
+			"19:28:00-20:10:00", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			onBench(t, func(b *bench) {
 				b.guide(test.before...)
-				title := "Sitcom"
-				if name == "the title is written in another way" {
-					title = "Cat & Dog"
-				}
-				r := b.book("One 18:30 " + title)
+				r := b.book("One 18:30 " + cmp.Or(test.title, "Sitcom"))
 				b.guide(test.after...)
 				b.goTo("00:02")
 				b.window(r, test.window)
@@ -79,7 +77,7 @@ func TestFollowsAnOldBooking(t *testing.T) {
 		b.guide("one 18:30 19:00 Sitcom|Bob loses his keys.", "two 18:30 19:00 Soap#S01E05")
 		sitcom, soap := b.book("One 18:30 Sitcom"), b.book("Two 18:30 Soap")
 		b.stop()
-		if _, err := b.st.DB().ExecContext(b.Context(), `UPDATE recordings SET programme = json_remove(programme, '$.known')`); err != nil {
+		if _, err := b.st.DB().ExecContext(b.Context(), `UPDATE recordings SET programme = json_remove(programme, '$.telling')`); err != nil {
 			b.Fatal(err)
 		}
 		b.start()
@@ -92,14 +90,14 @@ func TestFollowsAnOldBooking(t *testing.T) {
 }
 
 // What was recognised is for the recorder alone.
-func TestKnownStaysInside(t *testing.T) {
+func TestTellingStaysInside(t *testing.T) {
 	onBench(t, func(b *bench) {
 		b.guide("one 18:30 19:00 Sitcom|Bob loses his keys.")
 		r, _ := b.get(b.book("One 18:30 Sitcom"))
-		if r.Known.Text == "" {
-			t.Error("nothing recognised")
+		if !r.Telling.Text {
+			t.Error("the text should tell")
 		}
-		if s := document(r.Programme).(string); strings.Contains(s, "known") {
+		if s := document(r.Programme).(string); strings.Contains(s, "telling") {
 			t.Error(s)
 		}
 	})

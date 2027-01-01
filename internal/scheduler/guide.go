@@ -84,18 +84,18 @@ func read(p *library.Programme) episode.Reading {
 	return episode.Read(episode.Programme{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode})
 }
 
-// identify returns what tells p apart from the programmes around it, which
+// judge says which texts tell p apart from the programmes around it, which
 // are where follow looks for it later.
-func (s *Scheduler) identify(ctx context.Context, p *library.Programme) (episode.ID, error) {
+func (s *Scheduler) judge(ctx context.Context, p *library.Programme) (episode.Telling, error) {
 	found, err := s.around(ctx, p.ChannelID, p.Title, p.Start)
 	if err != nil {
-		return episode.ID{}, err
+		return episode.Telling{}, err
 	}
 	var showings []episode.Showing
 	for i := range found {
 		showings = append(showings, episode.Showing{ID: read(&found[i]).ID, Start: found[i].Start, End: found[i].End})
 	}
-	return episode.Blanket(read(p).ID, showings), nil
+	return episode.Judge(read(p).ID, showings), nil
 }
 
 // How well a programme fits a recording.
@@ -108,16 +108,14 @@ const (
 func fit(p *library.Programme, r *Recording, mine episode.Reading) int {
 	is := read(p)
 	verdict := episode.Compare(mine.ID, is.ID)
+	titled := p.Title == r.Programme.Title
 	switch {
 	case verdict == episode.Other:
 		return 0
-	case p.Title == r.Programme.Title:
-		if verdict == episode.Same {
-			return sameEpisode
-		}
+	case verdict == episode.Same && (titled || is.Repeat == mine.Repeat): // the guide may write the title in another way now
+		return sameEpisode
+	case titled:
 		return sameTitle
-	case verdict == episode.Same && is.Repeat == mine.Repeat:
-		return sameEpisode // the guide has changed how it writes the title
 	}
 	return 0
 }
@@ -131,9 +129,9 @@ func nearest(found []library.Programme, r *Recording, running bool) (best *libra
 	fits := 0
 	// Where the programme ends if nobody makes it longer.
 	last := earlier(r.End, r.GuideStart.Add(r.Programme.End.Sub(r.Programme.Start)))
-	mine := episode.Read(episode.Programme{Title: r.Programme.Title, Subtitle: r.Programme.Subtitle, Episode: r.Programme.Episode})
-	// A booking from before there was Known has only its number.
-	mine.ID.Name, mine.ID.Text = r.Known.Name, r.Known.Text
+	mine := episode.Read(episode.Programme{Title: r.Programme.Title, Subtitle: r.Programme.Subtitle, Description: r.Programme.Description, Episode: r.Programme.Episode})
+	// A booking from before there was Telling has only its number.
+	mine.ID = mine.ID.Only(r.Telling)
 	for i := range found {
 		p := &found[i]
 		// What starts after the end of a programme that is on isn't the

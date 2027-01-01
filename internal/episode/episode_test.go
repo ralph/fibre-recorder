@@ -70,7 +70,7 @@ func TestCompare(t *testing.T) {
 	}
 }
 
-func TestBlanket(t *testing.T) {
+func TestJudge(t *testing.T) {
 	t0 := time.Date(2027, 1, 1, 18, 0, 0, 0, time.UTC)
 	// Half an hour each, one letter per text, "-" for something else on air.
 	for _, c := range []struct {
@@ -97,7 +97,7 @@ func TestBlanket(t *testing.T) {
 		if c.kept {
 			want = id
 		}
-		if got := Blanket(id, showings); got != want {
+		if got := id.Only(Judge(id, showings)); got != want {
 			t.Errorf("%s: %+v", c.texts, got)
 		}
 	}
