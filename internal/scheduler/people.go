@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/episode"
+	"github.com/ralph/fibre-recorder/internal/library"
 	"github.com/ralph/fibre-recorder/internal/store"
 )
 
@@ -112,19 +114,35 @@ var errShared = fmt.Errorf("%w: others want this recording, too; delete it to le
 // same returns the recording that is what r would be: it follows the same
 // programme. The guide may just have moved it, and the recording not yet.
 func (s *Scheduler) same(ctx context.Context, open []*Recording, r *Recording) (*Recording, error) {
+	if !r.FollowGuide {
+		return nil, nil
+	}
+	mine := r.Programme.entry()
 	for _, o := range open {
-		if !o.claims() || !o.FollowGuide || !r.FollowGuide || o.ChannelID != r.ChannelID || o.Programme.Title != r.Programme.Title {
+		// The guide is asked only for those that can be it.
+		if !o.claims() || !o.FollowGuide || o.ChannelID != r.ChannelID ||
+			o.Programme.Start.Sub(r.GuideStart).Abs() > moveMax {
 			continue
 		}
-		at := o.GuideStart
+		before, i := o.booked()
+		if before[i].Show != mine.Show {
+			continue
+		}
+		at, end := o.GuideStart, o.End
 		best, ambiguous, err := s.showing(ctx, o)
-		if err != nil {
+		if err != nil && best == nil {
 			return nil, err
 		}
-		if best != nil && !ambiguous {
-			at = best.Start
+		is := before[i]
+		if best == nil {
+			continue // it's gone, so what the guide has there is another one
 		}
-		if at.Equal(r.GuideStart) {
+		if !ambiguous {
+			at, end, is = best.Start, best.End, read([]library.Programme{*best})[0]
+		}
+		// The guide may have it twice, with two titles. But nobody gets less
+		// than they asked for.
+		if at.Equal(r.GuideStart) && !r.End.After(end) && episode.Compare(is.ID, mine.ID) != episode.Other && (is.Title == mine.Title || is.Repeat == mine.Repeat) {
 			return o, nil
 		}
 	}

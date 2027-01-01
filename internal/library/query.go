@@ -91,12 +91,33 @@ func scanProgramme(row store.Scanner) (Programme, error) {
 	return p, cmp.Or(err1, err2)
 }
 
-// Showings returns the programmes with this title on a channel that start in
-// [from, to], in that order.
-func (l *Library) Showings(ctx context.Context, channelID, title string, from, to time.Time) ([]Programme, error) {
+// Programme returns the programme with this title that starts on a channel at
+// a time.
+func (l *Library) Programme(ctx context.Context, channelID string, start time.Time, title string) (Programme, error) {
+	p, err := scanProgramme(l.db.QueryRowContext(ctx, `SELECT `+programmeColumns+` FROM programmes WHERE channel_id = ? AND start = ? AND title = ?`,
+		channelID, store.Time(start), title))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Programme{}, ErrNotFound
+	}
+	return p, err
+}
+
+// Listing returns what starts on a channel in [from, to], in order. What
+// can't be read is left out, and is the error.
+func (l *Library) Listing(ctx context.Context, channelID string, from, to time.Time) ([]Programme, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT `+programmeColumns+` FROM programmes
-		WHERE channel_id = ? AND start >= ? AND start <= ? AND title = ? ORDER BY start`, channelID, store.Time(from), store.Time(to), title)
-	return store.Collect(rows, err, scanProgramme)
+		WHERE channel_id = ? AND start >= ? AND start <= ? ORDER BY start, title`, channelID, store.Time(from), store.Time(to))
+	var ps []Programme
+	var bad error
+	_, err = store.Collect(rows, err, func(row store.Scanner) (struct{}, error) {
+		if p, err := scanProgramme(row); err != nil {
+			bad = err
+		} else {
+			ps = append(ps, p)
+		}
+		return struct{}{}, nil
+	})
+	return ps, cmp.Or(err, bad)
 }
 
 // OnAir returns what is on a channel at a time, according to the guide. Of

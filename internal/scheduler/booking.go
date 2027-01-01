@@ -254,14 +254,14 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 		if !req.End.IsZero() {
 			return nil, invalid("end_at doesn't go with a programme")
 		}
-		found, err := s.Library.Showings(ctx, req.ChannelID, req.Programme.Title, req.Programme.Start, req.Programme.Start)
+		found, err := s.Library.Programme(ctx, req.ChannelID, req.Programme.Start, req.Programme.Title)
+		if errors.Is(err, library.ErrNotFound) {
+			return nil, ErrNoProgramme
+		}
 		if err != nil {
 			return nil, err
 		}
-		if len(found) == 0 {
-			return nil, ErrNoProgramme
-		}
-		p = &found[0]
+		p = &found
 		r.Origin, r.Start, r.End, follow = FromProgramme, p.Start, p.End, true
 	case req.Now:
 		onAir, err := s.Library.OnAir(ctx, req.ChannelID, now)
@@ -308,6 +308,11 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 	}
 	if follow {
 		r.FollowGuide, r.GuideStart = true, p.Start
+		around, err := s.around(ctx, p.ChannelID, p.Start)
+		if err != nil {
+			s.Log.Error("the guide can't be read around a programme", "recording", r.ID, "err", err)
+		}
+		r.Told = remember(around, p)
 	}
 	r.Title = cmp.Or(req.Title, tidy(r.Title), tidy(r.ChannelName), "?")
 	if req.PaddingBefore != nil {

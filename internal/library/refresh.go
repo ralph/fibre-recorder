@@ -564,7 +564,8 @@ func (s *stager) flush() error {
 // staged programmes to [from, to], then replaces the playlist's current and
 // future programmes with them. A programme already on the list takes the
 // new times and details (an on-air show that overruns); past programmes the
-// new guide no longer lists stay for their day.
+// new guide no longer lists stay for their day, unless it has something else
+// then: a show that was late would be there twice.
 func (l *Library) swapGuide(ctx context.Context, playlistID string, gen int, now, from, to time.Time) (int, error) {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -586,6 +587,14 @@ func (l *Library) swapGuide(ctx context.Context, playlistID string, gen int, now
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM programmes WHERE end > ? AND channel_id IN (SELECT id FROM channels WHERE playlist_id = ?)`,
 		store.Time(now), playlistID); err != nil {
+		return 0, err
+	}
+	// A few minutes are only two guides that round differently.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM programmes WHERE channel_id IN (SELECT id FROM channels WHERE playlist_id = ?)
+		AND EXISTS (SELECT 1 FROM guide_staging g WHERE g.channel_id = programmes.channel_id
+			AND (g.start <= programmes.start AND g.end >= programmes.end
+				OR g.start < strftime('%Y-%m-%dT%H:%M:%fZ', programmes.end, '-5 minutes')
+				AND g.end > strftime('%Y-%m-%dT%H:%M:%fZ', programmes.start, '+5 minutes')))`, playlistID); err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO programmes SELECT * FROM guide_staging WHERE true

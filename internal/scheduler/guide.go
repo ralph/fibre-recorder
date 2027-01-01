@@ -25,10 +25,9 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 	running := r.State == StateRecording || r.Origin == Now
 	best, ambiguous, err := s.showing(ctx, r)
 	if err != nil {
-		// The times it has are good enough to record for now.
+		// Until it can be read: with what there is, or the times it has.
 		s.followed = false
-		s.Log.Error("the guide can't be followed", "recording", r.ID, "err", err)
-		return nil
+		s.Log.Error("the guide can't be read as a whole", "recording", r.ID, "err", err)
 	}
 	if ambiguous {
 		// Once is enough, until it's clear again.
@@ -61,42 +60,30 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 	return addEvent(ctx, tx, r.ID, now, EventMovedByGuide, detail)
 }
 
-// showing is where the guide has a recording's programme now. Nil: nowhere.
-func (s *Scheduler) showing(ctx context.Context, r *Recording) (best *library.Programme, ambiguous bool, err error) {
-	first := r.Programme.Start
-	found, err := s.Library.Showings(ctx, r.ChannelID, r.Programme.Title, first.Add(-moveMax), first.Add(moveMax))
-	if err != nil {
-		return nil, false, err
-	}
-	best, ambiguous = nearest(found, r, r.State == StateRecording || r.Origin == Now)
-	return best, ambiguous, nil
+// around returns what a channel has up to moveMax from at.
+func (s *Scheduler) around(ctx context.Context, channelID string, at time.Time) ([]library.Programme, error) {
+	return s.Library.Listing(ctx, channelID, at.Add(-moveMax), at.Add(moveMax))
 }
 
-// nearest picks the programme that starts closest to where the guide last
-// had it. Two that are equally close are ambiguous.
-func nearest(found []library.Programme, r *Recording, running bool) (best *library.Programme, ambiguous bool) {
-	var distance time.Duration
+// showing is where the guide has a recording's programme now. Nil: nowhere.
+// With an error, it's what can be told from the part that can be read.
+func (s *Scheduler) showing(ctx context.Context, r *Recording) (best *library.Programme, ambiguous bool, err error) {
+	first := r.Programme.Start
+	found, err := s.around(ctx, r.ChannelID, first)
+	before, at := r.booked()
+	now := read(found)
 	// Where the programme ends if nobody makes it longer.
-	last := earlier(r.End, r.GuideStart.Add(r.Programme.End.Sub(r.Programme.Start)))
-	for i := range found {
-		p := &found[i]
-		if p.Episode != "" && r.Programme.Episode != "" && p.Episode != r.Programme.Episode {
-			continue
-		}
+	last := earlier(r.End, r.GuideStart.Add(r.Programme.End.Sub(first)))
+	running := r.State == StateRecording || r.Origin == Now
+	i, ambiguous := before.find(at, now, func(e entry) bool {
 		// What starts after the end of a programme that is on isn't the
 		// same one, but a repeat.
-		if running && !p.Start.Before(last) {
-			continue
-		}
-		d := p.Start.Sub(r.GuideStart).Abs()
-		switch {
-		case best == nil || d < distance:
-			best, distance, ambiguous = p, d, false
-		case d == distance:
-			ambiguous = true
-		}
+		return !running || e.Start.Before(last)
+	})
+	if i < 0 {
+		return nil, ambiguous, err
 	}
-	return best, ambiguous
+	return &found[i], ambiguous, err
 }
 
 // freshenGuides has the guide loaded more often around the recordings that
