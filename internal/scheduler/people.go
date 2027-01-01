@@ -136,7 +136,7 @@ func (s *Scheduler) same(ctx context.Context, open []*Recording, r *Recording) (
 		is := before[i]
 		if best != nil && !ambiguous {
 			at, end, is = best.Start, best.End, read([]library.Programme{*best})[0]
-		} else if episode.Compare(is.ID, mine.ID) == episode.Unlike {
+		} else if is.how(&mine) < sameTitle {
 			continue // what is there now may be another one
 		}
 		// The guide may have it twice, with two titles. But nobody gets less

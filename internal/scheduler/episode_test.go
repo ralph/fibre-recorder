@@ -320,6 +320,32 @@ func TestJoinsNoOtherEpisode(t *testing.T) {
 	})
 }
 
+// What the recording wouldn't follow isn't joined to it.
+func TestJoinsOnlyWhatItFollows(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 2 })
+		b.guide("one 18:30 19:00 Sitcom")
+		r := b.book("One 18:30 Sitcom")
+		b.guide("one 18:30 19:00 NEW: Sitcom")
+		if o, created := b.books(auth.Admin, Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("18:30"), "NEW: Sitcom"}}); !created || o.ID == r.ID {
+			t.Error("joined what it can't follow")
+		}
+	})
+}
+
+// An old booking has no length to compare: only the distance counts.
+func TestOldBookingIgnoresLengths(t *testing.T) {
+	p := func(start, end int) library.Programme {
+		return library.Programme{Title: "News", Start: day.Add(time.Duration(start) * time.Minute), End: day.Add(time.Duration(end) * time.Minute)}
+	}
+	r := &Recording{Programme: &Programme{}, GuideStart: day.Add(time.Hour)}
+	r.Programme.Title = "News"
+	before, at := r.booked()
+	if i, ambiguous := before.find(at, read([]library.Programme{p(70, 100), p(120, 121)}), func(entry) bool { return true }); i != 0 || ambiguous {
+		t.Errorf("%d, %v", i, ambiguous)
+	}
+}
+
 // An old booking that the guide has moved stays where that was.
 func TestFollowsAnOldBookingFromThere(t *testing.T) {
 	onBench(t, func(b *bench) {

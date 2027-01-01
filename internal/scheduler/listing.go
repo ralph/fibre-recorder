@@ -157,7 +157,7 @@ func (e *entry) fit(n *entry) int {
 	if score == 0 {
 		return 0
 	}
-	if (e.End.Sub(e.Start) - n.End.Sub(n.Start)).Abs() <= time.Minute {
+	if e.End.After(e.Start) && (e.End.Sub(e.Start)-n.End.Sub(n.Start)).Abs() <= time.Minute {
 		score += sameDuration
 	}
 	// Of equal ones, the one that has moved the least.
