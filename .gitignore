@@ -3,3 +3,7 @@
 /.dev/
 spike/out/
 /release/
+
+# go test -c and -cpuprofile
+*.test
+*.prof

@@ -68,8 +68,14 @@ func (s *Scheduler) around(ctx context.Context, channelID string, at time.Time) 
 // showing is where the guide has a recording's programme now. Nil: nowhere.
 // With an error, it's what can be told from the part that can be read.
 func (s *Scheduler) showing(ctx context.Context, r *Recording) (best *library.Programme, ambiguous bool, err error) {
+	found, err := s.around(ctx, r.ChannelID, r.Programme.Start)
+	best, ambiguous = r.in(found)
+	return best, ambiguous, err
+}
+
+// in is showing in a part of the guide: what is around the programme.
+func (r *Recording) in(found []library.Programme) (best *library.Programme, ambiguous bool) {
 	first := r.Programme.Start
-	found, err := s.around(ctx, r.ChannelID, first)
 	before, at := r.booked()
 	now := read(found)
 	// Where the programme ends if nobody makes it longer.
@@ -81,9 +87,9 @@ func (s *Scheduler) showing(ctx context.Context, r *Recording) (best *library.Pr
 		return !running || e.Start.Before(last)
 	})
 	if i < 0 {
-		return nil, ambiguous, err
+		return nil, ambiguous
 	}
-	return &found[i], ambiguous, err
+	return &found[i], ambiguous
 }
 
 // freshenGuides has the guide loaded more often around the recordings that

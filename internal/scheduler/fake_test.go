@@ -411,8 +411,14 @@ func (b *bench) skipTo(s string) {
 // book books a programme of the guide, "One 20:15 Title".
 func (b *bench) book(programme string) *Recording {
 	b.Helper()
-	f := strings.SplitN(programme, " ", 3)
-	return b.create(Request{ChannelID: b.channels[f[0]], Programme: &ProgrammeRef{b.at(f[1]), f[2]}})
+	channel, p := b.programme(programme)
+	return b.create(Request{ChannelID: channel, Programme: &p})
+}
+
+// programme reads "One 20:15 Title".
+func (b *bench) programme(s string) (channelID string, p ProgrammeRef) {
+	f := strings.SplitN(s, " ", 3)
+	return b.channels[f[0]], ProgrammeRef{b.at(f[1]), f[2]}
 }
 
 func (b *bench) create(req Request) *Recording {

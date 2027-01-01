@@ -72,7 +72,11 @@ Migrations 007 and 008 were rc.13's, which kept recordings, people and devices i
 | `channels` | id, playlist_id, position, name, number, group, logo, tvg_id, tvg_name, stream_url†, user agent and referrer from the playlist, gone_at | Stable id on refresh: match by `tvg-id`, then name, then URL (five passes, decision 25c). Missing from a refresh → `gone_at` set, row kept; back again → same id. |
 | `programmes` | channel_id, start, end, title, subtitle, description, episode, category, image | Past programmes kept 1 day; 14 days ahead at most. No XMLTV id: identity is (channel, start, title). A guide import stages in `guide_staging`, then swaps in one short transaction (decision 25f). |
 | `recordings` | id, origin (`programme`, `manual`, `now`), title, channel_id, channel_name (snapshot), programme snapshot (title, subtitle, description, episode, category, image, original start/end, and a short form of what the channel had around it), follow_guide, where the guide last had it, start/end, padding before/after, when its times were asked for, effective start/end, whether it had to wait for a slot, `state` (§5), outcome and reasons, why its files wait, apple_playable, tracks, parts, duration, bytes, relative dir, timestamps | The programme snapshot never changes after creation; only times move (§6.5). The status isn't stored: it follows from state and outcome. A deleted playlist leaves finished recordings with no channel_id. |
-| `recording_people` | recording_id, person_id | Whose recording it is: usually one person's, more if several booked the same programme (decision 34d). |
+| `recording_people` | recording_id, person_id, by_hand | Whose recording it is: usually one person's, more if several booked the same programme (decision 34d). `by_hand` is 0 if this person wants it only because of a series. |
+| `series` | id, title, show, family, channel_id, at_minute, days, zone, evening_minute, repeats, paddings, timestamps | A rule that books episodes (§6.7, decision 58). |
+| `series_people` | series_id, person_id | Whose rule it is. |
+| `series_episodes` | series_id, recording_id, programme, guide_start, title, episode, version, state | What became of a showing: `planned`, `had`, `missing` or `skipped`. Stays when the recording is deleted. |
+| `series_showings` | series_id, start, end, title, episode, version | What the guide had of the show in the last 30 days: it tells an episode's text from the show's. |
 | `recording_positions` | recording_id, person_id, position | How far each person has watched it, the same on all of their devices (decision 55). No row: from the start. Goes with the recording, and when somebody leaves theirs to others. |
 | `recording_events` | recording_id, at, kind, detail | Kinds: `scheduled`, `changed`, `moved_by_guide`, `guide_ambiguous`, `conflict`, `late_start`, `started`, `gap`, `reconnected`, `part_started`, `audio_converted`, `track_skipped`, `stopped`, `cancelled`, `mp4_pending`, `finished`, `failed`. What a stream can repeat all night stops at 500 per recording. |
 | `devices` | id, person_id, name, token_hash, created, last_seen, revoked_at | Revoked rows are kept. |
@@ -127,6 +131,7 @@ One function, `take`, is the only way a recording's state, outcome and finish ch
 | `fail` | `scheduled`, `waiting`, `recording`, `ending`, `joining`, `pending` | `done` | There's nothing to play: its time passed, nothing came, or it's lost. |
 | `cancel` | `scheduled`, `waiting`, `ending` | `done` | Called off, or stopped before there were media. |
 | `delete` | `scheduled`, `waiting`, `ending`, `joining`, `pending`, `tidying`, `done` | `deleting` | The user has deleted it. |
+| `withdraw` | `scheduled`, `waiting` | `deleting` | Only series wanted it, and they don't any more (§6.7). |
 
 - Transitions are atomic: they read and write in one transaction that holds the write lock from its start. What a user would want to know becomes an event.
 - The database is the only truth. One loop compares it with what is going on, whenever a booking changes something, when something is due and at least every 30 s, so a restart, a changed guide and a jump of the clock all take the same path.
@@ -201,6 +206,22 @@ A recording created from a programme stores its snapshot and `follow_guide = tru
 ### 6.6 Restart recovery
 
 There are no timers to rebuild: the loop finds what isn't `done` (§5) and goes on with it. `recording` → new run (the downtime is a gap), unless its time is over: then it's `ending`. `ending` and `joining` → start capture once more with its past end, which repairs the runs, ends the live playlist and judges again; then run the finalizer again, which only reads the runs. `pending` → the finalizer, at once. `tidying` and `deleting` → what is left of it. Before that, each recording's folder is reconciled with the database: run manifests are the truth for captured media (unlisted segments are deleted), temporary files are removed, and a folder whose `index.m3u8` exists but whose recording isn't `tidying` yet repeats the database transition. Playback sessions are in memory in M1 and end with a restart; clients ask for a new one (`POST …/playback`), which they do anyway after a 404. A `scheduled` recording whose window passed while the recorder was down → `failed`, reason `missed`. Missed time is never reported as recorded. If a recording's folder is missing (a network disk that isn't there yet), it's waited for up to an hour; then the recording is `failed` with `internal`. If its window is still open, it's waited for only 5 minutes; then capture goes on in a new folder. Only one server can use a data folder: it holds a lock there.
+
+### 6.7 Series rules
+
+A rule books the episodes of a show on a channel (decision 58). The loop looks at all rules, the oldest first, when the guide, a recording or a rule has changed. For each it reads the channel's guide, finds the showings that were dealt with before (as in §6.5), and decides on those that haven't begun:
+
+| | |
+|---|---|
+| booked already | stays |
+| skipped by somebody | not recorded |
+| not at the rule's time and day | not recorded |
+| the same episode was recorded whole, is booked or was skipped | not recorded, unless the rule takes repeats |
+| a long evening show that nothing tells apart, more than 90 min from its time | not recorded, unless the rule takes repeats |
+| no room, or 800 recordings are scheduled | not recorded for now; looked at again after every change |
+| anything else | booked, or joined to the recording that exists |
+
+If a person's booking has no room, bookings that only series want give way, the youngest rule's first, but only if it fits then. If something goes wrong with the rules, it's logged and tried again; recordings aren't affected.
 
 ## 7. API
 

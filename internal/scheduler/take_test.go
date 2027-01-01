@@ -58,18 +58,19 @@ var taken = map[step]struct {
 	finished bool
 	history  string
 }{
-	stepBlock:   {"", false, `conflict {"x":1}`},
-	stepUnblock: {"", false, ``},
-	stepStart:   {"", false, ``},
-	stepEnd:     {"", false, ``},
-	stepStop:    {"", false, `stopped {"x":1}`},
-	stepCapture: {recorder.Completed, false, ``},
-	stepDefer:   {"", true, `finished {"reasons":["gaps"]}; mp4_pending {"x":1}`},
-	stepJoin:    {"", true, `finished {"reasons":["gaps"]}`},
-	stepTidy:    {"", false, ``},
-	stepFail:    {recorder.Failed, true, `failed {"x":1}`},
-	stepCancel:  {Cancelled, true, `cancelled {"x":1}`},
-	stepDelete:  {"", false, ``},
+	stepBlock:    {"", false, `conflict {"x":1}`},
+	stepUnblock:  {"", false, ``},
+	stepStart:    {"", false, ``},
+	stepEnd:      {"", false, ``},
+	stepStop:     {"", false, `stopped {"x":1}`},
+	stepCapture:  {recorder.Completed, false, ``},
+	stepDefer:    {"", true, `finished {"reasons":["gaps"]}; mp4_pending {"x":1}`},
+	stepJoin:     {"", true, `finished {"reasons":["gaps"]}`},
+	stepTidy:     {"", false, ``},
+	stepFail:     {recorder.Failed, true, `failed {"x":1}`},
+	stepCancel:   {Cancelled, true, `cancelled {"x":1}`},
+	stepDelete:   {"", false, ``},
+	stepWithdraw: {"", false, ``},
 }
 
 // Every step from every state: allowed or ErrState, and what it leaves in

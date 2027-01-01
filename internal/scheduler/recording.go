@@ -71,6 +71,7 @@ type Recording struct {
 	Programme   *Programme
 	Told        told // what tells the programme apart
 	FollowGuide bool
+	ByHand      bool      // somebody has booked it, not only a series
 	GuideStart  time.Time // where the guide last had the programme
 	// Start and End are what is to be recorded, without padding.
 	Start, End                  time.Time
@@ -199,6 +200,7 @@ func (p parsed) Scan(v any) error {
 const selectRecording = `SELECT id, origin, channel_name, programme, created_at, updated_at, ` + columns + `,
 	(SELECT json_group_array(json_object('id', id, 'name', name)) FROM
 		(SELECT p.id, p.name FROM recording_people w JOIN people p ON p.id = w.person_id WHERE w.recording_id = r.id ORDER BY p.id)),
+	EXISTS (SELECT 1 FROM recording_people WHERE recording_id = r.id AND by_hand),
 	coalesce(c.playlist_id, ''), ` + sourceColumns + `
 	FROM recordings r LEFT JOIN (SELECT id AS channel, playlist_id FROM channels) c ON c.channel = r.channel_id `
 
@@ -219,7 +221,7 @@ func scan(row store.Scanner) (*Recording, error) {
 		&r.Title, &channel, &r.FollowGuide, moment{&r.GuideStart}, moment{&r.Start}, moment{&r.End}, &before, &after, moment{&r.AskedAt},
 		moment{&r.EffectiveStart}, moment{&r.EffectiveEnd}, &r.State, &r.Waited, moment{&r.StoppedAt}, &r.Outcome, parsed{&r.Reasons},
 		&r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.PendingReason, &r.Dir,
-		moment{&r.StartedAt}, moment{&r.FinishedAt}, new(string), parsed{&r.People}, &r.playlist, &r.source, &r.limit)
+		moment{&r.StartedAt}, moment{&r.FinishedAt}, new(string), parsed{&r.People}, &r.ByHand, &r.playlist, &r.source, &r.limit)
 	if err != nil {
 		return nil, err
 	}

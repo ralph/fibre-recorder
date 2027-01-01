@@ -118,6 +118,12 @@ func rank(number string) int {
 	return 2 // a date
 }
 
+func seasoned(number string) bool { return rank(number) == 4 }
+
+// Seasoned says whether the number has a season, so that it always means the
+// same episode.
+func (id ID) Seasoned() bool { return seasoned(id.Number) }
+
 // number compares the numbers of the kind that says the most and that both
 // have: "E5" of a season and "#105" of the whole show can be the same episode.
 // It returns one that both have. ok is false if they have none in common.
@@ -347,4 +353,54 @@ func trim(digits string) string {
 		return t
 	}
 	return "0"
+}
+
+// Title is a title without numbers and marks, as people write it.
+func Title(title string) string {
+	t, _, _, _ := readTitle(unescape(title))
+	return cmp.Or(t, title)
+}
+
+// FamilyTitle is the name of a title's family as people write it, or the
+// title if it has none.
+func FamilyTitle(title string) string {
+	t := Title(title)
+	if at := familyMark.FindStringIndex(t); at != nil {
+		t = t[:at[0]]
+	}
+	return t
+}
+
+// familyMark is what is between the name of a family and its member.
+var familyMark = regexp.MustCompile(`\s*:\s+|\s+[-–]\s+`)
+
+// Family splits a title like "Detectives: The Key" into the folded name of a
+// family and its member. Whether it is one only people can tell.
+func Family(title string) (first, member string, ok bool) {
+	t := Title(title)
+	at := familyMark.FindStringIndex(t)
+	if at == nil {
+		return "", "", false
+	}
+	first, member = fold(t[:at[0]]), fold(t[at[1]:])
+	if first == "" || member == "" {
+		return "", "", false
+	}
+	return first, member, true
+}
+
+// Lasting leaves what still means the same episode after a long time: a part
+// or a number without a season comes back with the next one.
+func (id ID) Lasting() ID {
+	var keep []string
+	for _, n := range strings.Split(id.Number+"|"+id.Also, "|") {
+		if seasoned(n) {
+			keep = append(keep, n)
+		}
+	}
+	id.Number, id.Also = pick(keep...)
+	if id.Number == "" && id.Name == "" {
+		id.Part = ""
+	}
+	return id
 }

@@ -40,10 +40,14 @@ type told struct {
 func read(ps []library.Programme) listing {
 	l := make(listing, len(ps))
 	for i, p := range ps {
-		r := episode.Read(episode.Programme{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode})
+		r := readProgramme(p)
 		l[i] = entry{Show: short(r.Show), Title: short(p.Title), Repeat: r.Repeat, ID: r.ID, Start: p.Start, End: p.End}
 	}
 	return l
+}
+
+func readProgramme(p library.Programme) episode.Reading {
+	return episode.Read(episode.Programme{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode})
 }
 
 func short(s string) string {

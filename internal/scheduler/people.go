@@ -12,6 +12,7 @@ import (
 	"github.com/ralph/fibre-recorder/internal/auth"
 	"github.com/ralph/fibre-recorder/internal/episode"
 	"github.com/ralph/fibre-recorder/internal/library"
+	"github.com/ralph/fibre-recorder/internal/series"
 	"github.com/ralph/fibre-recorder/internal/store"
 )
 
@@ -26,13 +27,19 @@ func (r *Recording) wantedBy(person string) bool {
 // view prepares a recording for somebody, or reports that it's none of their
 // business.
 func (s *Scheduler) view(r *Recording, by string) bool {
-	r.Mine = r.wantedBy(by)
+	return s.viewPeople(&r.People, &r.Mine, &r.shared, by)
+}
+
+// viewPeople is view for anything that is somebody's.
+func (s *Scheduler) viewPeople(people *[]auth.Person, mine, shared *bool, by string) bool {
+	other := func(p auth.Person) bool { return p.ID != by }
+	*mine = slices.ContainsFunc(*people, func(p auth.Person) bool { return !other(p) })
 	if !s.separate(by) {
 		return true
 	}
-	r.shared = r.shared || len(r.People) > 1 // it may have been viewed before
-	r.People = slices.DeleteFunc(r.People, func(p auth.Person) bool { return p.ID != by })
-	return r.Mine
+	*shared = *shared || len(*people) > 1 // it may have been viewed before
+	*people = slices.DeleteFunc(*people, other)
+	return *mine
 }
 
 // separate is whether somebody sees only their own recordings.
@@ -84,9 +91,11 @@ func (s *Scheduler) hush(ctx context.Context, events []Event, by string) error {
 	return nil
 }
 
-// want notes that a recording is somebody's, too.
-func want(ctx context.Context, tx *sql.Tx, id, by string) error {
-	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO recording_people (recording_id, person_id) VALUES (?, ?)`, id, by)
+// want notes that a recording is somebody's, too, and whether they have booked
+// it by hand.
+func want(ctx context.Context, tx *sql.Tx, id, by string, byHand bool) error {
+	res, err := tx.ExecContext(ctx, `INSERT INTO recording_people (recording_id, person_id, by_hand) VALUES (?, ?, ?)
+		ON CONFLICT DO UPDATE SET by_hand = excluded.by_hand WHERE excluded.by_hand > by_hand`, id, by, byHand)
 	if err != nil {
 		return err
 	}
@@ -103,6 +112,13 @@ func leave(ctx context.Context, tx *sql.Tx, id, by string) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM recording_people WHERE recording_id = ? AND person_id = ?`, id, by); err != nil {
+		return err
+	}
+	// Their series don't want the episode any more, unless others have the
+	// same one.
+	if _, err := tx.ExecContext(ctx, `UPDATE series_episodes SET state = ? WHERE recording_id = ? AND state = ?
+		AND series_id IN (SELECT series_id FROM series_people WHERE person_id = ?)
+		AND NOT EXISTS (SELECT 1 FROM series_people WHERE series_id = series_episodes.series_id AND person_id <> ?)`, string(series.Skipped), id, string(series.Planned), by, by); err != nil {
 		return err
 	}
 	return forgetPosition(ctx, tx, id, by)

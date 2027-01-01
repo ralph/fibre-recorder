@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ralph/fibre-recorder/internal/clock"
@@ -73,6 +74,10 @@ type Scheduler struct {
 	guide    uint64
 	followed bool // false until the first pass, and after an error
 
+	// series is set when the rules have to be looked at: after every change
+	// to a recording or a rule.
+	series atomic.Bool
+
 	feed *feed // for the event channel
 
 	// For tests.
@@ -100,6 +105,7 @@ type Finalizer interface {
 func New(o Options) *Scheduler {
 	o.Writer = cmp.Or(o.Writer, o.DB)
 	s := &Scheduler{Options: o, wake: make(chan struct{}, 1), jobs: map[string]*job{}, statusEvery: 5 * time.Second, commit: (*sql.Tx).Commit, feed: newFeed()}
+	s.series.Store(true)
 	s.capture = func(ctx context.Context, j recorder.Job) capture {
 		r := o.Config().Recording
 		rec := &recorder.Recorder{Runner: o.Runner, Fetch: o.Fetch, Clock: o.Clock, Log: o.Log, Free: o.Free,
@@ -149,6 +155,7 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 	guide := s.Library.GuideChanges()
 	moved := !s.followed || guide != s.guide
 	s.followed = true
+	series := s.series.Swap(false) || moved
 	var open []*Recording
 	err := s.tx(ctx, func(tx *sql.Tx) (err error) {
 		if open, err = findOpen(ctx, tx, now); err != nil {
@@ -163,6 +170,11 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 				}
 			}
 		}
+		if series {
+			if open, err = s.trySeries(ctx, tx, open, now); err != nil {
+				return err
+			}
+		}
 		if _, err := s.replan(ctx, tx, open, now); err != nil {
 			return err
 		}
@@ -173,6 +185,7 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 	})
 	if err != nil {
 		s.followed = false
+		s.series.Store(true)
 		return next, err
 	}
 	s.guide = guide
@@ -399,6 +412,9 @@ func (s *Scheduler) tx(ctx context.Context, f func(tx *sql.Tx) error) error {
 	// an event carries the recording as it is when it's sent, not the change.
 	for _, id := range t.ids {
 		s.feed.note(id, t.people[id])
+	}
+	if len(t.ids) > 0 {
+		s.series.Store(true)
 	}
 	return nil
 }
