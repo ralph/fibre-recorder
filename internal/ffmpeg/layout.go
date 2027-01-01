@@ -189,7 +189,12 @@ func (t *Tools) layout(ctx context.Context, input string, stdin io.Reader, init 
 	}
 	b := builder{l: Layout{Init: init, Streams: streams}, pending: init, chunk: -1, lead: lead,
 		leadIsVideo: video[lead], timeBase: timeBase, ends: ends}
+	// ffprobe only lists the packets here, and doesn't look into them: a
+	// picture with a lost piece is ordinary reception, but decoding or
+	// parsing it makes ffprobe complain, which would fail the recording
+	// for good (see each).
 	args := []string{"-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file,pipe", "-f", string(MP4), "-interleaved_read", "0",
+		"-nofind_stream_info", "-fflags", "+noparse",
 		"-show_entries", "packet=stream_index,dts,duration,size,pos,flags", "-of", "compact=nk=0", "-i", input}
 	var queue byPlace
 	err := t.each(ctx, stdin, func(line []byte) error {

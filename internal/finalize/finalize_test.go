@@ -59,13 +59,20 @@ func tools(t *testing.T) *ffmpeg.Tools {
 // record captures media to a new folder, with a run for each piece.
 func record(t *testing.T, media ...streams.Media) (dir string) {
 	t.Helper()
+	var ts [][]byte
+	for _, m := range media {
+		ts = append(ts, m.TS(t))
+	}
+	return recordTS(t, ts...)
+}
+
+// recordTS captures each piece of a stream to a run of its own.
+func recordTS(t *testing.T, media ...[]byte) (dir string) {
+	t.Helper()
 	dir = filepath.Join(t.TempDir(), "Kanal 1 - 'Was? 100%' - 2026-12-13 20.15 [1a2b3c4d]")
 	ready := make(chan struct{})
 	var c *recorder.Capture
-	src := &pieces{stop: func() { <-ready; c.Stop() }}
-	for _, m := range media {
-		src.media = append(src.media, m.TS(t))
-	}
+	src := &pieces{media: slices.Clone(media), stop: func() { <-ready; c.Stop() }}
 	src.media = append(src.media, nil) // once that's taken, the others were recorded
 	r := &recorder.Recorder{Runner: tools(t), Clock: clock.Real{}, Log: slog.New(slog.NewTextHandler(t.Output(), nil)), Free: fsutil.Free}
 	c = r.Start(t.Context(), recorder.Job{Dir: dir, Start: time.Now(), End: time.Now().Add(time.Minute), Source: src})
@@ -615,6 +622,28 @@ func TestDamagedRun(t *testing.T) {
 			t.Errorf("%v, told %v, %d joins", err, told, len(tools.joins))
 		}
 	})
+}
+
+// One packet lost at the start of a run damages its first pictures, as
+// ordinary reception does. They are still worth a file.
+func TestLostPacket(t *testing.T) {
+	t.Parallel()
+	for name, m := range map[string]streams.Media{
+		"H.264": {Length: 8 * time.Second, BFrames: true},
+		"HEVC":  {Length: 8 * time.Second, Video: "libx265"},
+		"MPEG2": {Length: 8 * time.Second, Video: "mpeg2video", Audio: "mp2"},
+	} {
+		whole := m.TS(t)
+		for _, at := range []int{5, 10, 12, 15, 20, 30} {
+			t.Run(fmt.Sprint(name, " ", at), func(t *testing.T) {
+				t.Parallel()
+				dir := recordTS(t, slices.Concat(whole[:at*188], whole[(at+1)*188:]))
+				if _, err := finalizer(t, tools(t)).try(t.Context(), job(dir)); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
 }
 
 func TestOneAtATime(t *testing.T) {

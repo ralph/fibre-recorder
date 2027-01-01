@@ -19,10 +19,12 @@ func BenchmarkRewrite(b *testing.B) {
 		}
 		list := []byte(s.String())
 		b.Run(fmt.Sprintf("segments=%d", segments), func(b *testing.B) {
-			g := &grant{ids: map[string]int{}}
+			g := newGrant(b.Context(), nil)
 			b.ReportAllocs()
 			for b.Loop() {
-				g.rewrite(list, base)
+				if _, err := g.rewrite(list, base, &g.root); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
