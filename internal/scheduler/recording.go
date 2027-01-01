@@ -298,12 +298,13 @@ func insert(ctx context.Context, tx *sql.Tx, r *Recording) error {
 func save(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
 	v := r.values()
 	set, args := `updated_at = ?`, []any{when(now)}
-	seen := false                      // by clients, on the event channel
+	seen, moved := false, false        // by clients, on the event channel; as a series shows it
 	for i, name := range columnNames { // an index is written even if its column stays the same
 		if v[i] != r.stored[i] {
 			set += `, ` + name + ` = ?`
 			args = append(args, v[i])
 			seen = seen || !slices.Contains(progressColumns, name)
+			moved = moved || name == "state" || name == "start_at"
 		}
 	}
 	if len(args) == 1 {
@@ -312,6 +313,9 @@ func save(ctx context.Context, tx *sql.Tx, r *Recording, now time.Time) error {
 	r.stored, r.UpdatedAt = v, now
 	if _, err := tx.ExecContext(ctx, `UPDATE recordings SET `+set+` WHERE id = ?`, append(args, r.ID)...); err != nil || !seen {
 		return err
+	}
+	if moved {
+		return touchBooking(ctx, tx, r.ID)
 	}
 	return touch(ctx, tx, r.ID)
 }

@@ -102,17 +102,17 @@ paths:
         - `reset`, data `{}`: load the lists of recordings and series now; what changes
           after it comes here. The first event of a connection without
           `Last-Event-ID`, and of one whose id the server can't resume from
-          (too old, from before a restart, unknown).
+          (too old, from before a restart, unknown). Also after a playlist was
+          deleted.
         - `recording`, data a `Recording` as the list shows it: it was
           booked or changed. Several changes come as one, with the newest
           state.
         - `recording_removed`, data `{"id": "…"}`: it was deleted, or this
           caller may no longer see it.
         - `series`, data a `Series` as the list shows it: it was made or
-          changed, or what it has booked did. Its recordings that are over
-          don't come again when its title changes.
-        - `series_removed`, data `{"id": "…"}`: it was ended. Those that go
-          with their playlist go without an event.
+          changed, or what it has ahead did.
+        - `series_removed`, data `{"id": "…"}`: it was ended, or this caller
+          may no longer see it.
         - `pair_request`, data a `PairRequest`: a new device asks to be
           paired (decision 51). A channel that opens gets the open ones
           first. These events carry no id.
@@ -1241,8 +1241,8 @@ paths:
                     - $ref: "#/components/schemas/SeriesTime"
                     - type: "null"
                 repeats: { type: boolean }
-                padding_before_seconds: { type: integer, minimum: 0, maximum: 7200 }
-                padding_after_seconds: { type: integer, minimum: 0, maximum: 7200 }
+                padding_before_seconds: { type: [integer, "null"], minimum: 0, maximum: 7200, description: "`null`: the server's setting." }
+                padding_after_seconds: { type: [integer, "null"], minimum: 0, maximum: 7200, description: "`null`: the server's setting." }
       responses:
         "200":
           description: The changed series.

@@ -81,7 +81,7 @@ func (s *Scheduler) hush(ctx context.Context, events []Event, by string) error {
 		}
 		rows, err := s.DB.QueryContext(ctx, `SELECT value FROM json_each(?, '$.recordings') JOIN recording_people ON recording_id = value AND person_id = ?`,
 			string(e.Detail), by)
-		own, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
+		own, err := store.Strings(rows, err)
 		if err != nil {
 			return err
 		}
@@ -111,7 +111,7 @@ func want(ctx context.Context, tx *sql.Tx, id, by string, byHand bool) error {
 // leave takes somebody off a recording that others want, too, and forgets
 // how far they have watched it.
 func leave(ctx context.Context, tx *sql.Tx, id, by string) error {
-	if err := touch(ctx, tx, id); err != nil {
+	if err := touchBooking(ctx, tx, id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM recording_people WHERE recording_id = ? AND person_id = ?`, id, by); err != nil {

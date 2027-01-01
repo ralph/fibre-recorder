@@ -157,6 +157,15 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 	s.followed = true
 	series := s.series.Swap(false) || moved
 	var open []*Recording
+	var guides map[string]*channelGuide
+	if series {
+		var err error
+		if guides, err = s.seriesGuides(ctx, now); err != nil {
+			// The rules read them themselves.
+			s.Log.Error("the guide can't be read for series", "err", err)
+			guides = map[string]*channelGuide{}
+		}
+	}
 	err := s.tx(ctx, func(tx *sql.Tx) (err error) {
 		if open, err = findOpen(ctx, tx, now); err != nil {
 			return err
@@ -171,7 +180,7 @@ func (s *Scheduler) pass(ctx context.Context) (time.Time, error) {
 			}
 		}
 		if series {
-			if open, err = s.trySeries(ctx, tx, open, now); err != nil {
+			if open, err = s.trySeries(ctx, tx, guides, open, now); err != nil {
 				return err
 			}
 		}

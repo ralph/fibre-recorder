@@ -22,6 +22,7 @@ type recordingResp struct {
 	VideoFile       *videoFileJSON `json:"video_file"`
 	ChannelID       string         `json:"channel_id"`
 	Programme       map[string]any `json:"programme"`
+	Series          []seriesOfJSON `json:"series"`
 	FollowGuide     bool           `json:"follow_guide"`
 	EffectiveStart  time.Time      `json:"effective_start"`
 	EffectiveEnd    time.Time      `json:"effective_end"`

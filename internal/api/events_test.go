@@ -205,3 +205,18 @@ func TestEventChannelLimit(t *testing.T) {
 	f.srv.channels.n = MaxChannels
 	wantProblem(t, f.do("GET", "/api/v1/events", f.admin, ""), http.StatusConflict, "limit_reached")
 }
+
+// With a playlist go its series, and recordings lose their channel: everybody
+// loads the lists again.
+func TestEventChannelPlaylistGone(t *testing.T) {
+	f := newFixture(t, nil)
+	playlist, _, _ := f.withChannels(t)
+	events := f.listen(t, f.admin, "")
+	until(t, events, func(e sse) bool { return e.kind == "reset" })
+	if rec := f.do("DELETE", "/api/v1/playlists/"+playlist, f.admin, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if e := until(t, events, func(sse) bool { return true }); e.kind != "reset" {
+		t.Errorf("%+v", e)
+	}
+}

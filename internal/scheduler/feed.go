@@ -149,9 +149,26 @@ func (s *Scheduler) Reconfigured() {
 	f := s.feed
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.open || separate == f.separate {
-		return
+	if f.open && separate != f.separate {
+		f.reset(separate)
 	}
+}
+
+// PlaylistGone tells the event channel that a playlist was deleted: its
+// series are gone, too, and its recordings have lost their channel. Every
+// client gets a reset.
+func (s *Scheduler) PlaylistGone() {
+	separate := s.Config().Recording.Separate
+	f := s.feed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.open {
+		f.reset(separate)
+	}
+}
+
+// reset begins a new era. It's called with the lock.
+func (f *feed) reset(separate bool) {
 	f.from, f.separate, f.era = f.pos, separate, newEra()
 	close(f.wake)
 	f.wake = make(chan struct{})
@@ -177,14 +194,20 @@ type touched struct {
 
 // touch tells the feed, once tx commits, that a recording has changed in
 // a way its clients see. Those it's for are read now, too: call it before
-// somebody leaves it or it's deleted, and after somebody joins. A series that
-// has booked it changes, too: it shows how many are ahead, and the next.
+// somebody leaves it or it's deleted, and after somebody joins.
 func touch(ctx context.Context, tx *sql.Tx, id string) error {
-	if err := touchOne(ctx, tx, subject{id: id}, `SELECT person_id FROM recording_people WHERE recording_id = ?`); err != nil {
+	return touchOne(ctx, tx, subject{id: id}, `SELECT person_id FROM recording_people WHERE recording_id = ?`)
+}
+
+// touchBooking is touch, also for the series that have the recording ahead:
+// they show how many there are, and when the next starts. Call it while they
+// have it.
+func touchBooking(ctx context.Context, tx *sql.Tx, id string) error {
+	if err := touch(ctx, tx, id); err != nil {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT series_id FROM series_episodes WHERE recording_id = ? AND state = 'planned'`, id)
-	booked, err := store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
+	booked, err := store.Strings(rows, err)
 	if err != nil {
 		return err
 	}
@@ -201,6 +224,24 @@ func touchSeries(ctx context.Context, tx *sql.Tx, id string) error {
 	return touchOne(ctx, tx, subject{id: id, series: true}, `SELECT person_id FROM series_people WHERE series_id = ?`)
 }
 
+// touchAllOf is touchSeries, also for all its recordings: they show its title.
+func touchAllOf(ctx context.Context, tx *sql.Tx, id string) error {
+	if err := touchSeries(ctx, tx, id); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT recording_id FROM series_episodes WHERE series_id = ? AND recording_id IS NOT NULL`, id)
+	recordings, err := store.Strings(rows, err)
+	if err != nil {
+		return err
+	}
+	for _, id := range recordings {
+		if err := touch(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func touchOne(ctx context.Context, tx *sql.Tx, what subject, whose string) error {
 	v, ok := pending.Load(tx)
 	if !ok {
@@ -208,7 +249,7 @@ func touchOne(ctx context.Context, tx *sql.Tx, what subject, whose string) error
 	}
 	t := v.(*touched)
 	rows, err := tx.QueryContext(ctx, whose, what.id)
-	people, err := store.Collect(rows, err, func(row store.Scanner) (p string, err error) { err = row.Scan(&p); return p, err })
+	people, err := store.Strings(rows, err)
 	if err != nil {
 		return err
 	}

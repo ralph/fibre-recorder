@@ -60,33 +60,47 @@ type seriesTimeJSON struct {
 // weekdays are the names of the days, by time.Weekday.
 var weekdays = []string{"sun", "mon", "tue", "wed", "thu", "fri", "sat"}
 
-func (t *seriesTimeJSON) read() (at series.Clock, days []time.Weekday, err error) {
+// read returns the time, nothing for nil, or answers with what's wrong.
+func (t *seriesTimeJSON) read(w http.ResponseWriter) (at *series.Clock, days []time.Weekday, ok bool) {
+	if t == nil {
+		return nil, nil, true
+	}
 	c, err := time.Parse("15:04", t.At)
 	if err != nil || len(t.At) != len("15:04") {
-		return 0, nil, fmt.Errorf(`time.at must be a time of day like "08:30"`)
+		problem(w, http.StatusBadRequest, codeInvalidRequest, `time.at must be a time of day like "08:30"`)
+		return nil, nil, false
 	}
 	for _, name := range t.Days {
 		d := slices.Index(weekdays, name)
 		if d < 0 {
-			return 0, nil, fmt.Errorf("time.days must be of sun, mon, tue, wed, thu, fri, sat")
+			problem(w, http.StatusBadRequest, codeInvalidRequest, "time.days must be of sun, mon, tue, wed, thu, fri, sat")
+			return nil, nil, false
 		}
 		days = append(days, time.Weekday(d))
 	}
-	return series.Clock(c.Hour()*60 + c.Minute()), days, nil
+	return new(series.Clock(c.Hour()*60 + c.Minute())), days, true
 }
 
-// timeChange tells a time that is null, for any time, from one that isn't
-// there, for no change.
-type timeChange struct {
+// nullable tells null, for the default, from a field that isn't there, for no
+// change.
+type nullable[T any] struct {
 	given bool
-	to    *seriesTimeJSON
+	to    *T
 }
 
-func (t *timeChange) UnmarshalJSON(b []byte) error {
-	t.given = true
+func (n *nullable[T]) UnmarshalJSON(b []byte) error {
+	n.given = true
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields() // what the outer decoder was told doesn't get here
-	return dec.Decode(&t.to)
+	return dec.Decode(&n.to)
+}
+
+// secondsOr is secondsIn for a number that can be null.
+func secondsOr(n nullable[int64]) **time.Duration {
+	if !n.given {
+		return nil
+	}
+	return new(secondsIn(n.to))
 }
 
 func toSeriesJSON(r *scheduler.Series) seriesJSON {
@@ -126,16 +140,12 @@ func (s *server) addSeries(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	req := scheduler.SeriesRequest{ChannelID: in.ChannelID, Programme: scheduler.ProgrammeRef(in.Programme), Family: in.Family, Zone: in.TimeZone,
-		Repeats: in.Repeats, PaddingBefore: secondsIn(in.PaddingBefore), PaddingAfter: secondsIn(in.PaddingAfter)}
-	if in.Time != nil {
-		at, days, err := in.Time.read()
-		if err != nil {
-			problem(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
-			return
-		}
-		req.At, req.Days = &at, days
+	at, days, ok := in.Time.read(w)
+	if !ok {
+		return
 	}
+	req := scheduler.SeriesRequest{ChannelID: in.ChannelID, Programme: scheduler.ProgrammeRef(in.Programme), Family: in.Family, At: at, Days: days, Zone: in.TimeZone,
+		Repeats: in.Repeats, PaddingBefore: secondsIn(in.PaddingBefore), PaddingAfter: secondsIn(in.PaddingAfter)}
 	made, created, err := s.Recordings.CreateSeries(r.Context(), by(r), req)
 	if err != nil {
 		s.recordingError(w, r, err)
@@ -181,26 +191,22 @@ func (s *server) getSeries(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) updateSeries(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Title         *string    `json:"title"`
-		Time          timeChange `json:"time"`
-		Repeats       *bool      `json:"repeats"`
-		PaddingBefore *int64     `json:"padding_before_seconds"`
-		PaddingAfter  *int64     `json:"padding_after_seconds"`
+		Title         *string                  `json:"title"`
+		Time          nullable[seriesTimeJSON] `json:"time"`
+		Repeats       *bool                    `json:"repeats"`
+		PaddingBefore nullable[int64]          `json:"padding_before_seconds"`
+		PaddingAfter  nullable[int64]          `json:"padding_after_seconds"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	c := scheduler.SeriesChange{Title: in.Title, Repeats: in.Repeats, PaddingBefore: secondsIn(in.PaddingBefore), PaddingAfter: secondsIn(in.PaddingAfter)}
-	switch {
-	case in.Time.to != nil:
-		at, days, err := in.Time.to.read()
-		if err != nil {
-			problem(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
-			return
-		}
-		c.At, c.Days = &at, &days
-	case in.Time.given:
-		c.AnyTime = true
+	at, days, ok := in.Time.to.read(w)
+	if !ok {
+		return
+	}
+	c := scheduler.SeriesChange{Title: in.Title, At: at, AnyTime: in.Time.given && at == nil, Repeats: in.Repeats, PaddingBefore: secondsOr(in.PaddingBefore), PaddingAfter: secondsOr(in.PaddingAfter)}
+	if at != nil {
+		c.Days = &days
 	}
 	changed, err := s.Recordings.UpdateSeries(r.Context(), by(r), r.PathValue("id"), c)
 	if err != nil {

@@ -174,6 +174,7 @@ func TestFeedFromSeries(t *testing.T) {
 		b.set(func(c *config.Recording) { c.Separate = true })
 		b.guide(sitcom...)
 		_, mark, _ := b.s.changed(ada, "")
+		var of []SeriesOf // what its changed recordings say
 		next := func(what string) (found *Series) {
 			t.Helper()
 			synctest.Wait()
@@ -186,10 +187,13 @@ func TestFeedFromSeries(t *testing.T) {
 			}
 			mark = upTo
 			n := 0
+			of = nil
 			for _, c := range shown {
 				if c.OfSeries {
 					n++
 					found = c.Series
+				} else if c.Recording != nil {
+					of = append(of, c.Recording.Series...)
 				}
 			}
 			if n != 1 {
@@ -211,6 +215,15 @@ func TestFeedFromSeries(t *testing.T) {
 		if got := next("deleted"); got == nil || got.Scheduled != 1 || !got.NextStart.Equal(b.at("19:30")) {
 			t.Errorf("deleted: %+v", got)
 		}
+		// How the recording goes is nothing to the series.
+		if _, err := b.s.Update(b.Context(), ada, b.only("19:30").ID, Change{PaddingAfter: new(20 * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if shown, upTo, _, err := b.s.Changes(b.Context(), ada, mark); err != nil || len(shown) != 1 || shown[0].Recording == nil {
+			t.Errorf("padding: %+v, %v", shown, err)
+		} else {
+			mark = upTo
+		}
 		title := "Mine"
 		if _, err := b.s.UpdateSeries(b.Context(), ada, r.ID, SeriesChange{Title: &title}); err != nil {
 			t.Fatal(err)
@@ -218,8 +231,8 @@ func TestFeedFromSeries(t *testing.T) {
 		if got := next("changed"); got == nil || got.Title != title {
 			t.Errorf("changed: %+v", got)
 		}
-		if got := b.must(b.only("19:30")); len(got.Series) != 1 || got.Series[0].Title != title {
-			t.Errorf("its recording is of %+v", got.Series)
+		if len(of) != 1 || of[0].Title != title {
+			t.Errorf("its recording is of %+v", of)
 		}
 		if err := b.s.DeleteSeries(b.Context(), ada, r.ID); err != nil {
 			t.Fatal(err)
