@@ -368,12 +368,13 @@ func (b *bench) guide(programmes ...string) {
 	g := "<tv>"
 	for _, p := range programmes {
 		f := strings.SplitN(p, " ", 4)
-		title, episode, _ := strings.Cut(f[3], "#")
+		rest, desc, _ := strings.Cut(f[3], "|")
+		title, episode, _ := strings.Cut(rest, "#")
 		if episode != "" {
 			episode = `<episode-num system="onscreen">` + episode + `</episode-num>`
 		}
-		g += fmt.Sprintf(`<programme channel="%s" start="%s +0000" stop="%s +0000"><title>%s</title>%s</programme>`, f[0],
-			b.at(f[1]).Format("20060102150405"), b.at(f[2]).Format("20060102150405"), title, episode)
+		g += fmt.Sprintf(`<programme channel="%s" start="%s +0000" stop="%s +0000"><title>%s</title>%s<desc>%s</desc></programme>`, f[0],
+			b.at(f[1]).Format("20060102150405"), b.at(f[2]).Format("20060102150405"), title, episode, desc)
 	}
 	b.net.mu.Lock()
 	b.net.bodies[guideURL] = g + "</tv>"

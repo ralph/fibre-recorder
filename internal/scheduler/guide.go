@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/ralph/fibre-recorder/internal/episode"
 	"github.com/ralph/fibre-recorder/internal/library"
 )
 
@@ -63,8 +64,7 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 
 // showing is where the guide has a recording's programme now. Nil: nowhere.
 func (s *Scheduler) showing(ctx context.Context, r *Recording) (best *library.Programme, ambiguous bool, err error) {
-	first := r.Programme.Start
-	found, err := s.Library.Showings(ctx, r.ChannelID, r.Programme.Title, first.Add(-moveMax), first.Add(moveMax))
+	found, err := s.around(ctx, r.ChannelID, r.Programme.Title, r.Programme.Start)
 	if err != nil {
 		return nil, false, err
 	}
@@ -72,26 +72,83 @@ func (s *Scheduler) showing(ctx context.Context, r *Recording) (best *library.Pr
 	return best, ambiguous, nil
 }
 
-// nearest picks the programme that starts closest to where the guide last
-// had it. Two that are equally close are ambiguous.
+// around returns the programmes of a title's show that start up to moveMax
+// from at.
+func (s *Scheduler) around(ctx context.Context, channelID, title string, at time.Time) ([]library.Programme, error) {
+	show := showOf(title)
+	return s.Library.Showings(ctx, channelID, func(t string) bool { return t == title || show != "" && showOf(t) == show }, at.Add(-moveMax), at.Add(moveMax))
+}
+
+// read recognises a programme of the guide.
+func read(p *library.Programme) episode.Reading {
+	return episode.Read(episode.Programme{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode})
+}
+
+// identify returns what tells p apart from the programmes around it, which
+// are where follow looks for it later.
+func (s *Scheduler) identify(ctx context.Context, p *library.Programme) (episode.ID, error) {
+	found, err := s.around(ctx, p.ChannelID, p.Title, p.Start)
+	if err != nil {
+		return episode.ID{}, err
+	}
+	var showings []episode.Showing
+	for i := range found {
+		showings = append(showings, episode.Showing{ID: read(&found[i]).ID, Start: found[i].Start, End: found[i].End})
+	}
+	return episode.Blanket(read(p).ID, showings), nil
+}
+
+// How well a programme fits a recording.
+const (
+	sameTitle = iota + 1
+	sameEpisode
+)
+
+// fit compares a programme of the same show with a recording's. 0: it's another one.
+func fit(p *library.Programme, r *Recording, mine episode.Reading) int {
+	is := read(p)
+	verdict := episode.Compare(mine.ID, is.ID)
+	switch {
+	case verdict == episode.Other:
+		return 0
+	case p.Title == r.Programme.Title:
+		if verdict == episode.Same {
+			return sameEpisode
+		}
+		return sameTitle
+	case verdict == episode.Same && is.Repeat == mine.Repeat:
+		return sameEpisode // the guide has changed how it writes the title
+	}
+	return 0
+}
+
+// nearest picks the programme that is the recording's episode. If the guide
+// has it more than once, or doesn't let episodes be told apart, it's the one
+// that starts closest to where the guide last had it. Two that are equally
+// close are ambiguous.
 func nearest(found []library.Programme, r *Recording, running bool) (best *library.Programme, ambiguous bool) {
 	var distance time.Duration
+	fits := 0
 	// Where the programme ends if nobody makes it longer.
 	last := earlier(r.End, r.GuideStart.Add(r.Programme.End.Sub(r.Programme.Start)))
+	mine := episode.Read(episode.Programme{Title: r.Programme.Title, Subtitle: r.Programme.Subtitle, Episode: r.Programme.Episode})
+	// A booking from before there was Known has only its number.
+	mine.ID.Name, mine.ID.Text = r.Known.Name, r.Known.Text
 	for i := range found {
 		p := &found[i]
-		if p.Episode != "" && r.Programme.Episode != "" && p.Episode != r.Programme.Episode {
-			continue
-		}
 		// What starts after the end of a programme that is on isn't the
 		// same one, but a repeat.
 		if running && !p.Start.Before(last) {
 			continue
 		}
+		f := fit(p, r, mine)
+		if f == 0 || f < fits {
+			continue
+		}
 		d := p.Start.Sub(r.GuideStart).Abs()
 		switch {
-		case best == nil || d < distance:
-			best, distance, ambiguous = p, d, false
+		case f > fits || d < distance:
+			best, distance, fits, ambiguous = p, d, f, false
 		case d == distance:
 			ambiguous = true
 		}
@@ -113,3 +170,6 @@ func (s *Scheduler) freshenGuides(ctx context.Context, open []*Recording, now ti
 		}
 	}
 }
+
+// showOf is a title's show.
+func showOf(title string) string { return episode.Read(episode.Programme{Title: title}).Show }

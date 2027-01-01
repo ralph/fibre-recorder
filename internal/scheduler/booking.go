@@ -254,7 +254,7 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 		if !req.End.IsZero() {
 			return nil, invalid("end_at doesn't go with a programme")
 		}
-		found, err := s.Library.Showings(ctx, req.ChannelID, req.Programme.Title, req.Programme.Start, req.Programme.Start)
+		found, err := s.Library.Showings(ctx, req.ChannelID, func(t string) bool { return t == req.Programme.Title }, req.Programme.Start, req.Programme.Start)
 		if err != nil {
 			return nil, err
 		}
@@ -308,6 +308,10 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 	}
 	if follow {
 		r.FollowGuide, r.GuideStart = true, p.Start
+		if r.Known, err = s.identify(ctx, p); err != nil {
+			// It can still be followed by title and time.
+			s.Log.Error("the guide can't be read around a programme", "recording", r.ID, "err", err)
+		}
 	}
 	r.Title = cmp.Or(req.Title, tidy(r.Title), tidy(r.ChannelName), "?")
 	if req.PaddingBefore != nil {

@@ -91,11 +91,28 @@ func scanProgramme(row store.Scanner) (Programme, error) {
 	return p, cmp.Or(err1, err2)
 }
 
-// Showings returns the programmes with this title on a channel that start in
-// [from, to], in that order.
-func (l *Library) Showings(ctx context.Context, channelID, title string, from, to time.Time) ([]Programme, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT `+programmeColumns+` FROM programmes
-		WHERE channel_id = ? AND start >= ? AND start <= ? AND title = ? ORDER BY start`, channelID, store.Time(from), store.Time(to), title)
+// Showings returns the programmes on a channel that start in [from, to] and
+// whose title is one that is wants, in that order.
+func (l *Library) Showings(ctx context.Context, channelID string, is func(title string) bool, from, to time.Time) ([]Programme, error) {
+	const where = ` FROM programmes WHERE channel_id = ? AND start >= ? AND start <= ?`
+	args := []any{channelID, store.Time(from), store.Time(to)}
+	// The titles first: the rest is long, and most of it is other shows.
+	rows, err := l.db.QueryContext(ctx, `SELECT DISTINCT title`+where, args...)
+	titles, err := store.Collect(rows, err, func(row store.Scanner) (t string, err error) { return t, row.Scan(&t) })
+	if err != nil {
+		return nil, err
+	}
+	n := 0
+	for _, t := range titles {
+		if is(t) {
+			args = append(args, t)
+			n++
+		}
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	rows, err = l.db.QueryContext(ctx, `SELECT `+programmeColumns+where+` AND title IN (?`+strings.Repeat(", ?", n-1)+`) ORDER BY start, title`, args...)
 	return store.Collect(rows, err, scanProgramme)
 }
 

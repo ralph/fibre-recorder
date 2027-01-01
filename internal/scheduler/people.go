@@ -113,18 +113,18 @@ var errShared = fmt.Errorf("%w: others want this recording, too; delete it to le
 // programme. The guide may just have moved it, and the recording not yet.
 func (s *Scheduler) same(ctx context.Context, open []*Recording, r *Recording) (*Recording, error) {
 	for _, o := range open {
-		if !o.claims() || !o.FollowGuide || !r.FollowGuide || o.ChannelID != r.ChannelID || o.Programme.Title != r.Programme.Title {
+		if !o.claims() || !o.FollowGuide || !r.FollowGuide || o.ChannelID != r.ChannelID || showOf(o.Programme.Title) != showOf(r.Programme.Title) {
 			continue
 		}
-		at := o.GuideStart
+		title, at := o.Programme.Title, o.GuideStart
 		best, ambiguous, err := s.showing(ctx, o)
 		if err != nil {
 			return nil, err
 		}
 		if best != nil && !ambiguous {
-			at = best.Start
+			title, at = best.Title, best.Start
 		}
-		if at.Equal(r.GuideStart) {
+		if title == r.Programme.Title && at.Equal(r.GuideStart) {
 			return o, nil
 		}
 	}

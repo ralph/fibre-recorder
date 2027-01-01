@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/episode"
 	"github.com/ralph/fibre-recorder/internal/finalize"
 	"github.com/ralph/fibre-recorder/internal/recorder"
 	"github.com/ralph/fibre-recorder/internal/store"
@@ -55,6 +56,12 @@ type Programme struct {
 	Image    string `json:"image,omitempty"`
 }
 
+// storedProgramme is the programme column.
+type storedProgramme struct {
+	*Programme
+	Known episode.ID `json:"known,omitzero"`
+}
+
 // Recording is a recording, from when it's booked until it's deleted.
 type Recording struct {
 	ID          string
@@ -63,6 +70,7 @@ type Recording struct {
 	ChannelID   string // empty once the playlist is deleted
 	ChannelName string
 	Programme   *Programme
+	Known       episode.ID // what tells the programme apart from its neighbours
 	FollowGuide bool
 	GuideStart  time.Time // where the guide last had the programme
 	// Start and End are what is to be recorded, without padding.
@@ -205,9 +213,10 @@ const sourceColumns = `
 
 func scan(row store.Scanner) (*Recording, error) {
 	r := &Recording{}
+	var programme storedProgramme
 	var channel sql.NullString
 	var before, after, millis int64
-	err := row.Scan(&r.ID, &r.Origin, &r.ChannelName, parsed{&r.Programme}, moment{&r.CreatedAt}, moment{&r.UpdatedAt},
+	err := row.Scan(&r.ID, &r.Origin, &r.ChannelName, parsed{&programme}, moment{&r.CreatedAt}, moment{&r.UpdatedAt},
 		&r.Title, &channel, &r.FollowGuide, moment{&r.GuideStart}, moment{&r.Start}, moment{&r.End}, &before, &after, moment{&r.AskedAt},
 		moment{&r.EffectiveStart}, moment{&r.EffectiveEnd}, &r.State, &r.Waited, moment{&r.StoppedAt}, &r.Outcome, parsed{&r.Reasons},
 		&r.ApplePlayable, &millis, &r.Bytes, parsed{&r.Tracks}, parsed{&r.Parts}, &r.PendingReason, &r.Dir,
@@ -215,6 +224,7 @@ func scan(row store.Scanner) (*Recording, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.Programme, r.Known = programme.Programme, programme.Known
 	r.ChannelID = channel.String
 	r.PaddingBefore, r.PaddingAfter = time.Duration(before)*time.Second, time.Duration(after)*time.Second
 	r.Duration = time.Duration(millis) * time.Millisecond
@@ -258,7 +268,7 @@ func findOpen(ctx context.Context, q querier, now time.Time) ([]*Recording, erro
 func insert(ctx context.Context, tx *sql.Tx, r *Recording) error {
 	var programme any
 	if r.Programme != nil {
-		programme = document(r.Programme)
+		programme = document(storedProgramme{r.Programme, r.Known})
 	}
 	r.stored = r.values()
 	_, err := tx.ExecContext(ctx, `INSERT INTO recordings (id, origin, channel_name, programme, created_at, updated_at, `+columns+`)
