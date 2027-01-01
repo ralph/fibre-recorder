@@ -187,7 +187,7 @@ func (l listing) find(at int, now listing, may func(entry) bool) (best int, ambi
 		return places[left.places[i]], unsure
 	}
 	k := slices.IndexFunc(now, func(e entry) bool { return e.Start.Equal(l[at].Start) && e.Title == l[at].Title })
-	if k >= 0 && k != best && may(now[k]) && l[at].how(&now[k]) > 0 && l[at].how(&now[best]) <= l[at].how(&now[k])+sameTitle-unlikeTitle {
+	if k >= 0 && k != best && !slices.Contains(pairs, k) && may(now[k]) && l[at].how(&now[k]) > 0 && l[at].how(&now[best]) <= l[at].how(&now[k])+sameTitle-unlikeTitle {
 		// Something is where it was. If nothing else needs that place, it's
 		// still the programme, and the better one is new.
 		if _, without, _ := l.align(at, slices.Delete(slices.Clone(now), k, k+1), may); without == most {

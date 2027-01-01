@@ -264,6 +264,31 @@ func TestFollowsBothThatSwapped(t *testing.T) {
 	})
 }
 
+// The place where one was goes to another that can be recognised.
+func TestLeavesItsPlaceToAnother(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 3 })
+		b.guide("one 18:00 18:30 Sitcom", "one 18:30 19:00 Film", "one 19:00 19:30 Sitcom|Bob loses his keys.")
+		r := b.book("One 18:00 Sitcom")
+		b.guide("one 18:00 18:15 Sitcom|Bob loses his keys.", "one 18:15 18:45 Sitcom", "one 18:45 19:15 Film")
+		b.goTo("00:02")
+		b.window(r, "18:13:00-18:55:00")
+	})
+}
+
+// Nobody is joined to a recording whose programme is gone.
+func TestJoinsNothingThatIsGone(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 3 })
+		b.guide("one 18:00 18:30 Sitcom", "one 18:30 19:00 Sitcom|Bob loses his keys.")
+		r := b.book("One 18:00 Sitcom")
+		b.guide("one 18:00 18:30 Sitcom|Bob loses his keys.")
+		if o, created := b.books(auth.Admin, Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("18:00"), "Sitcom"}}); !created || o.ID == r.ID {
+			t.Error("joined another episode")
+		}
+	})
+}
+
 // A guide can say later which of two it is.
 func TestJoinsByWhatTheGuideSaysNow(t *testing.T) {
 	onBench(t, func(b *bench) {
