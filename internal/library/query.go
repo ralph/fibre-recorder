@@ -107,22 +107,17 @@ func (l *Library) Programme(ctx context.Context, channelID string, start time.Ti
 func (l *Library) Listing(ctx context.Context, channelID string, from, to time.Time) ([]Programme, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT `+programmeColumns+` FROM programmes
 		WHERE channel_id = ? AND start >= ? AND start <= ? ORDER BY start, title`, channelID, store.Time(from), store.Time(to))
+	var ps []Programme
 	var bad error
-	ps, err := store.Collect(rows, err, func(row store.Scanner) (*Programme, error) {
-		p, err := scanProgramme(row)
-		if err != nil {
+	_, err = store.Collect(rows, err, func(row store.Scanner) (struct{}, error) {
+		if p, err := scanProgramme(row); err != nil {
 			bad = err
-			return nil, nil
+		} else {
+			ps = append(ps, p)
 		}
-		return &p, nil
+		return struct{}{}, nil
 	})
-	var out []Programme
-	for _, p := range ps {
-		if p != nil {
-			out = append(out, *p)
-		}
-	}
-	return out, cmp.Or(err, bad)
+	return ps, cmp.Or(err, bad)
 }
 
 // OnAir returns what is on a channel at a time, according to the guide. Of

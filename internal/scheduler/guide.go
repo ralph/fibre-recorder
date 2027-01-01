@@ -60,11 +60,16 @@ func (s *Scheduler) follow(ctx context.Context, tx *sql.Tx, r *Recording, now ti
 	return addEvent(ctx, tx, r.ID, now, EventMovedByGuide, detail)
 }
 
+// around returns what a channel has up to moveMax from at.
+func (s *Scheduler) around(ctx context.Context, channelID string, at time.Time) ([]library.Programme, error) {
+	return s.Library.Listing(ctx, channelID, at.Add(-moveMax), at.Add(moveMax))
+}
+
 // showing is where the guide has a recording's programme now. Nil: nowhere.
 // With an error, it's what can be told from the part that can be read.
 func (s *Scheduler) showing(ctx context.Context, r *Recording) (best *library.Programme, ambiguous bool, err error) {
 	first := r.Programme.Start
-	found, err := s.Library.Listing(ctx, r.ChannelID, first.Add(-moveMax), first.Add(moveMax))
+	found, err := s.around(ctx, r.ChannelID, first)
 	before, at := r.booked()
 	now := read(found)
 	// Where the programme ends if nobody makes it longer.

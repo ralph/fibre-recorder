@@ -15,6 +15,10 @@ import (
 	"unicode"
 )
 
+// Version goes up when Read or Judge say something else about a programme than
+// before: what was kept of it can't be compared with that any more.
+const Version = 1
+
 // Programme is what a guide says about a programme.
 type Programme struct {
 	Title, Subtitle, Description string
@@ -37,7 +41,7 @@ type ID struct {
 
 // Reading is a programme's show and episode.
 type Reading struct {
-	Show   string // the title, folded, without numbers and marks
+	Show   string // the title, folded, without numbers and marks; as it is if nothing is left
 	Repeat bool   // the title says that it's a repeat
 	ID     ID
 }
@@ -78,7 +82,7 @@ func Read(p Programme) Reading {
 	var r Reading
 	title, number, part, repeat := readTitle(unescape(p.Title))
 	r.Repeat = repeat
-	r.Show = fold(title)
+	r.Show = cmp.Or(fold(title), p.Title)
 	subNumber, subPart, name := readSubtitle(unescape(p.Subtitle), r.Show)
 	field, fieldPart := readField(unescape(p.Episode))
 	best, also := pick(field, number, subNumber)
@@ -274,28 +278,14 @@ type Showing struct {
 // touching is how far apart two showings of a block can be.
 const touching = 20 * time.Minute
 
-// Telling is which texts of a programme name its episode. The others are the
-// guide's for the show as a whole.
-type Telling struct {
-	Name bool `json:"name,omitempty"`
-	Text bool `json:"text,omitempty"`
-}
-
-// Judge says which texts of id name an episode. showings are of one show on
-// one channel, by start.
-func Judge(id ID, showings []Showing) Telling {
-	return Telling{
-		Name: id.Name != "" && !blanket(id.Name, func(i ID) string { return i.Name }, showings),
-		Text: id.Text != "" && !blanket(id.Text, func(i ID) string { return i.Text }, showings),
-	}
-}
-
-// Only leaves out the texts that don't name an episode.
-func (id ID) Only(t Telling) ID {
-	if !t.Name {
+// Judge leaves out the name and the text of id if they don't name an episode,
+// but are the guide's for the show as a whole. showings are of one show on one
+// channel, by start.
+func Judge(id ID, showings []Showing) ID {
+	if blanket(id.Name, func(i ID) string { return i.Name }, showings) {
 		id.Name = ""
 	}
-	if !t.Text {
+	if blanket(id.Text, func(i ID) string { return i.Text }, showings) {
 		id.Text = ""
 	}
 	return id

@@ -36,17 +36,11 @@ type told struct {
 	Around  json.RawMessage `json:"around"` // a listing; only following needs it
 }
 
-// toldVersion goes up when package episode reads something in another way.
-const toldVersion = 1
-
 // read makes a listing of a guide's programmes, which are by start.
 func read(ps []library.Programme) listing {
 	l := make(listing, len(ps))
 	for i, p := range ps {
 		r := episode.Read(episode.Programme{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode})
-		if r.Show == "" {
-			r.Show = p.Title
-		}
 		l[i] = entry{Show: short(r.Show), Title: short(p.Title), Repeat: r.Repeat, ID: r.ID, Start: p.Start, End: p.End}
 	}
 	return l
@@ -63,12 +57,10 @@ func (l listing) judged() listing {
 	for _, e := range l {
 		shows[e.Show] = append(shows[e.Show], episode.Showing{ID: e.ID, Start: e.Start, End: e.End})
 	}
-	out := make(listing, len(l))
 	for i, e := range l {
-		e.ID = e.ID.Only(episode.Judge(e.ID, shows[e.Show]))
-		out[i] = e
+		l[i].ID = episode.Judge(e.ID, shows[e.Show])
 	}
-	return out
+	return l
 }
 
 // remember is what to keep of the programmes around p for following it.
@@ -79,7 +71,7 @@ func remember(around []library.Programme, p *library.Programme) told {
 			if err != nil {
 				return told{} // a time out of range
 			}
-			return told{toldVersion, i, b}
+			return told{episode.Version, i, b}
 		}
 	}
 	return told{}
@@ -90,11 +82,11 @@ func remember(around []library.Programme, p *library.Programme) told {
 // its texts: nobody knows whether they name the episode.
 func (r *Recording) booked() (listing, int) {
 	var l listing
-	if r.Told.Version == toldVersion && json.Unmarshal(r.Told.Around, &l) == nil && r.Told.At < len(l) {
+	if r.Told.Version == episode.Version && json.Unmarshal(r.Told.Around, &l) == nil && r.Told.At < len(l) {
 		return l, r.Told.At
 	}
 	e := r.Programme.entry()
-	e.ID = e.ID.Only(episode.Telling{})
+	e.ID.Name, e.ID.Text = "", ""
 	return listing{e}, 0
 }
 
@@ -116,23 +108,17 @@ func (e *entry) fit(n *entry) int {
 	if e.Show != n.Show {
 		return 0
 	}
-	score := 0
-	switch titled := e.Title == n.Title; episode.Compare(e.ID, n.ID) {
-	case episode.Same:
-		if titled || e.Repeat == n.Repeat { // the guide may write the title in another way now
-			score = sameEpisode
-		}
-	case episode.Unclear:
-		if titled {
-			score = sameTitle
-		}
-	case episode.Unlike:
-		if titled {
-			score = unlikeTitle
-		}
-	}
-	if score == 0 {
+	var score int
+	titled := e.Title == n.Title
+	switch verdict := episode.Compare(e.ID, n.ID); {
+	case verdict == episode.Same && (titled || e.Repeat == n.Repeat): // the guide may write the title in another way now
+		score = sameEpisode
+	case verdict == episode.Other || !titled:
 		return 0
+	case verdict == episode.Unlike:
+		score = unlikeTitle
+	default:
+		score = sameTitle
 	}
 	if (e.End.Sub(e.Start) - n.End.Sub(n.Start)).Abs() <= time.Minute {
 		score += sameDuration
@@ -174,10 +160,7 @@ func (l listing) fits(now listing) []int {
 		diagonal := 0
 		for j := range now {
 			above := row[j+1]
-			row[j+1] = max(above, row[j])
-			if f := l[i].fit(&now[j]); f > 0 {
-				row[j+1] = max(row[j+1], diagonal+f)
-			}
+			row[j+1] = max(above, row[j], diagonal+l[i].fit(&now[j]))
 			diagonal = above
 		}
 	}

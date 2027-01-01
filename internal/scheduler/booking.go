@@ -308,7 +308,7 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 	}
 	if follow {
 		r.FollowGuide, r.GuideStart = true, p.Start
-		around, err := s.Library.Listing(ctx, p.ChannelID, p.Start.Add(-moveMax), p.Start.Add(moveMax))
+		around, err := s.around(ctx, p.ChannelID, p.Start)
 		if err != nil {
 			s.Log.Error("the guide can't be read around a programme", "recording", r.ID, "err", err)
 		}

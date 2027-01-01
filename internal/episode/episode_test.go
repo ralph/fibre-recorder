@@ -22,6 +22,7 @@ func TestRead(t *testing.T) {
 		{"LIVE: Cat &amp; Dog!!!", "", "", "cat und dog", "", ""},
 		{"Cat und Dog", "", "", "cat und dog", "", ""},
 		{"24", "", "", "24", "", ""},
+		{"***", "", "", "***", "", ""},
 		{"Folge 7", "", "", "folge 7", "", ""},
 		{"Harbour Lane", "S11/E8 ║ The Risk ║ Hospital series ║ USA ║ 2015 ║ 12", "", "harbour lane", "S11E8", "the risk"},
 		{"Harbour Lane", "E11S5 ║ The Risk", "", "harbour lane", "S5E11", "the risk"},
@@ -127,7 +128,7 @@ func TestJudge(t *testing.T) {
 		if c.kept {
 			want = id
 		}
-		if got := id.Only(Judge(id, showings)); got != want {
+		if got := Judge(id, showings); got != want {
 			t.Errorf("%s: %+v", c.texts, got)
 		}
 	}
@@ -142,7 +143,7 @@ func TestJudgeDoubled(t *testing.T) {
 		s := Showing{ID{Text: string(r)}, start, start.Add(30 * time.Minute)}
 		showings = append(showings, s, s)
 	}
-	if Judge(ID{Text: "a"}, showings).Text || !Judge(ID{Text: "b"}, showings).Text {
+	if Judge(ID{Text: "a"}, showings).Text != "" || Judge(ID{Text: "b"}, showings).Text == "" {
 		t.Error("counted twice")
 	}
 }

@@ -37,6 +37,25 @@ func TestFindsItself(t *testing.T) {
 	}
 }
 
+// What is stored is compared with what later versions read. If this fails
+// because the rules have changed, episode.Version has to go up, and the text
+// here with it.
+func TestStoredListing(t *testing.T) {
+	at := func(i int) time.Time { return day.Add(time.Duration(i) * 30 * time.Minute) }
+	ps := []library.Programme{
+		{Title: "NEU: Cat & Dog (7) (Wh.)", Subtitle: "S01/E05 ║ The Risk", Description: "Bob loses his keys.", Start: at(0), End: at(1)},
+		{Title: "Sitcom, Teil 2", Description: "Funny.", Start: at(1), End: at(2)},
+		{Title: "Sitcom vom 3.1.", Description: "Funny.", Episode: "Season 2", Start: at(2), End: at(3)},
+	}
+	told := remember(ps, &ps[1])
+	const want = `[{"s":"2dbb2c5283d9","t":"664d3c1185b1","r":true,"i":{"number":"S1E5","also":"#7","name":"the risk","text":"a37a7c339c166dc5"},"a":"2026-12-13T00:00:00Z","b":"2026-12-13T00:30:00Z"},` +
+		`{"s":"3415eda38a8a","t":"1bb7e16f5fd5","i":{"part":"2"},"a":"2026-12-13T00:30:00Z","b":"2026-12-13T01:00:00Z"},` +
+		`{"s":"3415eda38a8a","t":"3ba1d0a4bef6","i":{"number":"3.1.","also":"?season 2"},"a":"2026-12-13T01:00:00Z","b":"2026-12-13T01:30:00Z"}]`
+	if got := string(told.Around); told.Version != 1 || told.At != 1 || got != want {
+		t.Errorf("version %d, %d, %s", told.Version, told.At, got)
+	}
+}
+
 // BenchmarkFind looks for a programme among those of six hours, as for every
 // recording booked when a guide has changed.
 func BenchmarkFind(b *testing.B) {
