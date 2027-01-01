@@ -127,7 +127,7 @@ func fit(p *library.Programme, r *Recording, mine episode.Reading) int {
 	verdict := episode.Compare(mine.ID, is.ID)
 	titled := p.Title == r.Programme.Title
 	switch {
-	case verdict == episode.Other, verdict == episode.Same && slices.ContainsFunc(r.Told.Again, p.Start.Equal):
+	case verdict == episode.Other, slices.ContainsFunc(r.Told.Again, p.Start.Equal):
 		return 0
 	case verdict == episode.Same && (titled || is.Repeat == mine.Repeat): // the guide may write the title in another way now
 		return sameEpisode

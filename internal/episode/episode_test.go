@@ -33,6 +33,7 @@ func TestRead(t *testing.T) {
 		{"Harbour Lane", "harbour_lane_1920.jpg", "", "harbour lane", "", ""},
 		{"Harbour Lane (7)", "", "S01E05", "harbour lane", "S1E5", ""},
 		{"Harbour Lane (7)", "S1/E5", "", "harbour lane", "S1E5", ""},
+		{"Harbour Lane (1/2)", "", "S01E05", "harbour lane", "S1E5 1/2", ""},
 		{"Harbour Lane", "", "E05", "harbour lane", "#5", ""},
 		{"Harbour Lane (2018)", "2018", "", "harbour lane", "", ""},
 		{"Harbour Lane", "(2018)", "", "harbour lane", "", ""},
@@ -42,7 +43,7 @@ func TestRead(t *testing.T) {
 		{"Harbour Lane", "", "Season One, Five", "harbour lane", "?season one five", ""},
 	} {
 		r := Read(Programme{Title: c.title, Subtitle: c.sub, Episode: c.field})
-		if r.Show != c.show || r.ID.Number != c.number || r.ID.Name != c.name || r.Repeat != strings.Contains(c.title, "(Wh.)") {
+		if r.Show != c.show || strings.TrimSpace(r.ID.Number+" "+r.ID.Part) != c.number || r.ID.Name != c.name || r.Repeat != strings.Contains(c.title, "(Wh.)") {
 			t.Errorf("%q, %q, %q: %+v", c.title, c.sub, c.field, r)
 		}
 	}
@@ -62,8 +63,10 @@ func TestCompare(t *testing.T) {
 		{ID{Number: "S1E5"}, ID{Number: "S1E6", Text: "x"}, Other},
 		{ID{Number: "S1E5", Text: "x"}, ID{Number: "S1E6", Text: "x"}, Other},
 		{ID{Number: "S2E5"}, ID{Number: "#105"}, Unclear},
-		{ID{Number: "1/3"}, ID{Number: "#1"}, Unclear},
-		{ID{Number: "1/3"}, ID{Number: "2/3"}, Other},
+		{ID{Part: "1/3"}, ID{Number: "#1"}, Unclear},
+		{ID{Part: "1/3"}, ID{Part: "1/3"}, Same},
+		{ID{Number: "S1E5", Part: "1/2"}, ID{Number: "S1E5", Part: "2/2"}, Other},
+		{ID{Part: "1/3"}, ID{Part: "2/3"}, Other},
 		{ID{Number: "3.1."}, ID{Number: "4.1."}, Other},
 		{ID{Number: "S1E1", Name: "part one"}, ID{Number: "S1E1", Name: "part two"}, Unclear},
 		{ID{Name: "the risk"}, ID{Name: "the risk", Text: "x"}, Same},
@@ -109,6 +112,20 @@ func TestJudge(t *testing.T) {
 		if got := id.Only(Judge(id, showings)); got != want {
 			t.Errorf("%s: %+v", c.texts, got)
 		}
+	}
+}
+
+// A guide that has every showing under two titles says the same as with one.
+func TestJudgeDoubled(t *testing.T) {
+	t0 := time.Date(2027, 1, 1, 18, 0, 0, 0, time.UTC)
+	var showings []Showing
+	for i, r := range "abacad" {
+		start := t0.Add(time.Duration(i) * time.Hour)
+		s := Showing{ID{Text: string(r)}, start, start.Add(30 * time.Minute)}
+		showings = append(showings, s, s)
+	}
+	if Judge(ID{Text: "a"}, showings).Text || !Judge(ID{Text: "b"}, showings).Text {
+		t.Error("counted twice")
 	}
 }
 

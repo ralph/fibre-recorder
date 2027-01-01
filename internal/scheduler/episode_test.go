@@ -51,6 +51,14 @@ func TestFollowsTheEpisode(t *testing.T) {
 			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys.", "one 21:00 21:30 Sitcom|Bob loses his keys."},
 			[]string{"one 21:00 21:30 Sitcom|Bob loses his keys."},
 			"18:28:00-19:10:00", ""},
+		"nor with another text": {
+			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys.", "one 21:00 21:30 Sitcom|Bob loses his keys."},
+			[]string{"one 21:00 21:30 Sitcom"},
+			"18:28:00-19:10:00", ""},
+		"nor the other part with the same number": {
+			[]string{"one 18:30 19:00 Sitcom (1/2)#S01E05"},
+			[]string{"one 18:30 19:00 Sitcom (2/2)#S01E05", "one 19:30 20:00 Sitcom (1/2)#S01E05"},
+			"19:28:00-20:10:00", "Sitcom (1/2)"},
 		"twice in the guide, only with texts": {
 			[]string{"one 18:00 18:30 Sitcom|Alice moves in.", "one 18:30 19:00 Sitcom|Bob loses his keys.", "one 18:30 19:00 NEU: Sitcom|Bob loses his keys."},
 			[]string{"one 18:30 19:00 Sitcom|Alice moves in.", "one 19:00 19:30 Sitcom|Bob loses his keys.", "one 19:00 19:30 NEU: Sitcom|Bob loses his keys."},

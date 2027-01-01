@@ -22,9 +22,10 @@ type Programme struct {
 // ID is what tells an episode apart from others of its show. Empty parts are
 // unknown.
 type ID struct {
-	// Number is "S1E5", "#5" (no season), "1/3" (a part of several), "3.1."
-	// (a date), or "?" and the guide's own text.
+	// Number is "S1E5", "#5" (no season), "3.1." (a date), or "?" and the
+	// guide's own text.
 	Number string `json:"number,omitempty"`
+	Part   string `json:"part,omitempty"` // "1/3"; parts can share a number
 	Name   string `json:"name,omitempty"` // the episode's title, folded
 	Text   string `json:"text,omitempty"` // a hash of the folded description
 }
@@ -67,11 +68,11 @@ var (
 // Read recognises a programme.
 func Read(p Programme) Reading {
 	var r Reading
-	title, number, repeat := readTitle(unescape(p.Title))
+	title, number, part, repeat := readTitle(unescape(p.Title))
 	r.Repeat = repeat
 	r.Show = fold(title)
 	subNumber, name := readSubtitle(unescape(p.Subtitle), r.Show)
-	r.ID = ID{Number: pick(readField(p.Episode), number, subNumber), Name: name, Text: hash(fold(unescape(p.Description)))}
+	r.ID = ID{Number: pick(readField(p.Episode), number, subNumber), Part: part, Name: name, Text: hash(fold(unescape(p.Description)))}
 	return r
 }
 
@@ -91,7 +92,7 @@ func rank(number string) int {
 	switch kind(number) {
 	case 'S':
 		return 3
-	case '#', '/':
+	case '#':
 		return 2
 	case '.':
 		return 1
@@ -104,7 +105,7 @@ func rank(number string) int {
 // corrected. One of them must have only the texts that name an episode
 // (Judge), or all programmes with one text for the show are the same.
 func Compare(a, b ID) Verdict {
-	if a.Number != "" && b.Number != "" && kind(a.Number) == kind(b.Number) && a.Number != b.Number {
+	if a.Number != "" && b.Number != "" && kind(a.Number) == kind(b.Number) && a.Number != b.Number || a.Part != "" && b.Part != "" && a.Part != b.Part {
 		return Other
 	}
 	if a.Name != "" && b.Name != "" {
@@ -114,7 +115,7 @@ func Compare(a, b ID) Verdict {
 		return Unclear // also with equal numbers: parts of one episode
 	}
 	// A guide's own text may be one for the whole season.
-	if a.Number != "" && a.Number == b.Number && kind(a.Number) != '?' || a.Text != "" && a.Text == b.Text {
+	if a.Number != "" && a.Number == b.Number && kind(a.Number) != '?' || a.Part != "" && a.Part == b.Part || a.Text != "" && a.Text == b.Text {
 		return Same
 	}
 	return Unclear
@@ -123,11 +124,9 @@ func Compare(a, b ID) Verdict {
 // kind is how a number counts: "E5" of a season and "#105" of the whole show
 // can be the same episode.
 func kind(number string) byte {
-	switch {
-	case number[0] == 'S', number[0] == '#', number[0] == '?':
+	switch number[0] {
+	case 'S', '#', '?':
 		return number[0]
-	case strings.Contains(number, "/"):
-		return '/'
 	}
 	return '.'
 }
@@ -160,7 +159,7 @@ func cutSeason(s string) (number, rest string) {
 }
 
 // readTitle takes marks and numbers off a title, whatever their order.
-func readTitle(t string) (show, number string, repeat bool) {
+func readTitle(t string) (show, number, part string, repeat bool) {
 	t = strings.TrimSpace(t)
 	set := func(n string) {
 		if number == "" {
@@ -189,7 +188,7 @@ func readTitle(t string) (show, number string, repeat bool) {
 			t = rest
 		}
 		if m := cut(partOf); m != nil {
-			set(trim(m[1]) + "/" + trim(m[2]))
+			part = trim(m[1]) + "/" + trim(m[2])
 		}
 		if m := cut(bracketed); m != nil && !year.MatchString(m[1]) {
 			set("#" + trim(m[1]))
@@ -204,7 +203,7 @@ func readTitle(t string) (show, number string, repeat bool) {
 			break
 		}
 	}
-	return t, number, repeat
+	return t, number, part, repeat
 }
 
 // readSubtitle finds the number and the episode's title. Some guides put
@@ -274,18 +273,23 @@ func (id ID) Only(t Telling) ID {
 // blanket says whether the guide uses a text for the show as a whole: two
 // showings that touch have it, or three and more that are over 30 % of all.
 func blanket(text string, of func(ID) string, showings []Showing) bool {
-	n, start, last := 0, time.Time{}, time.Time{}
-	for _, s := range showings {
+	n, all := 0, 0
+	var start, with, last time.Time
+	for i, s := range showings {
 		// The guide may have one twice, with two titles.
-		if of(s.ID) != text || n > 0 && s.Start.Equal(start) {
+		if i == 0 || !s.Start.Equal(start) {
+			all++
+		}
+		start = s.Start
+		if of(s.ID) != text || n > 0 && s.Start.Equal(with) {
 			continue
 		}
 		if n++; n > 1 && s.Start.Sub(last) <= touching {
 			return true
 		}
-		start, last = s.Start, s.End
+		with, last = s.Start, s.End
 	}
-	return n >= 3 && n*10 > 3*len(showings)
+	return n >= 3 && n*10 > 3*all
 }
 
 func unescape(s string) string {
