@@ -348,3 +348,37 @@ func trim(digits string) string {
 	}
 	return "0"
 }
+
+// familyMark is what is between the name of a family and its member.
+var familyMark = regexp.MustCompile(`\s*:\s+|\s+[-–]\s+`)
+
+// Family splits a title like "Detectives: The Key" into the folded name of a
+// family and its member. Whether it is one only people can tell.
+func Family(title string) (first, member string, ok bool) {
+	t, _, _, _ := readTitle(unescape(title))
+	at := familyMark.FindStringIndex(t)
+	if at == nil {
+		return "", "", false
+	}
+	first, member = fold(t[:at[0]]), fold(t[at[1]:])
+	if first == "" || member == "" {
+		return "", "", false
+	}
+	return first, member, true
+}
+
+// Lasting leaves what still means the same episode after a long time: a part
+// or a number without a season comes back with the next one.
+func (id ID) Lasting() ID {
+	var keep []string
+	for _, n := range strings.Split(id.Number+"|"+id.Also, "|") {
+		if rank(n) == 4 {
+			keep = append(keep, n)
+		}
+	}
+	id.Number, id.Also = pick(keep...)
+	if id.Number == "" && id.Name == "" {
+		id.Part = ""
+	}
+	return id
+}

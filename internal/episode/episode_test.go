@@ -185,3 +185,34 @@ func BenchmarkRead(b *testing.B) {
 		Read(p)
 	}
 }
+
+func TestFamily(t *testing.T) {
+	for title, want := range map[string]string{
+		"Detectives: The Key":        "detectives/the key",
+		"Detectives – The Key (2/3)": "detectives/the key",
+		"LIVE: Detectives - The Key": "detectives/the key",
+		"Cat &amp; Dog: Up the Tree": "cat und dog/up the tree",
+		"Detectives":                 "",
+		"12:30":                      "",
+		": The Key":                  "",
+		"Semi-detached":              "",
+	} {
+		first, member, ok := Family(title)
+		if got := strings.Trim(first+"/"+member, "/"); got != want || ok != (want != "") {
+			t.Errorf("%s: %q, %v, want %q", title, got, ok, want)
+		}
+	}
+}
+
+func TestLasting(t *testing.T) {
+	for _, test := range []struct{ id, want ID }{
+		{ID{Number: "S1E5", Also: "#5"}, ID{Number: "S1E5"}},
+		{ID{Number: "#1", Part: "1"}, ID{}},
+		{ID{Number: "#1", Part: "1", Name: "the key"}, ID{Part: "1", Name: "the key"}},
+		{ID{Number: "3.1.", Text: "abc"}, ID{Text: "abc"}},
+	} {
+		if got := test.id.Lasting(); got != test.want {
+			t.Errorf("%+v: %+v, want %+v", test.id, got, test.want)
+		}
+	}
+}
