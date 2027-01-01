@@ -4,6 +4,7 @@
 package episode
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"html"
@@ -25,7 +26,7 @@ type ID struct {
 	// Number is "S1E5", "#5" (no season), "3.1." (a date), or "?" and the
 	// guide's own text.
 	Number string `json:"number,omitempty"`
-	Part   string `json:"part,omitempty"` // "1/3"; parts can share a number
+	Part   string `json:"part,omitempty"` // "1" of several that can share a number
 	Name   string `json:"name,omitempty"` // the episode's title, folded
 	Text   string `json:"text,omitempty"` // a hash of the folded description
 }
@@ -51,13 +52,15 @@ var (
 	liveMark   = regexp.MustCompile(`(?i)^(?:live|neu|new)\s*:\s*|\s*[(\[](?:live|neu|new)[)\]]\s*$`)
 	seasonEp   = regexp.MustCompile(`(?i)\(?\bS(\d{1,4})\s*[/.]?\s*E(\d{1,5})\b\)?`)
 	epSeason   = regexp.MustCompile(`(?i)\(?\bE(\d{1,5})\s*[/.]?\s*S(\d{1,4})\b\)?`)
-	partOf     = regexp.MustCompile(`\s*\((\d{1,3})\s*/\s*(\d{1,3})\)\s*$`)
+	partOf     = regexp.MustCompile(`\s*\((\d{1,3})\s*/\s*\d{1,3}\)\s*$`)
+	partWord   = regexp.MustCompile(`(?i)\s*[-:–,]?\s*\(?\b(?:teil|part)\s*(\d{1,3})(?:\s*/\s*\d{1,3})?\)?\s*$`)
 	bracketed  = regexp.MustCompile(`\s*\((\d{1,5})\)\s*$`)
-	worded     = regexp.MustCompile(`(?i)\s*[-:–,]?\s*\b(?:folge|episode|teil|part)\s*(\d{1,5})\s*$`)
+	worded     = regexp.MustCompile(`(?i)\s*[-:–,]?\s*\b(?:folge|episode)\s*(\d{1,5})\s*$`)
 	dated      = regexp.MustCompile(`(?i)\s*(?:\b(?:vom|am)\b|-)?\s*\b(\d{1,2})\.(\d{1,2})\.(?:\d{4}|\d{2})?\s*$`)
 
 	lone      = regexp.MustCompile(`(?i)^(?:E|\((?:E\s*)?)?(\d{1,5})\)?$`)
-	wordFirst = regexp.MustCompile(`(?i)^(?:folge|episode|teil|part)\s*(\d{1,5})(?:\s*[-:–.]\s*(.*))?$`)
+	wordFirst = regexp.MustCompile(`(?i)^(?:folge|episode)\s*(\d{1,5})(?:\s*[-:–.]\s*(.*))?$`)
+	partFirst = regexp.MustCompile(`(?i)^(?:teil|part)\s*(\d{1,3})(?:\s*/\s*\d{1,3})?(?:\s*[-:–.]\s*(.*))?$`)
 	// meta is a subtitle's year, age rating or country; year is when something
 	// was made, not an episode; junk is a picture's file name.
 	meta = regexp.MustCompile(`^(?:\d{4}|\d{1,2}\+?|[A-Z]{1,3}(?:, ?[A-Z]{1,3})*)$`)
@@ -71,8 +74,9 @@ func Read(p Programme) Reading {
 	title, number, part, repeat := readTitle(unescape(p.Title))
 	r.Repeat = repeat
 	r.Show = fold(title)
-	subNumber, name := readSubtitle(unescape(p.Subtitle), r.Show)
-	r.ID = ID{Number: pick(readField(p.Episode), number, subNumber), Part: part, Name: name, Text: hash(fold(unescape(p.Description)))}
+	subNumber, subPart, name := readSubtitle(unescape(p.Subtitle), r.Show)
+	field, fieldPart := readField(unescape(p.Episode))
+	r.ID = ID{Number: pick(field, number, subNumber), Part: cmp.Or(fieldPart, part, subPart), Name: name, Text: hash(fold(unescape(p.Description)))}
 	return r
 }
 
@@ -131,17 +135,21 @@ func kind(number string) byte {
 	return '.'
 }
 
-func readField(s string) string {
+// readField reads the guide's own field, which can be as free as a title.
+func readField(s string) (number, part string) {
 	if s = strings.TrimSpace(s); s == "" {
-		return ""
+		return "", ""
 	}
-	if n, _ := cutSeason(s); n != "" {
-		return n
+	// The title's rules need something in front of a number.
+	rest, number, part, _ := readTitle("x " + s)
+	rest = strings.TrimSpace(strings.TrimPrefix(rest, "x"))
+	if number != "" || rest == "" {
+		return number, part
 	}
-	if m := lone.FindStringSubmatch(s); m != nil {
-		return "#" + trim(m[1])
+	if m := lone.FindStringSubmatch(rest); m != nil {
+		return "#" + trim(m[1]), part
 	}
-	return "?" + fold(s)
+	return "?" + fold(rest), part
 }
 
 // cutSeason finds "S1E5" or "E5S1" and returns what is around it.
@@ -188,7 +196,10 @@ func readTitle(t string) (show, number, part string, repeat bool) {
 			t = rest
 		}
 		if m := cut(partOf); m != nil {
-			part = trim(m[1]) + "/" + trim(m[2])
+			part = trim(m[1])
+		}
+		if m := cut(partWord); m != nil {
+			part = trim(m[1])
 		}
 		if m := cut(bracketed); m != nil && !year.MatchString(m[1]) {
 			set("#" + trim(m[1]))
@@ -208,7 +219,7 @@ func readTitle(t string) (show, number, part string, repeat bool) {
 
 // readSubtitle finds the number and the episode's title. Some guides put
 // several things into the subtitle, with "║" between them.
-func readSubtitle(s, show string) (number, name string) {
+func readSubtitle(s, show string) (number, part, name string) {
 	parts := strings.Split(s, "║")
 	for i, p := range parts {
 		if p = strings.TrimSpace(p); p == "" {
@@ -223,6 +234,9 @@ func readSubtitle(s, show string) (number, name string) {
 		} else if m := wordFirst.FindStringSubmatch(p); m != nil && number == "" {
 			number, p = "#"+trim(m[1]), m[2]
 		}
+		if m := partFirst.FindStringSubmatch(p); m != nil && part == "" {
+			part, p = trim(m[1]), m[2]
+		}
 		// The third and later parts are genres and the like.
 		if i > 1 || name != "" || junk.MatchString(p) {
 			continue
@@ -231,7 +245,7 @@ func readSubtitle(s, show string) (number, name string) {
 			name = f
 		}
 	}
-	return number, name
+	return number, part, name
 }
 
 // Showing is a programme of one show, for Judge.
