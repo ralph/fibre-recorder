@@ -127,8 +127,10 @@ var (
 // base may be much longer, and is the same for all of a playlist.
 type reference struct{ base, ref string }
 
-// base is where playlists came from, without the query, which their
-// references don't get.
+// base is what references are relative to: where playlists came from, without
+// the query, which their references don't get. For a reference that says more
+// itself, it's less: a playlist may come from a new address each time, and
+// what it lists keeps its number then.
 type base struct {
 	key  string
 	url  *url.URL
@@ -324,7 +326,10 @@ func (g *grant) rewriteLines(lines []string, from *url.URL, t *target) error {
 	if t != &g.root && t.uses == 0 { // while it was loaded
 		return errGone
 	}
-	v := &version{g: g, base: g.base(from)}
+	v := &version{g: g, dir: newBase(from), host: &base{}, none: &base{}}
+	if from != nil {
+		v.host = newBase(&url.URL{Scheme: from.Scheme, Host: from.Host, User: from.User})
+	}
 	variant := false // the next address is a variant's playlist
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
@@ -397,37 +402,39 @@ func (g *grant) release(has []*target) {
 	}
 }
 
-// base is the one for from, which may be nil.
-func (g *grant) base(from *url.URL) *base {
+// newBase is the one for from, which may be nil.
+func newBase(from *url.URL) *base {
 	b := &base{}
 	if from != nil {
 		u := *from
 		u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
 		b.key, b.url = u.String(), &u
 	}
-	if known := g.bases[b.key]; known != nil {
-		return known
-	}
-	return b // the first target brings it in
+	return b
 }
 
 // version is a playlist while it's rewritten. The grant is locked.
 type version struct {
-	g     *grant
-	base  *base
+	g *grant
+	// The playlist's address, its host alone, and none.
+	dir, host, none *base
+
 	has   []*target // as often as it has them
 	count int       // all its addresses, unknown ones too: each makes the rewritten one longer
 }
 
 // add takes an address into the grant and this version.
-func (v *version) add(ref string, playlist bool) int {
+func (v *version) add(b *base, ref string, playlist bool) int {
 	g := v.g
-	t := g.known[reference{v.base.key, ref}]
+	t := g.known[reference{b.key, ref}]
 	if t == nil {
+		if known := g.bases[b.key]; known != nil {
+			b = known
+		}
 		// A copy, or the whole playlist stays in memory with it.
-		t = &target{id: g.next, base: v.base, ref: strings.Clone(ref), playlist: playlist}
+		t = &target{id: g.next, base: b, ref: strings.Clone(ref), playlist: playlist}
 		g.next++
-		g.known[reference{v.base.key, t.ref}], g.targets[t.id] = t, t
+		g.known[reference{b.key, t.ref}], g.targets[t.id] = t, t
 		g.size += len(t.ref) + targetCost
 		if t.base.uses++; t.base.uses == 1 {
 			g.bases[t.base.key] = t.base
@@ -444,11 +451,20 @@ func (v *version) local(ref string, playlist bool) string {
 	if v.count++; v.count > maxAddresses {
 		return unknown // the playlist is refused
 	}
-	u, err := v.base.resolve(ref)
+	b := v.dir
+	switch {
+	case strings.HasPrefix(ref, "/"):
+		b = v.host
+	case strings.Contains(ref, "://"):
+		if u, err := url.Parse(ref); err == nil && u.IsAbs() {
+			b = v.none
+		}
+	}
+	u, err := b.resolve(ref)
 	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
 		return unknown
 	}
-	id := v.add(ref, playlist)
+	id := v.add(b, ref, playlist)
 	// ffmpeg looks at the extension: it keeps the source's.
 	ext := strings.ToLower(path.Ext(u.Path))
 	if len(ext) > 6 || strings.ContainsFunc(ext[min(len(ext), 1):], func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') }) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -164,6 +165,37 @@ func TestGrantIgnoresThePlaylistsQuery(t *testing.T) {
 	u, _ := url.Parse(first[0])
 	if seg, ok := g.target(u.Path); first[0] != second[0] || !ok || seg.url() != "https://tv.example/0.ts" {
 		t.Errorf("%s, then %s", first[0], second[0])
+	}
+}
+
+// A playlist that comes from a new path each time: what it lists in full, or
+// from the host's root, keeps its number, and resolves as before.
+func TestGrantFollowsNewPaths(t *testing.T) {
+	g := newGrant(t.Context(), nil)
+	const list = "#EXTM3U\nhttps://c.example/1.ts\n/2.ts\n//d.example/3.ts\n4.ts\n?5.ts\n/6.ts?a=http://x/\n"
+	var was []string
+	for _, dir := range []string{"s1/", "s2/", ""} {
+		from, _ := url.Parse("https://tv.example/" + dir + "?token=" + dir)
+		got := mustRewrite(t, g, list, from, &g.root)
+		var urls []string
+		for _, a := range got {
+			u, _ := url.Parse(a)
+			k, ok := g.target(u.Path)
+			if !ok {
+				t.Fatalf("%s is unknown", a)
+			}
+			urls = append(urls, k.url())
+		}
+		here := "https://tv.example/" + dir
+		want := []string{"https://c.example/1.ts", "https://tv.example/2.ts", "https://d.example/3.ts", here + "4.ts", here + "?5.ts", "https://tv.example/6.ts?a=http://x/"}
+		if !slices.Equal(urls, want) {
+			t.Errorf("%q", urls)
+		}
+		if was != nil && (!slices.Equal(was[:3], got[:3]) || was[5] != got[5] || was[3] == got[3]) {
+			t.Errorf("%q, then %q", was, got)
+		}
+		was = got
+		checkSize(t, g)
 	}
 }
 
