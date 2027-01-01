@@ -219,7 +219,7 @@ func known(ctx context.Context, tx *sql.Tx, by, key string, print []byte, now ti
 // person's playlists.
 func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request, now time.Time) (*Recording, error) {
 	cfg := s.Config().Recording
-	r := &Recording{ID: uuid.Must(uuid.NewV7()).String(), ChannelID: req.ChannelID, State: StateScheduled,
+	r := &Recording{ID: uuid.Must(uuid.NewV7()).String(), ChannelID: req.ChannelID, State: StateScheduled, ByHand: true,
 		AskedAt: now, CreatedAt: now, UpdatedAt: now,
 		PaddingBefore: cfg.PaddingBefore.Duration, PaddingAfter: cfg.PaddingAfter.Duration}
 	var gone bool
