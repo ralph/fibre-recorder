@@ -168,7 +168,7 @@ func (s *Scheduler) CreateSeries(ctx context.Context, by string, req SeriesReque
 		}
 		for _, o := range all {
 			if o.ChannelID == r.ChannelID && o.Rule.Show == r.Rule.Show && o.Rule.Family == r.Rule.Family && o.Rule.Repeats == r.Rule.Repeats &&
-				minutes(o.Rule.At) == minutes(r.Rule.At) && daysOf(o.Rule.Days) == daysOf(r.Rule.Days) && s.viewSeries(o, by) {
+				minutes(o.Rule.At) == minutes(r.Rule.At) && (r.Rule.At == nil || o.Rule.Zone.String() == zone.String()) && daysOf(o.Rule.Days) == daysOf(r.Rule.Days) && s.viewSeries(o, by) {
 				r = o
 				return s.joinSeries(ctx, tx, r, by, now)
 			}
@@ -237,17 +237,34 @@ func bookedBy(ctx context.Context, tx *sql.Tx, id string) ([]string, error) {
 }
 
 // noteOld writes down the episodes that somebody has recorded before they
-// made the rule.
+// made the rule, that are being recorded, or that are booked with times of
+// their own: the rule finds only bookings that follow the guide.
 func (s *Scheduler) noteOld(ctx context.Context, tx *sql.Tx, r *Series, by string, now time.Time) error {
-	old, err := find(ctx, tx, now, `WHERE r.channel_id = ? AND r.state = 'done' AND r.programme IS NOT NULL`, r.ChannelID)
+	old, err := find(ctx, tx, now, `WHERE r.channel_id = ? AND r.state <> 'deleting' AND r.programme IS NOT NULL`, r.ChannelID)
 	if err != nil {
 		return err
 	}
 	for _, rec := range old {
-		if rec.Status() != StatusCompleted || !r.Rule.Shows(rec.Programme.Title) || !s.view(rec, by) {
+		state := series.Had
+		switch rec.Status() {
+		case StatusCompleted:
+		case StatusScheduled, StatusRecording, StatusFinalizing:
+			if !rec.StoppedAt.IsZero() || rec.planned() && rec.FollowGuide {
+				continue
+			}
+			state = series.Planned // settle says what becomes of it
+		default:
 			continue
 		}
-		if err := r.note(ctx, tx, rec.ID, storedProgramme{rec.Programme, rec.Told}, series.Had); err != nil {
+		if !rec.whole() || !r.Rule.Shows(rec.Programme.Title) || !s.view(rec, by) {
+			continue
+		}
+		if rec.claims() {
+			if err := want(ctx, tx, rec.ID, by, false); err != nil {
+				return err
+			}
+		}
+		if err := r.note(ctx, tx, rec.ID, storedProgramme{rec.Programme, rec.Told}, state); err != nil {
 			return err
 		}
 	}

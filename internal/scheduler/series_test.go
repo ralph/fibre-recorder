@@ -615,3 +615,159 @@ func TestHandAndSeriesOfOthers(t *testing.T) {
 		b.isBooked("")
 	})
 }
+
+// A rule that has changed calls off what is at another time, also if the guide
+// has nothing just now.
+func TestUpdateSeriesWithoutGuide(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide(sitcom...)
+		r := b.wants(auth.Admin, "One 18:30 Sitcom")
+		b.next()
+		half := series.Clock(18*60 + 30)
+		if _, err := b.s.UpdateSeries(b.Context(), auth.Admin, r.ID, SeriesChange{At: &half}); err != nil {
+			t.Fatal(err)
+		}
+		b.isBooked("One 18:30 Sitcom")
+	})
+}
+
+func TestSeriesZones(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide(sitcom...)
+		utc := b.wants(auth.Admin, "One 18:30 Sitcom", around(18*60+30))
+		other := b.wants(auth.Admin, "One 18:30 Sitcom", around(18*60+30), func(r *SeriesRequest) { r.Zone = "Asia/Tokyo" })
+		if utc.ID == other.ID {
+			t.Error("they are the same rule")
+		}
+	})
+}
+
+// Only a whole episode counts as recorded, and one that is being recorded
+// counts, too.
+func TestSeriesDuringRecording(t *testing.T) {
+	for how, want := range map[string]string{"programme": "One 19:30 Sitcom", "now": "One 19:30 Sitcom|One 21:00 Sitcom"} {
+		for _, when := range []string{"18:50", "19:15"} {
+			t.Run(how+" "+when, func(t *testing.T) {
+				onBench(t, func(b *bench) {
+					b.guide(sitcom...)
+					if how == "programme" {
+						b.book("One 18:30 Sitcom")
+					} else {
+						b.goTo("18:40")
+						b.create(Request{ChannelID: b.channels["One"], Now: true, Duration: 5 * time.Minute})
+					}
+					b.goTo(when)
+					b.wants(auth.Admin, "One 19:30 Sitcom")
+					b.isBooked(want)
+					b.goTo("19:20")
+					b.isBooked(want)
+				})
+			})
+		}
+	}
+}
+
+// What had no room before doesn't keep anybody from changing the one in its
+// way.
+func TestUpdateInTheWay(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 1 })
+		b.guide("one 18:30 19:30 Film", "two 19:30 20:30 Match")
+		film := b.book("One 18:30 Film")
+		b.book("Two 19:30 Match")
+		b.goTo("18:45")
+		b.next("one 18:30 19:30 Film", "two 19:00 20:00 Match")
+		end := b.at("19:35")
+		if _, err := b.s.Update(b.Context(), auth.Admin, film.ID, Change{End: &end}); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// A start that the guide corrects while the episode is on isn't a second
+// showing, which would make its text the show's.
+func TestSeriesCorrectedStart(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide("one 18:30 19:00 Sitcom|Ann leaves", "one 19:30 20:00 Film")
+		b.wants(auth.Admin, "One 18:30 Sitcom")
+		b.goTo("18:31")
+		b.s.series.Store(true) // as after any change
+		b.goTo("18:40")
+		b.next("one 18:35 19:05 Sitcom|Ann leaves", "one 19:30 20:00 Film", "one 21:00 21:30 Sitcom|Ann leaves")
+		b.goTo("19:20")
+		b.isBooked("")
+	})
+}
+
+// The guide may have a programme twice, with two titles.
+func TestUpdateSeriesTwoTitles(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide("one 18:30 19:00 Sitcom#S01E01", "one 18:30 19:00 Sitcom (Neu)#S01E01")
+		r := b.wants(auth.Admin, "One 18:30 Sitcom", func(r *SeriesRequest) { r.Repeats = true })
+		first := b.only("18:30")
+		if got := b.coming(auth.Admin, r); got != "18:30 record|18:30 record" {
+			t.Error(got)
+		}
+		again := func() (n int) {
+			b.next("one 18:30 19:00 Sitcom#S01E01", "one 18:30 19:00 Sitcom (Neu)#S01E01")
+			if err := b.st.DB().QueryRow(`SELECT count(*) FROM series_episodes`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		if one, two := again(), again(); one != two {
+			t.Errorf("%d episodes, then %d", one, two)
+		}
+		no := false
+		if _, err := b.s.UpdateSeries(b.Context(), auth.Admin, r.ID, SeriesChange{Repeats: &no}); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.sees(auth.Admin, first); got == nil || got.State != StateScheduled {
+			t.Errorf("it's called off: %+v", got)
+		}
+	})
+}
+
+// A booking with times of its own is the episode, too.
+func TestSeriesAndOwnTimes(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide(sitcom...)
+		mine := b.book("One 18:30 Sitcom")
+		end := b.at("19:10")
+		if _, err := b.s.Update(b.Context(), auth.Admin, mine.ID, Change{End: &end}); err != nil {
+			t.Fatal(err)
+		}
+		b.wants(auth.Admin, "One 18:30 Sitcom")
+		b.isBooked("One 18:30 Sitcom|One 19:30 Sitcom")
+	})
+}
+
+// Two people can have one rule if everybody got their own only later. What one
+// of them gives up, the other still wants.
+func TestSharedRuleThenSeparate(t *testing.T) {
+	onBench(t, func(b *bench) {
+		ada, ben := b.person("ada"), b.person("ben")
+		b.guide(sitcom...)
+		r := b.wants(ada, "One 18:30 Sitcom")
+		b.wants(ben, "One 18:30 Sitcom")
+		b.set(func(c *config.Recording) { c.Separate = true })
+		if _, err := b.s.Delete(b.Context(), ada, b.only("18:30").ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.coming(ben, r); got != "18:30 record|19:30 record|21:00 repeat" {
+			t.Error(got)
+		}
+		title := "Mine"
+		if _, err := b.s.UpdateSeries(b.Context(), ben, r.ID, SeriesChange{Title: &title}); !errors.Is(err, ErrState) {
+			t.Error(err)
+		}
+		if err := b.s.DeleteSeries(b.Context(), ada, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.isBooked("One 18:30 Sitcom|One 19:30 Sitcom")
+		if err := b.s.DeleteSeries(b.Context(), ben, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.isBooked("")
+	})
+}

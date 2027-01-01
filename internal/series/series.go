@@ -30,7 +30,7 @@ type Rule struct {
 	At      *Clock // nil: at any time
 	Days    []time.Weekday
 	Zone    *time.Location
-	Evening *Clock // where an evening show had its place when the rule was made
+	Evening *Clock // where an evening show had its place when the rule was made; only counts without At
 	Repeats bool   // every showing, not every episode
 }
 
@@ -146,7 +146,7 @@ func (r *Rule) Decide(ahead, seen []Showing, past []Past, room func(Showing) boo
 					break
 				}
 			}
-			if d.Reason == Record && r.Evening != nil && id == (episode.ID{}) && !r.at(s.Start, *r.Evening, evening, nil) {
+			if d.Reason == Record && r.At == nil && r.Evening != nil && id == (episode.ID{}) && !r.at(s.Start, *r.Evening, evening, nil) {
 				d.Reason = ProbablyRepeat
 			}
 		}
@@ -162,13 +162,21 @@ func (r *Rule) Decide(ahead, seen []Showing, past []Past, room func(Showing) boo
 	return out
 }
 
-func find(past []Past, s Showing) Past {
+// find returns what was dealt with and is s. The guide may have a programme
+// twice, with two titles: what is planned or skipped is that for both.
+func find(past []Past, s Showing) (found Past) {
 	for _, p := range past {
-		if p.Start.Equal(s.Start) && p.Title == s.Title {
+		if p.State == Missing || !p.Start.Equal(s.Start) {
+			continue
+		}
+		if p.Title == s.Title {
 			return p
 		}
+		if found.State == "" && (p.State == Planned || p.State == Skipped) && episode.Compare(p.ID, s.ID) != episode.Other {
+			found = p
+		}
 	}
-	return Past{}
+	return found
 }
 
 // InTime says whether the rule's time and days allow a start.

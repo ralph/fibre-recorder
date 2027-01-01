@@ -154,7 +154,7 @@ func (s *Scheduler) enter(ctx context.Context, tx *sql.Tx, by string, req Reques
 		}
 		r = o
 	} else {
-		if err := s.giveWay(ctx, tx, open, r, now); err != nil {
+		if err := s.giveWay(ctx, tx, open, nil, r, now); err != nil {
 			return nil, false, err
 		}
 		if err := s.add(ctx, tx, open, r, req, now); err != nil {
@@ -524,7 +524,7 @@ func (s *Scheduler) Update(ctx context.Context, by, id string, c Change) (r *Rec
 				return err
 			}
 			others := slices.DeleteFunc(slices.Clone(open), func(o *Recording) bool { return o == r })
-			if err := s.giveWay(ctx, tx, others, r, now); err != nil {
+			if err := s.giveWay(ctx, tx, others, before, r, now); err != nil {
 				return err
 			}
 			if err := addEvent(ctx, tx, r.ID, now, EventChanged, map[string]any{"start": r.Start, "end": r.End}); err != nil {

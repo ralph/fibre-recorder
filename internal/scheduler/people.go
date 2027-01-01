@@ -114,9 +114,11 @@ func leave(ctx context.Context, tx *sql.Tx, id, by string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM recording_people WHERE recording_id = ? AND person_id = ?`, id, by); err != nil {
 		return err
 	}
-	// Their series don't want the episode any more.
+	// Their series don't want the episode any more, unless others have the
+	// same one.
 	if _, err := tx.ExecContext(ctx, `UPDATE series_episodes SET state = ? WHERE recording_id = ? AND state = ?
-		AND series_id IN (SELECT series_id FROM series_people WHERE person_id = ?)`, string(series.Skipped), id, string(series.Planned), by); err != nil {
+		AND series_id IN (SELECT series_id FROM series_people WHERE person_id = ?)
+		AND NOT EXISTS (SELECT 1 FROM series_people WHERE series_id = series_episodes.series_id AND person_id <> ?)`, string(series.Skipped), id, string(series.Planned), by, by); err != nil {
 		return err
 	}
 	return forgetPosition(ctx, tx, id, by)

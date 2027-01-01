@@ -220,6 +220,7 @@ type outlook struct {
 	ahead    []series.Showing
 	seen     []series.Showing        // also those that the guide has dropped since
 	before   map[slot]series.Showing // those that were noted already
+	wrong    []series.Showing        // of them, those that the guide has corrected since
 	episodes []*seriesEpisode
 	past     []series.Past // of the episodes
 	gone     []*seriesEpisode
@@ -261,7 +262,15 @@ func (s *Scheduler) look(ctx context.Context, q querier, r *Series, guide *chann
 			o.ahead = append(o.ahead, showing)
 		}
 	}
-	o.seen = slices.AppendSeq(o.seen, maps.Values(dropped))
+	for _, p := range dropped {
+		// If the guide has something else at that time now, it wasn't there.
+		// Kept, it would be a second showing that touches the corrected one.
+		if occupied(guide.programmes, p.Start, p.End) {
+			o.wrong = append(o.wrong, p)
+		} else {
+			o.seen = append(o.seen, p)
+		}
+	}
 	slices.SortFunc(o.seen, func(a, b series.Showing) int { return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.Title, b.Title)) })
 	if o.episodes, err = findEpisodes(ctx, q, r, now); err != nil {
 		return nil, err
@@ -351,6 +360,11 @@ func (o *outlook) save(ctx context.Context, tx *sql.Tx, id string, now time.Time
 			return err
 		}
 	}
+	for _, p := range o.wrong {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM series_showings WHERE series_id = ? AND start = ? AND title = ?`, id, store.Time(p.Start), p.Title); err != nil {
+			return err
+		}
+	}
 	for _, e := range o.episodes {
 		if !e.changed {
 			continue
@@ -366,7 +380,10 @@ func (o *outlook) save(ctx context.Context, tx *sql.Tx, id string, now time.Time
 // runRule books what one rule wants.
 func (s *Scheduler) runRule(ctx context.Context, tx *sql.Tx, r *Series, guide *channelGuide, open []*Recording, why occasion, now time.Time) ([]*Recording, error) {
 	if len(guide.programmes) == 0 || !guide.whole {
-		return open, nil // everything stays
+		if !why.changed {
+			return open, nil // everything stays
+		}
+		guide = &channelGuide{} // but what is at another time than the rule's now
 	}
 	o, err := s.look(ctx, tx, r, guide, open, why, now)
 	if err != nil {
@@ -400,8 +417,18 @@ func (s *Scheduler) runRule(ctx context.Context, tx *sql.Tx, r *Series, guide *c
 	if failed != nil {
 		return nil, failed
 	}
+	// The guide may not have what is booked just now.
+	for _, p := range o.past {
+		if p.Open && !r.Rule.InTime(p.Start) && !slices.ContainsFunc(decisions, func(d series.Decision) bool { return d.Ref == p.Ref }) {
+			decisions = append(decisions, series.Decision{Showing: p.Showing, Reason: series.OtherTime, Ref: p.Ref})
+		}
+	}
+	wanted := map[string]bool{} // the guide may have one twice, with two titles
 	for _, d := range decisions {
-		if d.Ref == "" || d.Reason == series.Record {
+		wanted[d.Ref] = wanted[d.Ref] || d.Reason == series.Record
+	}
+	for _, d := range decisions {
+		if d.Ref == "" || wanted[d.Ref] {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM series_episodes WHERE series_id = ? AND recording_id = ? AND state = 'planned'`, r.ID, d.Ref); err != nil {
@@ -497,25 +524,29 @@ func (r *Series) note(ctx context.Context, tx *sql.Tx, recording string, p store
 // fits says whether there's room for r next to open, without taking
 // anybody's. It changes nothing.
 func (s *Scheduler) fits(open []*Recording, r *Recording, now time.Time) bool {
-	return s.crowded(open, r, now) == nil
+	return s.crowded(open, nil, r, now) == nil
 }
 
-// crowded is the ConflictError if r doesn't fit, or nil.
-func (s *Scheduler) crowded(open []*Recording, r *Recording, now time.Time) error {
+// crowded is the ConflictError if r doesn't fit, or nil. Those in blocked have
+// no room anyway.
+func (s *Scheduler) crowded(open []*Recording, blocked map[string][]*Recording, r *Recording, now time.Time) error {
 	// Only padding gives way, so those a day away don't matter.
 	near := slices.DeleteFunc(slices.Clone(open), func(o *Recording) bool {
 		return o.End.Before(r.Start.Add(-24*time.Hour)) || o.Start.After(r.End.Add(24*time.Hour))
 	})
 	with := append(slices.Clone(near), r)
-	return conflict(with, s.unplaced(near, now), s.unplaced(with, now), r)
+	before := s.unplaced(near, now)
+	maps.Copy(before, blocked)
+	return conflict(with, before, s.unplaced(with, now), r)
 }
 
 // giveWay makes room for r, which somebody has booked by hand: as many
 // bookings that only series want as needed are called off, those of the
 // youngest rule first. If that isn't enough, none is, and it's a
-// ConflictError.
-func (s *Scheduler) giveWay(ctx context.Context, tx *sql.Tx, open []*Recording, r *Recording, now time.Time) error {
-	if s.fits(open, r, now) {
+// ConflictError. Those in blocked had no room before r was changed.
+func (s *Scheduler) giveWay(ctx context.Context, tx *sql.Tx, open []*Recording, blocked map[string][]*Recording, r *Recording, now time.Time) error {
+	fits := func(open []*Recording) bool { return s.crowded(open, blocked, r, now) == nil }
+	if fits(open) {
 		return nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT recording_id FROM series_episodes WHERE state = 'planned' AND recording_id IS NOT NULL
@@ -534,16 +565,16 @@ func (s *Scheduler) giveWay(ctx context.Context, tx *sql.Tx, open []*Recording, 
 		if o == nil || o.ByHand || !o.planned() || !o.Start.Add(-MaxPadding).Before(to) || !o.End.Add(MaxPadding).After(from) {
 			continue
 		}
-		if out = append(out, o); s.fits(without(out), r, now) {
+		if out = append(out, o); fits(without(out)) {
 			break
 		}
 	}
-	if err := s.crowded(without(out), r, now); err != nil {
+	if err := s.crowded(without(out), blocked, r, now); err != nil {
 		return err
 	}
 	// Those that came along without being in the way stay.
 	for _, o := range slices.Clone(out) {
-		if fewer := slices.DeleteFunc(slices.Clone(out), func(x *Recording) bool { return x == o }); s.fits(without(fewer), r, now) {
+		if fewer := slices.DeleteFunc(slices.Clone(out), func(x *Recording) bool { return x == o }); fits(without(fewer)) {
 			out = fewer
 		}
 	}
@@ -605,6 +636,19 @@ func (s *Scheduler) release(ctx context.Context, tx *sql.Tx, r *Recording, now t
 	return nil
 }
 
+// wholeWithin is how much can be missing at either end of a whole episode.
+const wholeWithin = time.Minute
+
+// whole says whether a recording was to have all of its programme. One that
+// was started in the middle, or given other times, can be completed without.
+func (r *Recording) whole() bool {
+	if r.FollowGuide {
+		return r.Origin != Now || !r.Start.After(r.GuideStart.Add(wholeWithin))
+	}
+	p := r.Programme
+	return p == nil || !r.EffectiveStart.After(p.Start.Add(wholeWithin)) && !r.EffectiveEnd.Before(p.End.Add(-wholeWithin))
+}
+
 // settle notes in the series what became of a recording. What is withdrawn has
 // been noted by then.
 func settle(ctx context.Context, tx *sql.Tx, r *Recording, by step) error {
@@ -617,7 +661,7 @@ func settle(ctx context.Context, tx *sql.Tx, r *Recording, by step) error {
 		state = series.Skipped
 	case stepDefer, stepJoin, stepTidy:
 		switch {
-		case r.Status() == StatusCompleted:
+		case r.Status() == StatusCompleted && r.whole():
 			state = series.Had
 		case !r.StoppedAt.IsZero():
 			state = series.Skipped
