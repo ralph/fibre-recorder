@@ -1,0 +1,284 @@
+// Package episode recognises which episode of a show a guide's programme is.
+// Many guides have no field for it, only text: a number in the title, a
+// subtitle, or nothing but the description (decision 57).
+package episode
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"html"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// Programme is what a guide says about a programme.
+type Programme struct {
+	Title, Subtitle, Description string
+	Episode                      string // the guide's own field, if it has one
+}
+
+// ID is what tells an episode apart from others of its show. Empty parts are
+// unknown.
+type ID struct {
+	// Number is "S1E5", "#5" (no season), "1/3" (a part of several), "3.1."
+	// (a date), or "?" and the guide's own text.
+	Number string `json:"number,omitempty"`
+	Name   string `json:"name,omitempty"` // the episode's title, folded
+	Text   string `json:"text,omitempty"` // a hash of the folded description
+}
+
+// Reading is a programme's show and episode.
+type Reading struct {
+	Show   string // the title, folded, without numbers and marks
+	Repeat bool   // the title says that it's a repeat
+	ID     ID
+}
+
+// Verdict is how two programmes of the same show compare.
+type Verdict int
+
+const (
+	Unclear Verdict = iota
+	Same
+	Other
+)
+
+var (
+	repeatMark = regexp.MustCompile(`(?i)\s*[(\[]\s*(?:wh|wdh|w|wiederholung|repeat|rpt)\.?\s*[)\]]\s*$`)
+	liveMark   = regexp.MustCompile(`(?i)^(?:live|neu|new)\s*:\s*|\s*[(\[](?:live|neu|new)[)\]]\s*$`)
+	seasonEp   = regexp.MustCompile(`(?i)\(?\bS(\d{1,4})\s*[/.]?\s*E(\d{1,5})\b\)?`)
+	epSeason   = regexp.MustCompile(`(?i)\(?\bE(\d{1,5})\s*[/.]?\s*S(\d{1,4})\b\)?`)
+	partOf     = regexp.MustCompile(`\s*\((\d{1,3})\s*/\s*(\d{1,3})\)\s*$`)
+	bracketed  = regexp.MustCompile(`\s*\((\d{1,5})\)\s*$`)
+	worded     = regexp.MustCompile(`(?i)\s*[-:–,]?\s*\b(?:folge|episode|teil|part)\s*(\d{1,5})\s*$`)
+	dated      = regexp.MustCompile(`(?i)\s*(?:\b(?:vom|am)\b|-)?\s*\b(\d{1,2})\.(\d{1,2})\.(?:\d{4}|\d{2})?\s*$`)
+
+	lone      = regexp.MustCompile(`(?i)^(?:E|\((?:E\s*)?)?(\d{1,5})\)?$`)
+	wordFirst = regexp.MustCompile(`(?i)^(?:folge|episode|teil|part)\s*(\d{1,5})(?:\s*[-:–.]\s*(.*))?$`)
+	// meta is a subtitle's year, age rating or country; junk is a picture's
+	// file name.
+	meta = regexp.MustCompile(`^(?:\d{4}|\d{1,2}\+?|[A-Z]{1,3}(?:, ?[A-Z]{1,3})*)$`)
+	junk = regexp.MustCompile(`(?i)\blogo\b|\.(?:jpe?g|png|webp)\b|_`)
+)
+
+// Read recognises a programme.
+func Read(p Programme) Reading {
+	var r Reading
+	title, number, repeat := readTitle(unescape(p.Title))
+	r.Repeat = repeat
+	r.Show = fold(title)
+	subNumber, name := readSubtitle(unescape(p.Subtitle), r.Show)
+	r.ID = ID{Number: pick(readField(p.Episode), number, subNumber), Name: name, Text: hash(fold(unescape(p.Description)))}
+	return r
+}
+
+// pick prefers a number with a season, then the first.
+func pick(numbers ...string) string {
+	first := ""
+	for _, n := range numbers {
+		if strings.HasPrefix(n, "S") {
+			return n
+		}
+		if first == "" {
+			first = n
+		}
+	}
+	return first
+}
+
+// Compare says whether two programmes of one show are the same episode.
+// Other is only for numbers that differ: names and descriptions get
+// corrected.
+func Compare(a, b ID) Verdict {
+	if a.Number != "" && b.Number != "" && kind(a.Number) == kind(b.Number) && a.Number != b.Number {
+		return Other
+	}
+	if a.Name != "" && b.Name != "" {
+		if a.Name == b.Name {
+			return Same
+		}
+		return Unclear // also with equal numbers: parts of one episode
+	}
+	if a.Number != "" && a.Number == b.Number || a.Text != "" && a.Text == b.Text {
+		return Same
+	}
+	return Unclear
+}
+
+// kind is how a number counts: "E5" of a season and "#105" of the whole show
+// can be the same episode.
+func kind(number string) byte {
+	switch {
+	case number[0] == 'S', number[0] == '#', number[0] == '?':
+		return number[0]
+	case strings.Contains(number, "/"):
+		return '/'
+	}
+	return '.'
+}
+
+func readField(s string) string {
+	if s = strings.TrimSpace(s); s == "" {
+		return ""
+	}
+	if n, _, _ := cutSeason(s); n != "" {
+		return n
+	}
+	if m := lone.FindStringSubmatch(s); m != nil {
+		return "#" + trim(m[1])
+	}
+	return "?" + fold(s)
+}
+
+// cutSeason finds "S1E5" or "E5S1" and returns what is around it.
+func cutSeason(s string) (number, rest string, at int) {
+	season, ep := 1, 2
+	m := seasonEp.FindStringSubmatchIndex(s)
+	if m == nil {
+		if m = epSeason.FindStringSubmatchIndex(s); m == nil {
+			return "", s, -1
+		}
+		season, ep = 2, 1
+	}
+	group := func(i int) string { return trim(s[m[2*i]:m[2*i+1]]) }
+	return "S" + group(season) + "E" + group(ep), strings.Trim(s[:m[0]]+" "+s[m[1]:], " -–:"), m[0]
+}
+
+// readTitle takes marks and numbers off a title, whatever their order.
+func readTitle(t string) (show, number string, repeat bool) {
+	t = strings.TrimSpace(t)
+	set := func(n string) {
+		if number == "" {
+			number = n
+		}
+	}
+	// cut takes off a match at the end, unless nothing would be left.
+	cut := func(re *regexp.Regexp) []string {
+		m := re.FindStringSubmatchIndex(t)
+		if m == nil || m[0] == 0 {
+			return nil
+		}
+		groups := re.FindStringSubmatch(t)
+		t = t[:m[0]]
+		return groups
+	}
+	for range 4 {
+		before := t
+		if cut(repeatMark) != nil {
+			repeat = true
+		}
+		if s := strings.TrimSpace(liveMark.ReplaceAllString(t, "")); s != "" {
+			t = s
+		}
+		if n, rest, at := cutSeason(t); at > 0 {
+			set(n)
+			t = rest
+		}
+		if m := cut(partOf); m != nil {
+			set(trim(m[1]) + "/" + trim(m[2]))
+		}
+		if m := cut(bracketed); m != nil {
+			set("#" + trim(m[1]))
+		}
+		if m := cut(worded); m != nil {
+			set("#" + trim(m[1]))
+		}
+		if m := cut(dated); m != nil {
+			set(trim(m[1]) + "." + trim(m[2]) + ".")
+		}
+		if t = strings.TrimSpace(t); t == before {
+			break
+		}
+	}
+	return t, number, repeat
+}
+
+// readSubtitle finds the number and the episode's title. Some guides put
+// several things into the subtitle, with "║" between them.
+func readSubtitle(s, show string) (number, name string) {
+	parts := strings.Split(s, "║")
+	for i, p := range parts {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		if n, rest, _ := cutSeason(p); n != "" && number == "" {
+			number, p = n, rest
+		} else if len(parts) > 1 && meta.MatchString(p) {
+			continue
+		} else if m := lone.FindStringSubmatch(p); m != nil && number == "" {
+			number, p = "#"+trim(m[1]), ""
+		} else if m := wordFirst.FindStringSubmatch(p); m != nil && number == "" {
+			number, p = "#"+trim(m[1]), m[2]
+		}
+		// The third and later parts are genres and the like.
+		if i > 1 || name != "" || meta.MatchString(p) || junk.MatchString(p) {
+			continue
+		}
+		if f := fold(p); f != show && len([]rune(f)) > 2 {
+			name = f
+		}
+	}
+	return number, name
+}
+
+// Showing is a programme of one show, for Blanket.
+type Showing struct {
+	ID         ID
+	Start, End time.Time
+}
+
+// touching is how far apart two showings of a block can be.
+const touching = 20 * time.Minute
+
+// Blanket takes the names and descriptions off id that can't name an episode,
+// as the guide uses them for the show as a whole: two showings that touch
+// have them, or three and more that are over 30 % of all. showings are of one
+// show on one channel, by start.
+func Blanket(id ID, showings []Showing) ID {
+	for _, f := range []func(*ID) *string{func(i *ID) *string { return &i.Name }, func(i *ID) *string { return &i.Text }} {
+		v, n, last := f(&id), 0, time.Time{}
+		for i := range showings {
+			s := &showings[i]
+			if *v == "" || *f(&s.ID) != *v {
+				continue
+			}
+			if n++; n > 1 && s.Start.Sub(last) <= touching {
+				*v = ""
+				break
+			}
+			last = s.End
+		}
+		if n >= 3 && n*10 > 3*len(showings) {
+			*v = ""
+		}
+	}
+	return id
+}
+
+func unescape(s string) string {
+	return strings.ReplaceAll(html.UnescapeString(s), `\/`, "/")
+}
+
+// fold makes texts comparable: lower case, and a space for everything that
+// isn't a letter or a digit.
+func fold(s string) string {
+	s = strings.NewReplacer("&", " und ", "ß", "ss").Replace(strings.ToLower(s))
+	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) }), " ")
+}
+
+func hash(s string) string {
+	if s == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:8])
+}
+
+func trim(digits string) string {
+	if t := strings.TrimLeft(digits, "0"); t != "" {
+		return t
+	}
+	return "0"
+}
