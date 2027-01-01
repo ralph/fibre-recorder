@@ -22,7 +22,7 @@ func BenchmarkRewrite(b *testing.B) {
 			g := newGrant(b.Context(), nil)
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := g.rewrite(list, base, masterID); err != nil {
+				if _, err := g.rewrite(list, base, &g.root); err != nil {
 					b.Fatal(err)
 				}
 			}
