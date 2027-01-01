@@ -112,8 +112,14 @@ var errShared = fmt.Errorf("%w: others want this recording, too; delete it to le
 // same returns the recording that is what r would be: it follows the same
 // programme. The guide may just have moved it, and the recording not yet.
 func (s *Scheduler) same(ctx context.Context, open []*Recording, r *Recording) (*Recording, error) {
+	if !r.FollowGuide {
+		return nil, nil
+	}
+	show := showOf(r.Programme.Title)
 	for _, o := range open {
-		if !o.claims() || !o.FollowGuide || !r.FollowGuide || o.ChannelID != r.ChannelID || showOf(o.Programme.Title) != showOf(r.Programme.Title) {
+		// The guide is asked only for those that can be it.
+		if !o.claims() || !o.FollowGuide || o.ChannelID != r.ChannelID ||
+			o.Programme.Start.Sub(r.GuideStart).Abs() > moveMax || showOf(o.Programme.Title) != show {
 			continue
 		}
 		title, at := o.Programme.Title, o.GuideStart

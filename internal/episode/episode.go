@@ -279,10 +279,12 @@ func unescape(s string) string {
 	return strings.ReplaceAll(html.UnescapeString(s), `\/`, "/")
 }
 
+var spelling = strings.NewReplacer("&", " und ", "ß", "ss")
+
 // fold makes texts comparable: lower case, and a space for everything that
 // isn't a letter or a digit.
 func fold(s string) string {
-	s = strings.NewReplacer("&", " und ", "ß", "ss").Replace(strings.ToLower(s))
+	s = spelling.Replace(strings.ToLower(s))
 	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) }), " ")
 }
 
