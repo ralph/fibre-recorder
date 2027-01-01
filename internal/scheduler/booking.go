@@ -308,10 +308,11 @@ func (s *Scheduler) book(ctx context.Context, tx *sql.Tx, by string, req Request
 	}
 	if follow {
 		r.FollowGuide, r.GuideStart = true, p.Start
-		if r.Told, err = s.judge(ctx, p); err != nil {
-			// It can still be followed by title and time.
+		around, err := s.Library.Listing(ctx, p.ChannelID, p.Start.Add(-moveMax), p.Start.Add(moveMax))
+		if err != nil {
 			s.Log.Error("the guide can't be read around a programme", "recording", r.ID, "err", err)
 		}
+		r.Told = remember(around, p)
 	}
 	r.Title = cmp.Or(req.Title, tidy(r.Title), tidy(r.ChannelName), "?")
 	if req.PaddingBefore != nil {

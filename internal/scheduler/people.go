@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ralph/fibre-recorder/internal/auth"
+	"github.com/ralph/fibre-recorder/internal/episode"
 	"github.com/ralph/fibre-recorder/internal/store"
 )
 
@@ -115,22 +116,27 @@ func (s *Scheduler) same(ctx context.Context, open []*Recording, r *Recording) (
 	if !r.FollowGuide {
 		return nil, nil
 	}
-	show := showOf(r.Programme.Title)
+	mine := r.Programme.entry()
 	for _, o := range open {
 		// The guide is asked only for those that can be it.
 		if !o.claims() || !o.FollowGuide || o.ChannelID != r.ChannelID ||
-			o.Programme.Start.Sub(r.GuideStart).Abs() > moveMax || showOf(o.Programme.Title) != show {
+			o.Programme.Start.Sub(r.GuideStart).Abs() > moveMax {
 			continue
 		}
-		title, at := o.Programme.Title, o.GuideStart
+		before, i := o.booked()
+		if before[i].Show != mine.Show {
+			continue
+		}
+		at := o.GuideStart
 		best, ambiguous, err := s.showing(ctx, o)
-		if err != nil {
+		if err != nil && best == nil {
 			return nil, err
 		}
 		if best != nil && !ambiguous {
-			title, at = best.Title, best.Start
+			at = best.Start
 		}
-		if title == r.Programme.Title && at.Equal(r.GuideStart) {
+		// The guide may have it twice, with two titles.
+		if at.Equal(r.GuideStart) && episode.Compare(before[i].ID, mine.ID) != episode.Other {
 			return o, nil
 		}
 	}

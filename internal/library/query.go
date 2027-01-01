@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -103,26 +102,27 @@ func (l *Library) Programme(ctx context.Context, channelID string, start time.Ti
 	return p, err
 }
 
-// Showings returns the programmes on a channel that start in [from, to] and
-// whose title is one that is wants, in that order.
-func (l *Library) Showings(ctx context.Context, channelID string, is func(title string) bool, from, to time.Time) ([]Programme, error) {
-	const where = ` FROM programmes WHERE channel_id = ? AND start >= ? AND start <= ?`
-	args := []any{channelID, store.Time(from), store.Time(to)}
-	// The titles first: the rest is long, and most of it is other shows.
-	rows, err := l.db.QueryContext(ctx, `SELECT DISTINCT title`+where, args...)
-	titles, err := store.Collect(rows, err, func(row store.Scanner) (t string, err error) { return t, row.Scan(&t) })
-	if err != nil {
-		return nil, err
+// Listing returns what starts on a channel in [from, to], in order. What
+// can't be read is left out, and is the error.
+func (l *Library) Listing(ctx context.Context, channelID string, from, to time.Time) ([]Programme, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT `+programmeColumns+` FROM programmes
+		WHERE channel_id = ? AND start >= ? AND start <= ? ORDER BY start, title`, channelID, store.Time(from), store.Time(to))
+	var bad error
+	ps, err := store.Collect(rows, err, func(row store.Scanner) (*Programme, error) {
+		p, err := scanProgramme(row)
+		if err != nil {
+			bad = err
+			return nil, nil
+		}
+		return &p, nil
+	})
+	var out []Programme
+	for _, p := range ps {
+		if p != nil {
+			out = append(out, *p)
+		}
 	}
-	titles = slices.DeleteFunc(titles, func(t string) bool { return !is(t) })
-	if len(titles) == 0 {
-		return nil, nil
-	}
-	for _, t := range titles {
-		args = append(args, t)
-	}
-	rows, err = l.db.QueryContext(ctx, `SELECT `+programmeColumns+where+` AND title IN (?`+strings.Repeat(", ?", len(titles)-1)+`) ORDER BY start, title`, args...)
-	return store.Collect(rows, err, scanProgramme)
+	return out, cmp.Or(err, bad)
 }
 
 // OnAir returns what is on a channel at a time, according to the guide. Of
