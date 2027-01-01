@@ -5,14 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
+	"strings"
 	"time"
 	_ "time/tzdata" // containers often have none
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
-	"github.com/ralph/fibre-recorder/internal/auth"
 	"github.com/ralph/fibre-recorder/internal/episode"
 	"github.com/ralph/fibre-recorder/internal/library"
 	"github.com/ralph/fibre-recorder/internal/series"
@@ -62,26 +60,12 @@ type ComingShowing struct {
 	RecordingID string
 }
 
-// An evening show starts in these hours and isn't short.
-const (
-	eveningFrom  = series.Clock(20 * 60)
-	eveningTo    = series.Clock(22*60 + 30)
-	eveningShow  = 40 * time.Minute
-	minutesOfDay = 24 * 60
-)
-
-func clockOf(t time.Time) series.Clock { return series.Clock(t.Hour()*60 + t.Minute()) }
+const minutesOfDay = 24 * 60
 
 // viewSeries prepares a rule for somebody, or reports that it's none of their
 // business.
 func (s *Scheduler) viewSeries(r *Series, by string) bool {
-	r.Mine = slices.ContainsFunc(r.People, func(p auth.Person) bool { return p.ID == by })
-	if !s.separate(by) {
-		return true
-	}
-	r.shared = r.shared || len(r.People) > 1
-	r.People = slices.DeleteFunc(r.People, func(p auth.Person) bool { return p.ID != by })
-	return r.Mine
+	return s.viewPeople(&r.People, &r.Mine, &r.shared, by)
 }
 
 // loadSeries returns a rule as somebody sees it.
@@ -98,8 +82,9 @@ func (s *Scheduler) loadSeries(ctx context.Context, q querier, by, id string) (*
 
 // check says what's wrong with a rule.
 func (r *Series) check() error {
-	if r.Title == "" || utf8.RuneCountInString(r.Title) > MaxTitle {
-		return invalid("the title is empty or too long")
+	r.Title = strings.TrimSpace(r.Title)
+	if err := checkTitle(r.Title); err != nil {
+		return err
 	}
 	if r.Rule.At == nil && len(r.Rule.Days) > 0 {
 		return invalid("days go with a time")
@@ -108,8 +93,11 @@ func (r *Series) check() error {
 		return invalid("there is no such time of day")
 	}
 	for _, p := range []*time.Duration{r.PaddingBefore, r.PaddingAfter} {
-		if p != nil && (*p < 0 || *p > MaxPadding) {
-			return invalid("the padding has to be between 0 and %v", MaxPadding)
+		if p == nil {
+			continue
+		}
+		if err := checkPadding(*p); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -154,22 +142,22 @@ func (s *Scheduler) CreateSeries(ctx context.Context, by string, req SeriesReque
 		if err != nil {
 			return err
 		}
-		title := p.Programme.Title
-		r = &Series{ID: uuid.Must(uuid.NewV7()).String(), Title: episode.Title(title, req.Family), ChannelID: req.ChannelID, ChannelName: p.ChannelName,
-			Rule:          series.Rule{Show: episode.Read(episode.Programme{Title: title}).Show, Family: req.Family, At: req.At, Days: req.Days, Zone: zone, Repeats: req.Repeats},
+		programme := p.Programme
+		r = &Series{ID: uuid.Must(uuid.NewV7()).String(), Title: tidy(episode.Title(programme.Title)), ChannelID: req.ChannelID, ChannelName: p.ChannelName,
+			Rule:          series.Rule{Show: episode.Read(episode.Programme{Title: programme.Title}).Show, Family: req.Family, At: req.At, Days: req.Days, Zone: zone, Repeats: req.Repeats},
 			PaddingBefore: req.PaddingBefore, PaddingAfter: req.PaddingAfter, CreatedAt: now, UpdatedAt: now}
 		if req.Family {
-			first, _, ok := episode.Family(title)
+			first, _, ok := episode.Family(programme.Title)
 			if !ok {
 				return invalid("the title isn't one of several with the same beginning")
 			}
-			r.Rule.Show = first
+			r.Title, r.Rule.Show = tidy(episode.FamilyTitle(programme.Title)), first
 		}
 		if r.Rule.Show == "" {
 			return invalid("the title says nothing")
 		}
-		if at := clockOf(p.Programme.Start.In(zone)); req.At == nil && at >= eveningFrom && at <= eveningTo && p.Programme.End.Sub(p.Programme.Start) >= eveningShow {
-			r.Rule.Evening = &at
+		if req.At == nil {
+			r.Rule.Evening = series.Evening(programme.Start.In(zone), programme.End.In(zone))
 		}
 		if err := r.check(); err != nil {
 			return err
@@ -182,7 +170,7 @@ func (s *Scheduler) CreateSeries(ctx context.Context, by string, req SeriesReque
 			if o.ChannelID == r.ChannelID && o.Rule.Show == r.Rule.Show && o.Rule.Family == r.Rule.Family && o.Rule.Repeats == r.Rule.Repeats &&
 				minutes(o.Rule.At) == minutes(r.Rule.At) && daysOf(o.Rule.Days) == daysOf(r.Rule.Days) && s.viewSeries(o, by) {
 				r = o
-				return s.joinSeries(ctx, tx, r, by)
+				return s.joinSeries(ctx, tx, r, by, now)
 			}
 		}
 		if len(all) >= MaxSeries {
@@ -194,13 +182,13 @@ func (s *Scheduler) CreateSeries(ctx context.Context, by string, req SeriesReque
 			minutes(r.Rule.Evening), r.Rule.Repeats, seconds(r.PaddingBefore), seconds(r.PaddingAfter), store.Time(now), store.Time(now)); err != nil {
 			return err
 		}
-		if err := s.joinSeries(ctx, tx, r, by); err != nil {
+		if err := s.joinSeries(ctx, tx, r, by, now); err != nil {
 			return err
 		}
 		if err := s.noteOld(ctx, tx, r, by, now); err != nil {
 			return err
 		}
-		return s.rerun(ctx, tx, r, &req.Programme, now)
+		return s.rerun(ctx, tx, r, occasion{first: &req.Programme}, now)
 	})
 	if err != nil {
 		return nil, false, err
@@ -212,7 +200,7 @@ func (s *Scheduler) CreateSeries(ctx context.Context, by string, req SeriesReque
 }
 
 // rerun runs one rule after somebody changed it.
-func (s *Scheduler) rerun(ctx context.Context, tx *sql.Tx, r *Series, first *ProgrammeRef, now time.Time) error {
+func (s *Scheduler) rerun(ctx context.Context, tx *sql.Tx, r *Series, why occasion, now time.Time) error {
 	found, err := findSeries(ctx, tx, `WHERE s.id = ?`, r.ID) // with everybody who wants it
 	if err != nil || len(found) == 0 {
 		return err
@@ -221,27 +209,31 @@ func (s *Scheduler) rerun(ctx context.Context, tx *sql.Tx, r *Series, first *Pro
 	if err != nil {
 		return err
 	}
-	_, err = s.runRule(ctx, tx, found[0], s.guideOf(ctx, found[0]), open, first, now)
+	_, err = s.runRule(ctx, tx, found[0], s.guideOf(ctx, r.ChannelID, now), open, why, now)
 	return err
 }
 
 // joinSeries makes a rule somebody's, too, with what it has booked.
-func (s *Scheduler) joinSeries(ctx context.Context, tx *sql.Tx, r *Series, by string) error {
+func (s *Scheduler) joinSeries(ctx context.Context, tx *sql.Tx, r *Series, by string, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO series_people (series_id, person_id) VALUES (?, ?)`, r.ID, by); err != nil {
 		return err
 	}
-	episodes, err := findEpisodes(ctx, tx, r.ID)
+	booked, err := bookedBy(ctx, tx, r.ID)
 	if err != nil {
 		return err
 	}
-	for _, e := range episodes {
-		if e.state == series.Planned && e.recording != "" {
-			if err := want(ctx, tx, e.recording, by); err != nil {
-				return err
-			}
+	for _, id := range booked {
+		if err := want(ctx, tx, id, by, false); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// bookedBy are the recordings that a rule has booked and that aren't over.
+func bookedBy(ctx context.Context, tx *sql.Tx, id string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT recording_id FROM series_episodes WHERE series_id = ? AND state = 'planned' AND recording_id IS NOT NULL`, id)
+	return store.Collect(rows, err, func(row store.Scanner) (id string, err error) { err = row.Scan(&id); return id, err })
 }
 
 // noteOld writes down the episodes that somebody has recorded before they
@@ -255,7 +247,7 @@ func (s *Scheduler) noteOld(ctx context.Context, tx *sql.Tx, r *Series, by strin
 		if rec.Status() != StatusCompleted || !r.Rule.Shows(rec.Programme.Title) || !s.view(rec, by) {
 			continue
 		}
-		if err := note(ctx, tx, r.ID, rec.ID, storedProgramme{rec.Programme, rec.Told}, series.Had); err != nil {
+		if err := r.note(ctx, tx, rec.ID, storedProgramme{rec.Programme, rec.Told}, series.Had); err != nil {
 			return err
 		}
 	}
@@ -288,23 +280,17 @@ func (s *Scheduler) GetSeries(ctx context.Context, by, id string) (r *Series, co
 	if err != nil {
 		return nil, nil, until, err
 	}
-	guide := s.guideOf(ctx, r)
-	for _, p := range guide {
+	guide := s.guideOf(ctx, r.ChannelID, now)
+	for _, p := range guide.programmes {
 		until = later(until, p.End)
 	}
-	o, err := s.look(ctx, s.DB, r, guide, open, nil, now)
+	o, err := s.look(ctx, s.DB, r, guide, open, occasion{}, now)
 	if err != nil {
 		return nil, nil, until, err
 	}
 	// What has no recording by now has no room.
 	for _, d := range r.Rule.Decide(o.ahead, o.seen, o.past, func(series.Showing) bool { return false }) {
-		c := ComingShowing{Decision: d}
-		for _, e := range o.episodes {
-			if e.state == series.Planned && e.start.Equal(d.Start) {
-				c.RecordingID = e.recording
-			}
-		}
-		coming = append(coming, c)
+		coming = append(coming, ComingShowing{Decision: d, RecordingID: d.Ref})
 	}
 	return r, coming, until, nil
 }
@@ -351,76 +337,13 @@ func (s *Scheduler) UpdateSeries(ctx context.Context, by, id string, c SeriesCha
 			r.Title, minutes(r.Rule.At), daysOf(r.Rule.Days), r.Rule.Repeats, seconds(r.PaddingBefore), seconds(r.PaddingAfter), store.Time(now), id); err != nil {
 			return err
 		}
-		if c.At != nil || c.AnyTime || c.Days != nil || c.Repeats != nil {
-			if err := s.prune(ctx, tx, r, now); err != nil {
-				return err
-			}
-		}
-		return s.rerun(ctx, tx, r, nil, now)
+		return s.rerun(ctx, tx, r, occasion{changed: c.At != nil || c.AnyTime || c.Days != nil || c.Repeats != nil}, now)
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.poke()
 	return s.loadSeries(ctx, s.DB, by, id)
-}
-
-// prune calls off what a rule has booked and wouldn't book now.
-func (s *Scheduler) prune(ctx context.Context, tx *sql.Tx, r *Series, now time.Time) error {
-	open, err := findOpen(ctx, tx, now)
-	if err != nil {
-		return err
-	}
-	o, err := s.look(ctx, tx, r, s.guideOf(ctx, r), open, nil, now)
-	if err != nil {
-		return err
-	}
-	booked := map[slot]*seriesEpisode{}
-	for _, e := range o.episodes {
-		if rec := recordingOf(open, e.recording); e.state == series.Planned && rec != nil && rec.planned() && !rec.ByHand {
-			booked[slotOf(e.start, "")] = e
-		}
-	}
-	// Decide as if these weren't booked yet, but nothing else had room.
-	past := slices.DeleteFunc(slices.Clone(o.past), func(p series.Past) bool {
-		return p.State == series.Planned && booked[slotOf(p.Start, "")] != nil
-	})
-	for _, d := range r.Rule.Decide(o.ahead, o.seen, past, func(p series.Showing) bool { return booked[slotOf(p.Start, "")] != nil }) {
-		if e := booked[slotOf(d.Start, "")]; e != nil && d.Reason != series.Record {
-			if err := s.unbook(ctx, tx, r, open, e, now); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// unbook takes back what a rule has booked, if nobody else wants it.
-func (s *Scheduler) unbook(ctx context.Context, tx *sql.Tx, r *Series, open []*Recording, e *seriesEpisode, now time.Time) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM series_episodes WHERE id = ?`, e.id); err != nil {
-		return err
-	}
-	rec := recordingOf(open, e.recording)
-	if rec == nil || !rec.planned() || rec.ByHand {
-		return nil
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT person_id FROM series_people WHERE series_id IN (SELECT series_id FROM series_episodes WHERE recording_id = ? AND state = ?)`,
-		rec.ID, string(series.Planned))
-	others, err := store.Collect(rows, err, func(row store.Scanner) (p string, err error) { err = row.Scan(&p); return p, err })
-	if err != nil {
-		return err
-	}
-	if len(others) == 0 {
-		return s.withdraw(ctx, tx, rec, now, "")
-	}
-	for _, p := range r.People {
-		if !slices.Contains(others, p.ID) {
-			if err := leave(ctx, tx, rec.ID, p.ID); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // DeleteSeries ends a rule. Recordings stay, but those that it has booked and
@@ -433,27 +356,28 @@ func (s *Scheduler) DeleteSeries(ctx context.Context, by, id string) error {
 		if err != nil {
 			return err
 		}
+		booked, err := bookedBy(ctx, tx, id)
+		if err != nil {
+			return err
+		}
 		if r.shared {
-			_, err := tx.ExecContext(ctx, `DELETE FROM series_people WHERE series_id = ? AND person_id = ?`, id, by)
+			_, err = tx.ExecContext(ctx, `DELETE FROM series_people WHERE series_id = ? AND person_id = ?`, id, by)
+		} else {
+			_, err = tx.ExecContext(ctx, `DELETE FROM series WHERE id = ?`, id)
+		}
+		if err != nil {
 			return err
 		}
 		open, err := findOpen(ctx, tx, now)
 		if err != nil {
 			return err
 		}
-		episodes, err := findEpisodes(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		for _, e := range episodes {
-			if e.state == series.Planned {
-				if err := s.unbook(ctx, tx, r, open, e, now); err != nil {
-					return err
-				}
+		for _, id := range booked {
+			if err := s.release(ctx, tx, recordingOf(open, id), now); err != nil {
+				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM series WHERE id = ?`, id)
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
@@ -489,16 +413,15 @@ func (s *Scheduler) SetShowing(ctx context.Context, by, id string, ref Programme
 		if err != nil {
 			return err
 		}
-		o, err := s.look(ctx, tx, r, s.guideOf(ctx, r), open, nil, now)
+		o, err := s.look(ctx, tx, r, s.guideOf(ctx, r.ChannelID, now), open, occasion{}, now)
 		if err != nil {
 			return err
 		}
-		var rec *Recording
-		for _, e := range o.episodes {
-			if e.state == series.Planned && e.start.Equal(p.Start) {
-				rec = recordingOf(open, e.recording)
-			}
+		if err := o.save(ctx, tx, id, now); err != nil {
+			return err
 		}
+		rec := recordingOf(open, o.planned(p.Start, p.Title))
+		entry := storedProgramme{programmeOf(&p), s.told(ctx, &p)}
 		if record {
 			if rec != nil {
 				return nil // it is already
@@ -508,14 +431,14 @@ func (s *Scheduler) SetShowing(ctx context.Context, by, id string, ref Programme
 				return err
 			}
 			for _, other := range r.People {
-				if err := want(ctx, tx, rec.ID, other.ID); err != nil {
+				if err := want(ctx, tx, rec.ID, other.ID, false); err != nil {
 					return err
 				}
 			}
-			return s.set(ctx, tx, r, o, p, rec.ID, series.Planned)
+			return r.note(ctx, tx, rec.ID, entry, series.Planned)
 		}
 		if rec == nil {
-			return s.set(ctx, tx, r, o, p, "", series.Skipped)
+			return r.note(ctx, tx, "", entry, series.Skipped)
 		}
 		if !rec.planned() {
 			return fmt.Errorf("%w: the recording has begun; stop it instead", ErrState)
@@ -530,17 +453,4 @@ func (s *Scheduler) SetShowing(ctx context.Context, by, id string, ref Programme
 	}
 	s.poke()
 	return nil
-}
-
-// set writes down what somebody decided on a showing, in place of what was
-// there.
-func (s *Scheduler) set(ctx context.Context, tx *sql.Tx, r *Series, o *outlook, p library.Programme, recording string, state series.State) error {
-	for _, e := range o.episodes {
-		if (e.state == series.Skipped || e.state == series.Missing) && e.start.Equal(p.Start) {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM series_episodes WHERE id = ?`, e.id); err != nil {
-				return err
-			}
-		}
-	}
-	return note(ctx, tx, r.ID, recording, storedProgramme{programmeOf(&p), s.told(ctx, &p)}, state)
 }

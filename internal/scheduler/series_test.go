@@ -22,8 +22,8 @@ var sitcom = []string{"one 18:30 19:00 Sitcom#S01E01", "one 19:00 19:30 News", "
 // wants has somebody make a rule from a programme, "One 18:30 Sitcom".
 func (b *bench) wants(by, programme string, change ...func(*SeriesRequest)) *Series {
 	b.Helper()
-	f := strings.SplitN(programme, " ", 3)
-	req := SeriesRequest{ChannelID: b.channels[f[0]], Programme: ProgrammeRef{b.at(f[1]), f[2]}, Zone: "UTC"}
+	channel, p := b.programme(programme)
+	req := SeriesRequest{ChannelID: channel, Programme: p, Zone: "UTC"}
 	for _, c := range change {
 		c(&req)
 	}
@@ -446,9 +446,11 @@ func TestSeriesLeavesRoom(t *testing.T) {
 func (b *bench) fill(i int) {
 	b.Helper()
 	start := b.t0.Add(time.Duration(i+48) * 24 * time.Hour)
-	r := &Recording{ID: fmt.Sprintf("00000000-0000-7000-8000-%012d", i), Origin: Manual, Title: "Filler", ChannelID: b.channels["Two"], ChannelName: "Two", ByHand: true,
+	r := &Recording{ID: fmt.Sprintf("00000000-0000-7000-8000-%012d", i), Origin: Manual, Title: "Filler", ChannelID: b.channels["Two"], ChannelName: "Two",
 		Start: start, End: start.Add(time.Hour), AskedAt: b.t0, EffectiveStart: start, EffectiveEnd: start.Add(time.Hour), State: StateScheduled, CreatedAt: b.t0, UpdatedAt: b.t0}
-	if err := b.s.tx(b.Context(), func(tx *sql.Tx) error { return insert(b.Context(), tx, r) }); err != nil {
+	if err := b.s.tx(b.Context(), func(tx *sql.Tx) error {
+		return errors.Join(insert(b.Context(), tx, r), want(b.Context(), tx, r.ID, auth.Admin, true))
+	}); err != nil {
 		b.Fatal(err)
 	}
 }
@@ -579,4 +581,37 @@ func (b *bench) checkSeries(op string, hand map[string]bool) {
 	if strings.Contains(b.logs.String(), "can't be looked after") {
 		b.Errorf("after %s, a series failed", op)
 	}
+}
+
+// Who wants a recording only because of a series doesn't hold it.
+func TestHandAndSeriesOfOthers(t *testing.T) {
+	onBench(t, func(b *bench) {
+		ada, ben := b.person("ada"), b.person("ben")
+		b.set(func(c *config.Recording) { c.Separate = true })
+		b.guide(sitcom...)
+		channel, p := b.programme("One 18:30 Sitcom")
+		r, _ := b.books(ada, Request{ChannelID: channel, Programme: &p})
+		his := b.wants(ben, "One 18:30 Sitcom")
+		if got := b.must(r); names(got) != "ada ben" || !got.ByHand {
+			t.Errorf("%+v", got)
+		}
+		if err := b.s.DeleteSeries(b.Context(), ben, his.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.isBooked("One 18:30 Sitcom")
+		if got := names(b.must(r)); got != "ada" {
+			t.Errorf("it's for %q", got)
+		}
+		his = b.wants(ben, "One 18:30 Sitcom")
+		if _, err := b.s.Delete(b.Context(), ada, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.must(r); names(got) != "ben" || got.ByHand {
+			t.Errorf("%+v", got)
+		}
+		if err := b.s.DeleteSeries(b.Context(), ben, his.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.isBooked("")
+	})
 }

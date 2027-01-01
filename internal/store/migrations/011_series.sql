@@ -31,11 +31,15 @@ CREATE TABLE series_episodes (
     series_id    TEXT NOT NULL REFERENCES series (id) ON DELETE CASCADE,
     recording_id TEXT REFERENCES recordings (id) ON DELETE SET NULL,
     programme    TEXT NOT NULL,                 -- JSON, as in recordings
-    guide_start  TEXT NOT NULL,                 -- where the guide last had it
+    guide_start  TEXT NOT NULL,                 -- where the guide last had it,
+    title        TEXT NOT NULL,                 -- and how
+    episode      TEXT NOT NULL,                 -- JSON: episode.ID
+    version      INTEGER NOT NULL,              -- episode.Version; with another, it's read again from programme
     state        TEXT NOT NULL                  -- planned, had, missing, skipped
 ) STRICT;
 CREATE INDEX series_episodes_series ON series_episodes (series_id, guide_start);
 CREATE INDEX series_episodes_recording ON series_episodes (recording_id);
+CREATE INDEX series_episodes_planned ON series_episodes (series_id, recording_id) WHERE state = 'planned';
 
 -- What the guide showed in the last 30 days: a text on many of them is the
 -- show's, not an episode's.
@@ -49,5 +53,6 @@ CREATE TABLE series_showings (
     PRIMARY KEY (series_id, start, title)
 ) STRICT, WITHOUT ROWID;
 
--- 0: only series want it, so it gives way to what people book.
-ALTER TABLE recordings ADD COLUMN by_hand INTEGER NOT NULL DEFAULT 1;
+-- 0: this person wants it only because of a series. If nobody has booked a
+-- recording by hand, it gives way to what people book.
+ALTER TABLE recording_people ADD COLUMN by_hand INTEGER NOT NULL DEFAULT 1;

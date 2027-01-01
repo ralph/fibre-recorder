@@ -30,18 +30,19 @@ const (
 type step string
 
 const (
-	stepBlock   step = "block"   // it's time to start, but there's no room
-	stepUnblock step = "unblock" // the guide, or the user, has moved it to later
-	stepStart   step = "start"
-	stepEnd     step = "end"     // its time is over
-	stepStop    step = "stop"    // by the user
-	stepCapture step = "capture" // capture has ended, and there are media
-	stepDefer   step = "defer"   // the files can't be made for now
-	stepJoin    step = "join"    // the files are there
-	stepTidy    step = "tidy"    // everything else is done, too
-	stepFail    step = "fail"    // there's nothing to play: its time passed, nothing came, or it's lost
-	stepCancel  step = "cancel"  // by the user, before there was anything to play
-	stepDelete  step = "delete"  // by the user
+	stepBlock    step = "block"   // it's time to start, but there's no room
+	stepUnblock  step = "unblock" // the guide, or the user, has moved it to later
+	stepStart    step = "start"
+	stepEnd      step = "end"      // its time is over
+	stepStop     step = "stop"     // by the user
+	stepCapture  step = "capture"  // capture has ended, and there are media
+	stepDefer    step = "defer"    // the files can't be made for now
+	stepJoin     step = "join"     // the files are there
+	stepTidy     step = "tidy"     // everything else is done, too
+	stepFail     step = "fail"     // there's nothing to play: its time passed, nothing came, or it's lost
+	stepCancel   step = "cancel"   // by the user, before there was anything to play
+	stepDelete   step = "delete"   // by the user
+	stepWithdraw step = "withdraw" // only series wanted it, and they don't any more
 )
 
 // steps is the life of a recording: what can happen in which state, where
@@ -59,13 +60,14 @@ var steps = map[step]struct {
 	stepEnd:     {[]State{StateRecording}, StateEnding, "", ""},
 	stepStop:    {[]State{StateRecording}, StateEnding, EventStopped, ""},
 	// After a restart, what was captured is looked at again.
-	stepCapture: {[]State{StateRecording, StateEnding, StateJoining}, StateJoining, "", ""},
-	stepDefer:   {[]State{StateJoining, StatePending}, StatePending, EventMP4Pending, ""}, // reason
-	stepJoin:    {[]State{StateJoining, StatePending}, StateTidying, "", ""},
-	stepTidy:    {[]State{StateTidying}, StateDone, "", ""},
-	stepFail:    {[]State{StateScheduled, StateWaiting, StateRecording, StateEnding, StateJoining, StatePending}, StateDone, EventFailed, recorder.Failed}, // reasons
-	stepCancel:  {[]State{StateScheduled, StateWaiting, StateEnding}, StateDone, EventCancelled, Cancelled},
-	stepDelete:  {[]State{StateScheduled, StateWaiting, StateEnding, StateJoining, StatePending, StateTidying, StateDone}, StateDeleting, "", ""},
+	stepCapture:  {[]State{StateRecording, StateEnding, StateJoining}, StateJoining, "", ""},
+	stepDefer:    {[]State{StateJoining, StatePending}, StatePending, EventMP4Pending, ""}, // reason
+	stepJoin:     {[]State{StateJoining, StatePending}, StateTidying, "", ""},
+	stepTidy:     {[]State{StateTidying}, StateDone, "", ""},
+	stepFail:     {[]State{StateScheduled, StateWaiting, StateRecording, StateEnding, StateJoining, StatePending}, StateDone, EventFailed, recorder.Failed}, // reasons
+	stepCancel:   {[]State{StateScheduled, StateWaiting, StateEnding}, StateDone, EventCancelled, Cancelled},
+	stepDelete:   {[]State{StateScheduled, StateWaiting, StateEnding, StateJoining, StatePending, StateTidying, StateDone}, StateDeleting, "", ""},
+	stepWithdraw: {[]State{StateScheduled, StateWaiting}, StateDeleting, "", ""},
 }
 
 // can reports whether a step is possible now.

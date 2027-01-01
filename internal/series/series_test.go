@@ -119,9 +119,17 @@ func TestPast(t *testing.T) {
 		Missing: "record repeat repeat",
 		Skipped: "skipped repeat repeat",
 	} {
-		if got := reasons(r.Decide(in, in, []Past{{in[0], state}}, func(Showing) bool { return true })); got != want {
+		if got := reasons(r.Decide(in, in, []Past{{Showing: in[0], State: state}}, func(Showing) bool { return true })); got != want {
 			t.Errorf("%s: %s, want %s", state, got, want)
 		}
+	}
+	// The rule has changed: what is booked is decided on again.
+	late := Clock(9 * 60)
+	now := &Rule{Show: "soap", Zone: zone, At: &late}
+	open := []Past{{Showing: in[0], State: Planned, Ref: "a", Open: true}, {Showing: in[1], State: Planned, Ref: "b", Open: true}}
+	got := now.Decide(in, in, open, func(Showing) bool { t.Error("it has room already"); return false })
+	if reasons(got) != "other_time record other_time" || got[0].Ref != "a" || got[1].Ref != "b" || got[2].Ref != "" {
+		t.Errorf("%+v", got)
 	}
 	// Somebody is in the way of the first: the next one is taken.
 	full := func(s Showing) bool { return !s.Start.Equal(in[0].Start) }
@@ -129,7 +137,7 @@ func TestPast(t *testing.T) {
 		t.Error(got)
 	}
 	// What is booked already stays, also if the guide puts one before it.
-	if got := reasons(r.Decide(in, in, []Past{{in[1], Planned}}, full)); got != "repeat record repeat" {
+	if got := reasons(r.Decide(in, in, []Past{{Showing: in[1], State: Planned}}, full)); got != "repeat record repeat" {
 		t.Error(got)
 	}
 }
@@ -140,7 +148,7 @@ func TestForgets(t *testing.T) {
 		in := showings(t, r, "1 20:15 90 "+title)
 		old := in[0]
 		old.Start = old.Start.AddDate(-1, 0, 0)
-		if got := reasons(r.Decide(in, in, []Past{{old, Had}}, func(Showing) bool { return true })); got != want {
+		if got := reasons(r.Decide(in, in, []Past{{Showing: old, State: Had}}, func(Showing) bool { return true })); got != want {
 			t.Errorf("%s: %s, want %s", title, got, want)
 		}
 	}
@@ -155,7 +163,7 @@ func TestStable(t *testing.T) {
 	var past []Past
 	for _, d := range first {
 		if d.Reason == Record {
-			past = append(past, Past{d.Showing, Planned})
+			past = append(past, Past{Showing: d.Showing, State: Planned})
 		}
 	}
 	slices.Reverse(past)

@@ -4,7 +4,7 @@
 package series
 
 import (
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/ralph/fibre-recorder/internal/episode"
@@ -49,6 +49,10 @@ type Showing struct {
 type Past struct {
 	Showing
 	State State
+	Ref   string // whatever tells the caller which it is
+	// Open is a planned one that is decided on again, as the rule has
+	// changed.
+	Open bool
 }
 
 // State is what became of a showing.
@@ -78,15 +82,29 @@ type Decision struct {
 	Showing
 	Reason Reason
 	Of     time.Time
+	Ref    string // of the planned one that this is
 }
 
 // Shows says whether a title belongs to the rule.
 func (r *Rule) Shows(title string) bool {
-	if r.Family {
-		first, _, ok := episode.Family(title)
-		return ok && first == r.Show || episode.Read(episode.Programme{Title: title}).Show == r.Show
+	first, _, _ := episode.Family(title)
+	return r.Takes(episode.Read(episode.Programme{Title: title}).Show, first)
+}
+
+// Takes is Shows for a title that was read already: its show, and the
+// beginning if it's like a family's.
+func (r *Rule) Takes(show, family string) bool {
+	return show == r.Show || r.Family && family == r.Show
+}
+
+// Evening is where an evening show has its place, or nil if a programme isn't
+// one: it's long, and starts in these hours.
+func Evening(start, end time.Time) *Clock {
+	c := Clock(start.Hour()*60 + start.Minute())
+	if c < 20*60 || c > 22*60+30 || end.Sub(start) < 40*time.Minute {
+		return nil
 	}
-	return episode.Read(episode.Programme{Title: title}).Show == r.Show
+	return &c
 }
 
 // Decide goes through the showings ahead, which are of the rule's show and by
@@ -100,7 +118,7 @@ func (r *Rule) Decide(ahead, seen []Showing, past []Past, room func(Showing) boo
 	}
 	var have []had
 	for _, p := range past {
-		if p.State != Missing {
+		if p.State != Missing && !p.Open {
 			have = append(have, had{judge(p.ID), p.Start})
 		}
 	}
@@ -108,10 +126,16 @@ func (r *Rule) Decide(ahead, seen []Showing, past []Past, room func(Showing) boo
 	for _, s := range ahead {
 		d := Decision{Showing: s, Reason: Record}
 		id := judge(s.ID)
-		state := stateOf(past, s)
+		p := find(past, s)
+		if p.State == Planned {
+			d.Ref = p.Ref
+		}
+		if p.State == Had || p.State == Planned && !p.Open {
+			out = append(out, d)
+			continue
+		}
 		switch {
-		case state == Planned || state == Had:
-		case state == Skipped:
+		case p.State == Skipped:
 			d.Reason = WasSkipped
 		case !r.InTime(s.Start):
 			d.Reason = OtherTime
@@ -126,8 +150,8 @@ func (r *Rule) Decide(ahead, seen []Showing, past []Past, room func(Showing) boo
 				d.Reason = ProbablyRepeat
 			}
 		}
-		if d.Reason == Record && state != Planned && state != Had {
-			if room(s) {
+		if d.Reason == Record {
+			if p.Open || room(s) {
 				have = append(have, had{id, s.Start})
 			} else {
 				d.Reason = InTheWay
@@ -138,13 +162,13 @@ func (r *Rule) Decide(ahead, seen []Showing, past []Past, room func(Showing) boo
 	return out
 }
 
-func stateOf(past []Past, s Showing) State {
+func find(past []Past, s Showing) Past {
 	for _, p := range past {
 		if p.Start.Equal(s.Start) && p.Title == s.Title {
-			return p.State
+			return p
 		}
 	}
-	return ""
+	return Past{}
 }
 
 // InTime says whether the rule's time and days allow a start.
@@ -164,10 +188,8 @@ func (r *Rule) at(t time.Time, c Clock, off time.Duration, days []time.Weekday) 
 		if len(days) == 0 {
 			return true
 		}
-		for _, day := range days {
-			if day == on.Weekday() {
-				return true
-			}
+		if slices.Contains(days, on.Weekday()) {
+			return true
 		}
 	}
 	return false
@@ -179,14 +201,10 @@ func repeats(a, b episode.ID, apart time.Duration) bool {
 	if apart > forget {
 		a, b = a.Lasting(), b.Lasting()
 	}
-	if a.Text != "" && b.Text != "" && a.Text != b.Text && !seasoned(a, b) && a.Name == "" && b.Name == "" {
+	if a.Text != "" && b.Text != "" && a.Text != b.Text && !(a.Seasoned() && a.Number == b.Number) && a.Name == "" && b.Name == "" {
 		return false // a number alone can be another thing: "12" for part 1 of 2
 	}
 	return episode.Compare(a, b) == episode.Same
-}
-
-func seasoned(a, b episode.ID) bool {
-	return strings.HasPrefix(a.Number, "S") && a.Number == b.Number
 }
 
 // judge returns what leaves out the texts that the guide uses for the show as

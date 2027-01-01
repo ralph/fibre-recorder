@@ -149,11 +149,7 @@ func (s *Scheduler) enter(ctx context.Context, tx *sql.Tx, by string, req Reques
 		return nil, false, err
 	}
 	if o != nil {
-		o.ByHand = true
 		if err := s.join(ctx, tx, open, o, r, now); err != nil {
-			return nil, false, err
-		}
-		if err := save(ctx, tx, o, now); err != nil {
 			return nil, false, err
 		}
 		r = o
@@ -165,18 +161,12 @@ func (s *Scheduler) enter(ctx context.Context, tx *sql.Tx, by string, req Reques
 			return nil, false, err
 		}
 	}
-	return r, o == nil, want(ctx, tx, r.ID, by)
+	return r, o == nil, want(ctx, tx, r.ID, by, true)
 }
 
 // add stores a new recording, if there's room for it.
 func (s *Scheduler) add(ctx context.Context, tx *sql.Tx, open []*Recording, r *Recording, req Request, now time.Time) error {
-	scheduled := 0
-	for _, o := range open {
-		if o.planned() {
-			scheduled++
-		}
-	}
-	if scheduled >= MaxScheduled {
+	if scheduled(open) >= MaxScheduled {
 		return ErrTooMany
 	}
 	before := s.unplaced(open, now)
@@ -198,6 +188,16 @@ func (s *Scheduler) add(ctx context.Context, tx *sql.Tx, open []*Recording, r *R
 		}
 	}
 	return s.place(ctx, tx, open, before, r, now)
+}
+
+// scheduled is how many recordings haven't begun.
+func scheduled(open []*Recording) (n int) {
+	for _, o := range open {
+		if o.planned() {
+			n++
+		}
+	}
+	return n
 }
 
 // now is the time for what is written, as it's read later. So a booking's
@@ -366,11 +366,10 @@ func (s *Scheduler) check(r *Recording, now time.Time) (err error) {
 	r.Start, r.End = store.Round(r.Start), store.Round(r.End)
 	r.Title = strings.TrimSpace(r.Title)
 	most := s.Config().Recording.MaxDuration.Duration
+	if err := checkTitle(r.Title); err != nil {
+		return err
+	}
 	switch {
-	case r.Title == "" || utf8.RuneCountInString(r.Title) > MaxTitle:
-		return invalid("title must have 1 to %d characters", MaxTitle)
-	case !utf8.ValidString(r.Title) || strings.ContainsFunc(r.Title, unicode.IsControl):
-		return invalid("title has control characters")
 	case !r.End.After(r.Start):
 		return invalid("the end must be after the start")
 	case r.Origin == Manual && r.End.Sub(r.Start) < minNow:
@@ -383,7 +382,21 @@ func (s *Scheduler) check(r *Recording, now time.Time) (err error) {
 	case r.End.Year() > 9000:
 		return invalid("the end is too far away")
 	}
-	for _, p := range []time.Duration{r.PaddingBefore, r.PaddingAfter} {
+	return checkPadding(r.PaddingBefore, r.PaddingAfter)
+}
+
+func checkTitle(title string) error {
+	switch {
+	case title == "" || utf8.RuneCountInString(title) > MaxTitle:
+		return invalid("title must have 1 to %d characters", MaxTitle)
+	case !utf8.ValidString(title) || strings.ContainsFunc(title, unicode.IsControl):
+		return invalid("title has control characters")
+	}
+	return nil
+}
+
+func checkPadding(paddings ...time.Duration) error {
+	for _, p := range paddings {
 		if p < 0 || p > MaxPadding || p%time.Second != 0 {
 			return invalid("padding must be 0 to %d seconds", int(MaxPadding.Seconds()))
 		}
@@ -452,14 +465,12 @@ func (s *Scheduler) Update(ctx context.Context, by, id string, c Change) (r *Rec
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(open, func(o *Recording) bool { return o.ID == id })
-		if i < 0 {
+		if r = recordingOf(open, id); r == nil {
 			if r, err = s.loadFor(ctx, tx, now, by, id); err != nil {
 				return err
 			}
 			return fmt.Errorf("%w: the recording is over", ErrState)
 		}
-		r = open[i]
 		if !s.view(r, by) {
 			return ErrNotFound
 		}
@@ -509,6 +520,9 @@ func (s *Scheduler) Update(ctx context.Context, by, id string, c Change) (r *Rec
 		if !r.Start.Equal(was.Start) || !r.End.Equal(was.End) || r.PaddingBefore != was.PaddingBefore || r.PaddingAfter != was.PaddingAfter {
 			delete(before, r.ID)
 			r.AskedAt, r.ByHand = now, true
+			if _, err := tx.ExecContext(ctx, `UPDATE recording_people SET by_hand = 1 WHERE recording_id = ?`, id); err != nil {
+				return err
+			}
 			others := slices.DeleteFunc(slices.Clone(open), func(o *Recording) bool { return o == r })
 			if err := s.giveWay(ctx, tx, others, r, now); err != nil {
 				return err
