@@ -94,10 +94,12 @@ type grant struct {
 	root target // stands for the master playlist, whose addresses stay
 
 	mu      sync.Mutex
-	byURL   map[string]*target
+	known   map[reference]*target
 	targets map[int]*target // by id
 	next    int             // the next id: none is used twice
-	size    int             // about how much memory the addresses take
+	size    int             // about how much memory the targets take
+	bases   map[string]*base
+	loaded  map[*target]bool // the playlists that have versions
 }
 
 // A recording can go on for hours, and some sources give every segment a
@@ -106,16 +108,14 @@ type grant struct {
 // in the last one it loaded, or the one before.
 const (
 	keepVersions = 4
-	maxAddress   = 8192 // of one address, as in internal/hls
-	// maxAddresses is how many a playlist may have, repeated ones too, as
-	// each makes the rewritten one longer: a day of 2 s segments is
-	// 43,200.
-	maxAddresses = 100_000
-	// maxHeld is how much memory a grant's addresses may take: fewer old
-	// versions are kept then. addressCost is what each takes besides its
-	// text.
-	maxHeld     = 48 << 20
-	addressCost = 200
+	// maxAddresses is how many a playlist may have: a day of 2 s segments
+	// is 43,200, each maybe with a key. What internal/hls takes fits.
+	maxAddresses = 110_000
+	// maxHeld is about how much memory a grant's targets may take before
+	// it keeps only the last version of each playlist. targetCost is what
+	// each takes besides its text.
+	maxHeld    = 32 << 20
+	targetCost = 300
 )
 
 var (
@@ -123,10 +123,23 @@ var (
 	errGone             = errors.New("no playlist has this one's address any more")
 )
 
+// reference is an address as a playlist has it. It isn't kept resolved: the
+// base may be much longer, and is the same for all of a playlist.
+type reference struct{ base, ref string }
+
+// base is where playlists came from, without the query, which their
+// references don't get.
+type base struct {
+	key  string
+	url  *url.URL
+	uses int // by targets
+}
+
 // target is an address of the source that ffmpeg may ask for.
 type target struct {
 	id       int
-	url      string
+	base     *base
+	ref      string
 	playlist bool // a playlist, which the proxy rewrites; else media
 
 	// Under the grant's lock.
@@ -134,8 +147,27 @@ type target struct {
 	versions [][]*target // what the last versions of this playlist have, oldest first
 }
 
+// url is the source's address.
+func (t *target) url() string {
+	u, err := t.base.resolve(t.ref)
+	if err != nil {
+		return "" // can't be: it was parsed before
+	}
+	u.Fragment = ""
+	return u.String()
+}
+
+func (b *base) resolve(ref string) (*url.URL, error) {
+	u, err := url.Parse(ref)
+	if err == nil && b.url != nil {
+		u = b.url.ResolveReference(u)
+	}
+	return u, err
+}
+
 func newGrant(ctx context.Context, header http.Header) *grant {
-	return &grant{ctx: ctx, header: header, byURL: map[string]*target{}, targets: map[int]*target{}}
+	return &grant{ctx: ctx, header: header, known: map[reference]*target{}, targets: map[int]*target{},
+		bases: map[string]*base{}, loaded: map[*target]bool{}}
 }
 
 // Grant gives one ffmpeg process credentials of its own: the URL to pass
@@ -229,7 +261,7 @@ func (p *Proxy) fetch(ctx context.Context, w http.ResponseWriter, r *http.Reques
 	} else if rng := r.Header.Get("Range"); rng != "" {
 		header.Set("Range", rng)
 	}
-	resp, err := p.c.Fetch(ctx, Request{URL: t.url, Limit: limit, Header: header})
+	resp, err := p.c.Fetch(ctx, Request{URL: t.url(), Limit: limit, Header: header})
 	if err != nil {
 		w.WriteHeader(failed(err))
 		return
@@ -286,13 +318,13 @@ func (g *grant) rewrite(b []byte, base *url.URL, t *target) ([]byte, error) {
 	return []byte(strings.Join(lines, "\n")), nil
 }
 
-func (g *grant) rewriteLines(lines []string, base *url.URL, t *target) error {
+func (g *grant) rewriteLines(lines []string, from *url.URL, t *target) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if t != &g.root && t.uses == 0 { // while it was loaded
 		return errGone
 	}
-	v := &version{g: g, base: base, of: t}
+	v := &version{g: g, base: g.base(from)}
 	variant := false // the next address is a variant's playlist
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
@@ -316,14 +348,22 @@ func (g *grant) rewriteLines(lines []string, base *url.URL, t *target) error {
 			lines[i] = v.local(line, variant)
 			variant = false
 		}
-		if v.err != nil {
-			g.release(v.has)
-			return v.err
+		if v.count > maxAddresses {
+			g.release(v.has) // the versions before stay
+			return errTooManyAddresses
 		}
 	}
 	t.versions = append(t.versions, v.has)
+	g.loaded[t] = true
 	if len(t.versions) > keepVersions {
 		g.dropOldest(t)
+	}
+	if g.size > maxHeld {
+		for t := range g.loaded {
+			for len(t.versions) > 1 {
+				g.dropOldest(t)
+			}
+		}
 	}
 	return nil
 }
@@ -343,60 +383,72 @@ func (g *grant) release(has []*target) {
 			continue
 		}
 		delete(g.targets, t.id)
-		delete(g.byURL, t.url)
-		g.size -= len(t.url) + addressCost
+		delete(g.known, reference{t.base.key, t.ref})
+		g.size -= len(t.ref) + targetCost
+		if t.base.uses--; t.base.uses == 0 {
+			delete(g.bases, t.base.key)
+			g.size -= len(t.base.key)
+		}
 		// A playlist nobody can ask for again.
+		delete(g.loaded, t)
 		for len(t.versions) > 0 {
 			g.dropOldest(t)
 		}
 	}
 }
 
+// base is the one for from, which may be nil.
+func (g *grant) base(from *url.URL) *base {
+	b := &base{}
+	if from != nil {
+		u := *from
+		u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
+		b.key, b.url = u.String(), &u
+	}
+	if known := g.bases[b.key]; known != nil {
+		return known
+	}
+	return b // the first target brings it in
+}
+
 // version is a playlist while it's rewritten. The grant is locked.
 type version struct {
-	g    *grant
-	base *url.URL // its own address
-	of   *target
-	has  []*target // as often as it has them
-	err  error
+	g     *grant
+	base  *base
+	has   []*target // as often as it has them
+	count int       // all its addresses, unknown ones too: each makes the rewritten one longer
 }
 
 // add takes an address into the grant and this version.
-func (v *version) add(abs string, playlist bool) int {
+func (v *version) add(ref string, playlist bool) int {
 	g := v.g
-	t := g.byURL[abs]
+	t := g.known[reference{v.base.key, ref}]
 	if t == nil {
-		t = &target{id: g.next, url: abs, playlist: playlist}
+		// A copy, or the whole playlist stays in memory with it.
+		t = &target{id: g.next, base: v.base, ref: strings.Clone(ref), playlist: playlist}
 		g.next++
-		g.byURL[abs], g.targets[t.id] = t, t
-		g.size += len(abs) + addressCost
+		g.known[reference{v.base.key, t.ref}], g.targets[t.id] = t, t
+		g.size += len(t.ref) + targetCost
+		if t.base.uses++; t.base.uses == 1 {
+			g.bases[t.base.key] = t.base
+			g.size += len(t.base.key)
+		}
 	}
 	t.uses++
 	v.has = append(v.has, t)
-	for g.size > maxHeld && len(v.of.versions) > 0 {
-		g.dropOldest(v.of)
-	}
-	if g.size > maxHeld || len(v.has) > maxAddresses {
-		v.err = errTooManyAddresses
-	}
 	return t.id
 }
 
 // local is the proxy's address for ref, which is relative to the playlist.
 func (v *version) local(ref string, playlist bool) string {
-	u, err := url.Parse(ref)
-	if err == nil && v.base != nil {
-		u = v.base.ResolveReference(u)
+	if v.count++; v.count > maxAddresses {
+		return unknown // the playlist is refused
 	}
+	u, err := v.base.resolve(ref)
 	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
 		return unknown
 	}
-	u.Fragment = ""
-	abs := u.String()
-	if len(abs) > maxAddress {
-		return unknown
-	}
-	id := v.add(abs, playlist)
+	id := v.add(ref, playlist)
 	// ffmpeg looks at the extension: it keeps the source's.
 	ext := strings.ToLower(path.Ext(u.Path))
 	if len(ext) > 6 || strings.ContainsFunc(ext[min(len(ext), 1):], func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') }) {

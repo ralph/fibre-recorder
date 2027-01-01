@@ -30,7 +30,7 @@ func TestGrantForgetsOldAddresses(t *testing.T) {
 	variant := mustRewrite(t, g, string(master("https://tv.example/live/media.m3u8")), nil, &g.root)[0]
 	u, _ := url.Parse(variant)
 	media, _ := g.target(u.Path)
-	base, _ := url.Parse(media.url)
+	base, _ := url.Parse(media.url())
 	seen := map[string]bool{}
 	var versions [][]string
 	for load := range 50 {
@@ -48,12 +48,9 @@ func TestGrantForgetsOldAddresses(t *testing.T) {
 		}
 		versions = append(versions, v)
 	}
-	held := 0
-	for a := range g.byURL {
-		held += len(a) + addressCost
-	}
-	if g.size != held || len(g.targets) != len(g.byURL) || len(g.targets) != 2+100*keepVersions {
-		t.Errorf("%d bytes instead of %d, %d addresses, %d ids", g.size, held, len(g.targets), len(g.byURL))
+	checkSize(t, g)
+	if len(g.targets) != 2+100*keepVersions {
+		t.Errorf("%d addresses", len(g.targets))
 	}
 	for i, v := range versions {
 		if want := i >= len(versions)-keepVersions; knows(g, v[0]) != want || knows(g, v[99]) != want {
@@ -80,37 +77,93 @@ func TestGrantKeepsNumbers(t *testing.T) {
 	}
 }
 
-// A playlist can't take more memory than the limit, and one that was
-// refused leaves nothing behind.
-func TestGrantLimits(t *testing.T) {
+// checkSize counts again what the grant holds.
+func checkSize(t *testing.T, g *grant) {
+	t.Helper()
+	size, bases := 0, map[string]bool{}
+	for r, k := range g.known {
+		if g.targets[k.id] != k {
+			t.Errorf("%d isn't known by its number", k.id)
+		}
+		size += len(r.ref) + targetCost
+		bases[r.base] = true
+	}
+	for b := range bases {
+		size += len(b)
+	}
+	if g.size != size || len(g.targets) != len(g.known) || len(g.bases) != len(bases) {
+		t.Errorf("%d bytes instead of %d, %d addresses, %d known, %d bases instead of %d", g.size, size, len(g.targets), len(g.known), len(g.bases), len(bases))
+	}
+}
+
+func numbered(n, from int) string {
+	var s strings.Builder
+	s.WriteString("#EXTM3U\n")
+	for i := range n {
+		fmt.Fprintf(&s, "%d.ts\n", from+i)
+	}
+	return s.String()
+}
+
+// Long playlists, each with a long address of its own: only old versions
+// make room, and never the last one of a playlist.
+func TestGrantMakesRoom(t *testing.T) {
 	g := newGrant(t.Context(), nil)
-	long, _ := url.Parse("https://tv.example/" + strings.Repeat("x", 8000) + "/media.m3u8")
-	list := func(n, from int) string {
-		var s strings.Builder
-		s.WriteString("#EXTM3U\n")
-		for i := range n {
-			fmt.Fprintf(&s, "%d\n", from+i)
+	var media []*target
+	for _, a := range mustRewrite(t, g, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://tv.example/v.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\nhttps://tv.example/a.m3u8\n", nil, &g.root) {
+		u, _ := url.Parse(a)
+		m, _ := g.target(u.Path)
+		media = append(media, m)
+	}
+	for load := range 3 {
+		var last []string
+		for i, m := range media {
+			from, _ := url.Parse(fmt.Sprintf("https://tv.example/%d/%s/media.m3u8", i, strings.Repeat("x", 2000)))
+			last = append(last, mustRewrite(t, g, numbered(43_200, load*43_200), from, m)[0])
 		}
-		return s.String()
+		for _, a := range last {
+			if !knows(g, a) {
+				t.Errorf("load %d: %s is gone", load, a)
+			}
+		}
+		checkSize(t, g)
 	}
-	if _, err := g.rewrite([]byte(list(7000, 0)), long, &g.root); !errors.Is(err, errTooManyAddresses) {
-		t.Fatal(err)
+	if len(g.targets) != 2+2*43_200 {
+		t.Errorf("%d addresses", len(g.targets))
 	}
-	if g.size != 0 || len(g.targets) != 0 || len(g.byURL) != 0 {
-		t.Errorf("%d bytes, %d addresses left", g.size, len(g.targets))
-	}
-	// Each fits alone: older versions make room.
-	for i := range 5 {
-		mustRewrite(t, g, list(4000, i*4000), long, &g.root)
-		if g.size > maxHeld {
-			t.Fatalf("%d bytes", g.size)
+}
+
+// A reload that is refused leaves nothing behind, and the addresses of the
+// one before stay.
+func TestGrantRefuses(t *testing.T) {
+	g := newGrant(t.Context(), nil)
+	from, _ := url.Parse("https://tv.example/media.m3u8")
+	good := mustRewrite(t, g, numbered(10, 0), from, &g.root)
+	for name, list := range map[string]string{
+		"many":     numbered(maxAddresses+1, 100),
+		"repeated": strings.Repeat("a.ts\n", maxAddresses+1),
+		"no URLs":  strings.Repeat(":\n", maxAddresses+1),
+		"one tag":  "#EXT-X-KEY" + strings.Repeat(`,URI="a.ts"`, maxAddresses+1),
+	} {
+		if _, err := g.rewrite([]byte(list), from, &g.root); !errors.Is(err, errTooManyAddresses) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if checkSize(t, g); len(g.targets) != 10 || !knows(g, good[9]) {
+			t.Errorf("%s: %d addresses", name, len(g.targets))
 		}
 	}
-	if _, err := g.rewrite([]byte(strings.Repeat("a\n", maxAddresses+1)), long, &g.root); !errors.Is(err, errTooManyAddresses) {
-		t.Error(err)
-	}
-	if a := mustRewrite(t, g, strings.Repeat("y", maxAddress), long, &g.root); !strings.HasSuffix(a[0], "/unknown") {
-		t.Errorf("%s", a[0])
+}
+
+// A new token in the playlist's own address changes nothing for what is
+// relative to it.
+func TestGrantIgnoresThePlaylistsQuery(t *testing.T) {
+	g := newGrant(t.Context(), nil)
+	a, _ := url.Parse("https://tv.example/media.m3u8?token=1")
+	b, _ := url.Parse("https://tv.example/media.m3u8?token=2")
+	first, second := mustRewrite(t, g, numbered(1, 0), a, &g.root), mustRewrite(t, g, numbered(1, 0), b, &g.root)
+	u, _ := url.Parse(first[0])
+	if seg, ok := g.target(u.Path); first[0] != second[0] || !ok || seg.url() != "https://tv.example/0.ts" {
+		t.Errorf("%s, then %s", first[0], second[0])
 	}
 }
 
