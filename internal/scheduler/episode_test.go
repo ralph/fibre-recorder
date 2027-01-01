@@ -68,6 +68,26 @@ func TestFollowsTheEpisode(t *testing.T) {
 			[]string{"one 18:00 18:30 Sitcom (S01E04)#E04", "one 18:30 19:00 Sitcom (S01E05)#E05"},
 			[]string{"one 18:00 18:30 News", "one 18:30 19:00 Sitcom#E04", "one 19:00 19:30 Sitcom#E05"},
 			"18:58:00-19:40:00", "Sitcom (S01E05)"},
+		"the same number in another season": {
+			[]string{"one 18:30 19:00 Sitcom#Staffel 1, Folge 5"},
+			[]string{"one 18:30 19:00 Special", "one 19:30 20:00 Sitcom#Staffel 2, Folge 5"},
+			"18:28:00-19:10:00", ""},
+		"it has changed places": {
+			[]string{"one 18:30 19:00 Sitcom", "one 19:00 21:00 Film"},
+			[]string{"one 18:30 20:30 Film", "one 20:30 21:00 Sitcom"},
+			"20:28:00-21:10:00", ""},
+		"longer, and a new one later": {
+			[]string{"one 18:30 19:00 Sitcom", "one 19:00 21:00 Film"},
+			[]string{"one 18:30 19:10 Sitcom", "one 19:10 21:10 Film", "one 21:10 21:40 Sitcom"},
+			"18:28:00-19:20:00", ""},
+		"another text, and a new one without": {
+			[]string{"one 18:30 19:00 Sitcom|Bob loses his keys.", "one 19:00 20:00 Film"},
+			[]string{"one 18:30 19:00 Sitcom|Bob finds his keys.", "one 19:00 20:00 Film", "one 20:00 20:30 Sitcom"},
+			"18:28:00-19:10:00", ""},
+		"two titles, and one is left": {
+			[]string{"one 18:30 19:00 Sitcom#S01E05", "one 18:30 19:00 NEU: Sitcom#S01E05"},
+			[]string{"one 19:00 19:30 Sitcom#S01E05"},
+			"18:58:00-19:40:00", ""},
 		"a worded number counts": {
 			[]string{"one 18:30 19:00 Sitcom#Folge 3"},
 			[]string{"one 18:30 19:00 Sitcom", "one 19:30 20:00 Sitcom#Folge 3"},
@@ -183,20 +203,22 @@ func TestGoneIsGone(t *testing.T) {
 // A guide that has a programme twice has it recorded once.
 func TestJoinsTheOtherTitle(t *testing.T) {
 	for name, test := range map[string]struct {
-		first, second string
+		first, second string // after the start
 		joins         bool
 	}{
-		"marked as new":  {"Sitcom|Bob loses his keys.", "NEU: Sitcom|Bob loses his keys.", true},
-		"without a text": {"Sitcom", "NEU: Sitcom", true},
-		"another number": {"Sitcom (1)", "Sitcom (2)", false},
-		"another show":   {"Sitcom", "Soap", false},
+		"marked as new":  {"19:00 Sitcom|Bob loses his keys.", "19:00 NEU: Sitcom|Bob loses his keys.", true},
+		"without a text": {"19:00 Sitcom", "19:00 NEU: Sitcom", true},
+		"another number": {"19:00 Sitcom (1)", "19:00 Sitcom (2)", false},
+		"another show":   {"19:00 Sitcom", "19:00 Soap", false},
+		"longer":         {"19:00 Sitcom", "19:30 LIVE: Sitcom", false},
+		"a repeat":       {"19:00 Sitcom", "19:00 Sitcom (Wh.)", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			onBench(t, func(b *bench) {
-				b.guide("one 18:30 19:00 "+test.first, "one 18:30 19:00 "+test.second)
-				title, _, _ := strings.Cut(test.first, "|")
+				b.guide("one 18:30 "+test.first, "one 18:30 "+test.second)
+				title, _, _ := strings.Cut(test.first[6:], "|")
 				r := b.book("One 18:30 " + title)
-				title, _, _ = strings.Cut(test.second, "|")
+				title, _, _ = strings.Cut(test.second[6:], "|")
 				o, created := b.books(auth.Admin, Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("18:30"), title}})
 				if created == test.joins || (o.ID == r.ID) != test.joins {
 					t.Errorf("created %v", created)
@@ -204,6 +226,35 @@ func TestJoinsTheOtherTitle(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Where a programme was that is gone, another episode isn't it.
+func TestJoinsNoOtherEpisode(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.set(func(c *config.Recording) { c.MaxConcurrent = 2 })
+		b.guide("one 18:00 18:30 Sitcom|Alice moves in.", "one 18:30 19:00 Sitcom|Bob loses his keys.")
+		r := b.book("One 18:30 Sitcom")
+		b.guide("one 18:00 18:30 Special", "one 18:30 19:00 Sitcom|Alice moves in.")
+		if o, created := b.books(auth.Admin, Request{ChannelID: b.channels["One"], Programme: &ProgrammeRef{b.at("18:30"), "Sitcom"}}); !created || o.ID == r.ID {
+			t.Error("joined another episode")
+		}
+	})
+}
+
+// An old booking that the guide has moved stays where that was.
+func TestFollowsAnOldBookingFromThere(t *testing.T) {
+	onBench(t, func(b *bench) {
+		b.guide("one 18:00 18:30 News")
+		r := b.book("One 18:00 News")
+		if _, err := b.st.DB().ExecContext(b.Context(), `UPDATE recordings SET programme = json_remove(programme, '$.told')`); err != nil {
+			t.Fatal(err)
+		}
+		b.guide("one 18:40 19:10 News")
+		b.goTo("00:02")
+		b.guide("one 17:40 18:10 News", "one 18:40 19:20 News")
+		b.goTo("00:04")
+		b.window(r, "18:38:00-19:30:00")
+	})
 }
 
 // A booking from before episodes were recognised is followed by title and time,

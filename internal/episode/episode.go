@@ -61,6 +61,8 @@ var (
 	liveMark   = regexp.MustCompile(`(?i)^(?:live|neu|new)\s*:\s*|\s*[(\[](?:live|neu|new)[)\]]\s*$`)
 	seasonEp   = regexp.MustCompile(`(?i)\(?\bS(\d{1,4})\s*[/.]?\s*E(\d{1,5})\b\)?`)
 	epSeason   = regexp.MustCompile(`(?i)\(?\bE(\d{1,5})\s*[/.]?\s*S(\d{1,4})\b\)?`)
+	seasonWord = regexp.MustCompile(`(?i)\(?\b(?:staffel|season)\s*(\d{1,4})\s*[-–,.:/]?\s*(?:folge|episode)\s*(\d{1,5})\b\)?`)
+	wordSeason = regexp.MustCompile(`(?i)\(?\b(?:folge|episode)\s*(\d{1,5})\s*[-–,.:/]?\s*\(?(?:staffel|season)\s*(\d{1,4})\b\)?`)
 	partOf     = regexp.MustCompile(`\s*\((\d{1,3})\s*/\s*\d{1,3}\)\s*$`)
 	partWord   = regexp.MustCompile(`(?i)\s*[-:–,]?\s*\(?\b(?:teil|part)\s*(\d{1,3})(?:\s*/\s*\d{1,3})?\)?\s*$`)
 	bracketed  = regexp.MustCompile(`\s*\((\d{1,5})\)\s*$`)
@@ -173,18 +175,19 @@ func readField(s string) (number, part string) {
 	return "?" + fold(rest), part
 }
 
-// cutSeason finds "S1E5" or "E5S1" and returns what is around it.
+// cutSeason finds "S1E5", "E5S1" or the same in words, and returns what is
+// around it.
 func cutSeason(s string) (number, rest string) {
-	season, ep := 1, 2
-	m := seasonEp.FindStringSubmatchIndex(s)
-	if m == nil {
-		if m = epSeason.FindStringSubmatchIndex(s); m == nil {
-			return "", s
+	for _, f := range []struct {
+		re         *regexp.Regexp
+		season, ep int
+	}{{seasonEp, 1, 2}, {epSeason, 2, 1}, {seasonWord, 1, 2}, {wordSeason, 2, 1}} {
+		if m := f.re.FindStringSubmatchIndex(s); m != nil {
+			group := func(i int) string { return trim(s[m[2*i]:m[2*i+1]]) }
+			return "S" + group(f.season) + "E" + group(f.ep), strings.Trim(s[:m[0]]+" "+s[m[1]:], " -–:")
 		}
-		season, ep = 2, 1
 	}
-	group := func(i int) string { return trim(s[m[2*i]:m[2*i+1]]) }
-	return "S" + group(season) + "E" + group(ep), strings.Trim(s[:m[0]]+" "+s[m[1]:], " -–:")
+	return "", s
 }
 
 // readTitle takes marks and numbers off a title, whatever their order.

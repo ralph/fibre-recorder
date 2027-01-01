@@ -63,11 +63,31 @@ func (l listing) judged() listing {
 	return l
 }
 
+// once leaves one of the entries that are the same programme, which a guide
+// can have with several titles: the one with this title, if there is one.
+// places are where the entries were.
+func (l listing) once(title string) (out listing, places []int) {
+next:
+	for i, e := range l {
+		for j := len(out) - 1; j >= 0 && out[j].Start.Equal(e.Start); j-- {
+			if out[j].Show == e.Show && episode.Compare(out[j].ID, e.ID) != episode.Other {
+				if e.Title == title {
+					out[j], places[j] = e, i
+				}
+				continue next
+			}
+		}
+		out, places = append(out, e), append(places, i)
+	}
+	return out, places
+}
+
 // remember is what to keep of the programmes around p for following it.
 func remember(around []library.Programme, p *library.Programme) told {
-	for i := range around {
-		if around[i].Start.Equal(p.Start) && around[i].Title == p.Title {
-			b, err := json.Marshal(read(around).judged())
+	l, places := read(around).judged().once(short(p.Title))
+	for i, place := range places {
+		if around[place].Start.Equal(p.Start) && around[place].Title == p.Title {
+			b, err := json.Marshal(l)
 			if err != nil {
 				return told{} // a time out of range
 			}
@@ -78,8 +98,9 @@ func remember(around []library.Programme, p *library.Programme) told {
 }
 
 // booked is the listing that the recording was booked from, and where its
-// programme is in it. If there is none, it's the programme alone, without
-// its texts: nobody knows whether they name the episode.
+// programme is in it. If there is none, it's the programme alone, where the
+// guide last had it: without its length, so that only the distance counts, and
+// without its texts, as nobody knows whether they name the episode.
 func (r *Recording) booked() (listing, int) {
 	var l listing
 	if r.Told.Version == episode.Version && json.Unmarshal(r.Told.Around, &l) == nil && r.Told.At < len(l) {
@@ -87,6 +108,7 @@ func (r *Recording) booked() (listing, int) {
 	}
 	e := r.Programme.entry()
 	e.ID.Name, e.ID.Text = "", ""
+	e.Start, e.End = r.GuideStart, r.GuideStart
 	return listing{e}, 0
 }
 
@@ -95,12 +117,14 @@ func (p *Programme) entry() entry {
 	return read([]library.Programme{{Title: p.Title, Subtitle: p.Subtitle, Description: p.Description, Episode: p.Episode, Start: p.Start, End: p.End}})[0]
 }
 
-// How well two programmes fit.
+// How well two programmes fit. The order has to count more than how far
+// something has moved, and that more than a text or a length that may just have
+// been corrected.
 const (
 	sameEpisode  = 8000
 	sameTitle    = 4000 // nothing says that it's another episode
-	unlikeTitle  = 2000 // but the texts differ
-	sameDuration = 1000
+	unlikeTitle  = 3900 // but the texts differ
+	sameDuration = 200
 )
 
 // fit is how well e, of an older listing, fits n. 0: it's another programme.
@@ -127,14 +151,37 @@ func (e *entry) fit(n *entry) int {
 	return score - int(n.Start.Sub(e.Start).Abs()/time.Minute)
 }
 
-// find returns where programme at is in a later listing, or -1. Both are laid
-// side by side without changing the order, so that as much as possible fits.
-// It's ambiguous if two places are equally good.
+// find returns where programme at is in a later listing, or -1. It's ambiguous
+// if two places are equally good.
 func (l listing) find(at int, now listing, may func(entry) bool) (best int, ambiguous bool) {
+	now, places := now.once(l[at].Title)
+	best, most, ambiguous := l.align(at, now, may)
+	if best < 0 {
+		best = l.alone(at, now, may)
+	} else if k := slices.IndexFunc(now, func(e entry) bool { return e.Start.Equal(l[at].Start) && e.Title == l[at].Title }); k >= 0 && k != best &&
+		(l.same(at, now[k]) || !l.same(at, now[best]) && l[at].fit(&now[k]) > 0) {
+		// Something is where it was. If nothing else needs that place, it's
+		// still the programme, and the better one is new.
+		if _, without, _ := l.align(at, slices.Delete(slices.Clone(now), k, k+1), may); without == most {
+			best, ambiguous = k, false
+		}
+	}
+	if best >= 0 {
+		best = places[best]
+	}
+	return best, ambiguous
+}
+
+func (l listing) same(at int, e entry) bool {
+	return l[at].Show == e.Show && episode.Compare(l[at].ID, e.ID) == episode.Same
+}
+
+// align lays both listings side by side without changing the order, so that as
+// much as possible fits, and returns where programme at ends up and how well it
+// all fits. -1: better without it.
+func (l listing) align(at int, now listing, may func(entry) bool) (best, most int, ambiguous bool) {
 	before, after := l[:at].fits(now), l[at+1:].reversed().fits(now.reversed())
 	best = -1
-	// Without the programme, as if it's gone.
-	most := 0
 	for j := range len(now) + 1 {
 		most = max(most, before[j]+after[len(now)-j])
 	}
@@ -146,11 +193,32 @@ func (l listing) find(at int, now listing, may func(entry) bool) (best int, ambi
 		switch total := before[j] + f + after[len(now)-j-1]; {
 		case total > most:
 			best, most, ambiguous = j, total, false
-		case total == most && best >= 0 && !now[j].Start.Equal(now[best].Start): // or it's there twice, with two titles
+		case total == most && best >= 0:
 			ambiguous = true
 		}
 	}
-	return best, ambiguous
+	return best, most, ambiguous
+}
+
+// alone returns where programme at is if it has changed places with others: the
+// only entry that fits it, and that fits nothing else from before. Or -1.
+func (l listing) alone(at int, now listing, may func(entry) bool) int {
+	found := -1
+	for j := range now {
+		if l[at].fit(&now[j]) == 0 || !may(now[j]) {
+			continue
+		}
+		if found >= 0 || episode.Compare(l[at].ID, now[j].ID) == episode.Unlike {
+			return -1
+		}
+		found = j
+		for i := range l {
+			if i != at && l[i].fit(&now[j]) > 0 {
+				return -1
+			}
+		}
+	}
+	return found
 }
 
 // fits is how well the listing fits the first 0, 1, 2 and so on of now.

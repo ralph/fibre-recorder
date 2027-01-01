@@ -127,16 +127,20 @@ func (s *Scheduler) same(ctx context.Context, open []*Recording, r *Recording) (
 		if before[i].Show != mine.Show {
 			continue
 		}
-		at := o.GuideStart
+		at, end := o.GuideStart, o.End
 		best, ambiguous, err := s.showing(ctx, o)
 		if err != nil && best == nil {
 			return nil, err
 		}
+		verdict := episode.Compare(before[i].ID, mine.ID)
 		if best != nil && !ambiguous {
-			at = best.Start
+			at, end = best.Start, best.End
+		} else if verdict == episode.Unlike {
+			continue // what is there now may be another one
 		}
-		// The guide may have it twice, with two titles.
-		if at.Equal(r.GuideStart) && episode.Compare(before[i].ID, mine.ID) != episode.Other {
+		// The guide may have it twice, with two titles. But nobody gets less
+		// than they asked for.
+		if at.Equal(r.GuideStart) && !r.End.After(end) && verdict != episode.Other && (before[i].Title == mine.Title || before[i].Repeat == mine.Repeat) {
 			return o, nil
 		}
 	}
