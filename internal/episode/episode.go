@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"html"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -26,9 +27,12 @@ type ID struct {
 	// Number is "S1E5", "#5" (no season), "3.1." (a date), or "?" and the
 	// guide's own text.
 	Number string `json:"number,omitempty"`
-	Part   string `json:"part,omitempty"` // "1" of several that can share a number
-	Name   string `json:"name,omitempty"` // the episode's title, folded
-	Text   string `json:"text,omitempty"` // a hash of the folded description
+	// Also is a number of another kind, if the guide has two: it may leave
+	// out either of them later.
+	Also string `json:"also,omitempty"`
+	Part string `json:"part,omitempty"` // "1" of several that can share a number
+	Name string `json:"name,omitempty"` // the episode's title, folded
+	Text string `json:"text,omitempty"` // a hash of the folded description
 }
 
 // Reading is a programme's show and episode.
@@ -43,6 +47,7 @@ type Verdict int
 
 const (
 	Unclear Verdict = iota
+	Unlike          // a name or a description differs, which may be a correction
 	Same
 	Other
 )
@@ -76,32 +81,50 @@ func Read(p Programme) Reading {
 	r.Show = fold(title)
 	subNumber, subPart, name := readSubtitle(unescape(p.Subtitle), r.Show)
 	field, fieldPart := readField(unescape(p.Episode))
-	r.ID = ID{Number: pick(field, number, subNumber), Part: cmp.Or(fieldPart, part, subPart), Name: name, Text: hash(fold(unescape(p.Description)))}
+	best, also := pick(field, number, subNumber)
+	r.ID = ID{Number: best, Also: also, Part: cmp.Or(fieldPart, part, subPart), Name: name, Text: hash(fold(unescape(p.Description)))}
 	return r
 }
 
-// pick takes the number that says the most, and of equal ones the first.
-func pick(numbers ...string) string {
-	best := ""
+// pick takes the number that says the most, and the next one of another kind.
+// Of equal ones it's the first.
+func pick(numbers ...string) (best, also string) {
+	slices.SortStableFunc(numbers, func(a, b string) int { return rank(b) - rank(a) })
+	best = numbers[0]
 	for _, n := range numbers {
-		if n != "" && (best == "" || rank(n) > rank(best)) {
-			best = n
+		if n != "" && rank(n) != rank(best) {
+			return best, n
 		}
 	}
-	return best
+	return best, ""
 }
 
-// rank is how much a number says about the episode.
+// rank is how much a number says about the episode. 0: there is none.
 func rank(number string) int {
-	switch kind(number) {
-	case 'S':
+	switch {
+	case number == "":
+		return 0
+	case number[0] == 'S':
+		return 4
+	case number[0] == '#':
 		return 3
-	case '#':
-		return 2
-	case '.':
+	case number[0] == '?':
 		return 1
 	}
-	return 0
+	return 2 // a date
+}
+
+// numbers returns the first two numbers of the same kind in both: "E5" of a
+// season and "#105" of the whole show can be the same episode.
+func numbers(a, b ID) (string, string) {
+	for _, x := range []string{a.Number, a.Also} {
+		for _, y := range []string{b.Number, b.Also} {
+			if x != "" && rank(x) == rank(y) {
+				return x, y
+			}
+		}
+	}
+	return "", ""
 }
 
 // Compare says whether two programmes of one show are the same episode.
@@ -109,30 +132,24 @@ func rank(number string) int {
 // corrected. One of them must have only the texts that name an episode
 // (Judge), or all programmes with one text for the show are the same.
 func Compare(a, b ID) Verdict {
-	if a.Number != "" && b.Number != "" && kind(a.Number) == kind(b.Number) && a.Number != b.Number || a.Part != "" && b.Part != "" && a.Part != b.Part {
+	x, y := numbers(a, b)
+	if x != y || a.Part != "" && b.Part != "" && a.Part != b.Part {
 		return Other
 	}
 	if a.Name != "" && b.Name != "" {
 		if a.Name == b.Name {
 			return Same
 		}
-		return Unclear // also with equal numbers: parts of one episode
+		return Unlike // also with equal numbers: parts of one episode
 	}
 	// A guide's own text may be one for the whole season.
-	if a.Number != "" && a.Number == b.Number && kind(a.Number) != '?' || a.Part != "" && a.Part == b.Part || a.Text != "" && a.Text == b.Text {
+	if x != "" && x[0] != '?' || a.Part != "" && a.Part == b.Part || a.Text != "" && a.Text == b.Text {
 		return Same
 	}
-	return Unclear
-}
-
-// kind is how a number counts: "E5" of a season and "#105" of the whole show
-// can be the same episode.
-func kind(number string) byte {
-	switch number[0] {
-	case 'S', '#', '?':
-		return number[0]
+	if a.Text != "" && b.Text != "" {
+		return Unlike
 	}
-	return '.'
+	return Unclear
 }
 
 // readField reads the guide's own field, which can be as free as a title.

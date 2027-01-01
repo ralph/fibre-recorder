@@ -58,6 +58,9 @@ func TestRead(t *testing.T) {
 			t.Errorf("%q, %q, %q: %+v", c.title, c.sub, c.field, r)
 		}
 	}
+	if r := Read(Programme{Title: "Harbour Lane (7)", Subtitle: "S01/E05", Episode: "E05"}); r.ID.Number != "S1E5" || r.ID.Also != "#5" {
+		t.Errorf("%+v", r)
+	}
 	a, b := Read(Programme{Title: "A", Description: "Bob  loses his keys."}), Read(Programme{Title: "A", Description: "Bob loses his keys"})
 	if a.ID.Text == "" || a.ID != b.ID || Read(Programme{Title: "A", Description: "..."}).ID.Text != "" {
 		t.Errorf("%+v %+v", a, b)
@@ -79,13 +82,17 @@ func TestCompare(t *testing.T) {
 		{ID{Number: "S1E5", Part: "1"}, ID{Number: "S1E5", Part: "2"}, Other},
 		{ID{Part: "1"}, ID{Part: "2"}, Other},
 		{ID{Number: "3.1."}, ID{Number: "4.1."}, Other},
-		{ID{Number: "S1E1", Name: "part one"}, ID{Number: "S1E1", Name: "part two"}, Unclear},
+		{ID{Number: "S1E1", Name: "part one"}, ID{Number: "S1E1", Name: "part two"}, Unlike},
 		{ID{Name: "the risk"}, ID{Name: "the risk", Text: "x"}, Same},
-		{ID{Name: "the risk", Text: "x"}, ID{Name: "the chance", Text: "x"}, Unclear},
+		{ID{Name: "the risk", Text: "x"}, ID{Name: "the chance", Text: "x"}, Unlike},
 		{ID{Number: "?season 2"}, ID{Number: "?season 2"}, Unclear},
 		{ID{Number: "?season 2", Text: "x"}, ID{Number: "?season 2", Text: "x"}, Same},
 		{ID{Text: "x"}, ID{Text: "x"}, Same},
-		{ID{Text: "x"}, ID{Text: "y"}, Unclear},
+		{ID{Text: "x"}, ID{Text: "y"}, Unlike},
+		{ID{Number: "S1E5", Also: "#5"}, ID{Number: "#5"}, Same},
+		{ID{Number: "S1E5", Also: "#5"}, ID{Number: "#4"}, Other},
+		{ID{Number: "S1E5", Also: "#5"}, ID{Number: "S1E5", Also: "#105"}, Same},
+		{ID{Number: "S1E5", Also: "#5"}, ID{Number: "S1E6", Also: "#5"}, Other},
 	} {
 		if got, back := Compare(c.a, c.b), Compare(c.b, c.a); got != c.want || back != c.want {
 			t.Errorf("%+v, %+v: %v and %v, want %v", c.a, c.b, got, back, c.want)
